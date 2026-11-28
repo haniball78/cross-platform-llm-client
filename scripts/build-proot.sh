@@ -130,6 +130,12 @@ git -C "$WORK/proot" checkout -q "$PROOT_COMMIT"
     # line — a command-line LDFLAGS replaces the Makefile's own additions
     # (including -ltalloc) instead of appending to them.
     export LDFLAGS="-Wl,-z,max-page-size=16384"
+    # The loader is linked with LOADER_LDFLAGS only (GNUmakefile:301) and
+    # never sees the global LDFLAGS above, so the same flag must be passed
+    # through that channel too. Without it the loader links at the
+    # toolchain's default 4 KB alignment on CI (run #14) and the verify
+    # step below fails it, even though the main proot binary is fine.
+    export LOADER_LDFLAGS="-Wl,-z,max-page-size=16384"
     make -j"$(nproc)" proot \
         CC="$TC/aarch64-linux-android$ANDROID_API-clang" \
         LD="$TC/aarch64-linux-android$ANDROID_API-clang" \
