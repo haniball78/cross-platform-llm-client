@@ -15,6 +15,9 @@ class AppConstants {
   static const String keyWirelessPairPort = 'wireless_pair_port';
   static const String keyWirelessPairCode = 'wireless_pair_code';
   static const String keyWirelessConnectPort = 'wireless_connect_port';
+  static const String keyGuestSetupState = 'guest_setup_state';
+  static const String keyGuestPackagesInstalled =
+      'guest_packages_installed';
   static const String keyCloudProvider =
       'cloud_provider'; // 'openai', 'anthropic', 'google', 'kimi'
   static const String keyOpenaiKey = 'openai_api_key';
@@ -199,6 +202,102 @@ class AppConstants {
           'https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf',
       'size': '2.1 GB',
       'description': 'Best balance of speed and quality for mobile',
+      'template': 'chatml',
+    },
+    {
+      'name': 'Qwen3-1.7B Instruct (Q4_K_M)',
+      'filename': 'qwen3-1.7b-instruct-q4_k_m.gguf',
+      'recommended': 'general',
+      'url':
+          'https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
+      'size': '1.1 GB',
+      'description':
+          'Fast, light and smart — the quick daily driver, with thinking mode',
+      'template': 'chatml',
+    },
+    {
+      'name': 'Qwen3-4B Instruct (Q4_K_M)',
+      'filename': 'qwen3-4b-instruct-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf',
+      'size': '2.5 GB',
+      'description':
+          'Strong general chat with thinking mode — smart but still light',
+      'template': 'chatml',
+    },
+    {
+      'name': 'Qwen3.5-4B Instruct (Q4_K_M)',
+      'filename': 'qwen3.5-4b-instruct-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf',
+      'size': '2.7 GB',
+      'description': 'Newest Qwen generation — strong multilingual chat',
+      'template': 'chatml',
+    },
+    {
+      'name': 'Qwen3-8B Instruct (Q4_K_M)',
+      'filename': 'qwen3-8b-instruct-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf',
+      'size': '5.0 GB',
+      'description':
+          'Strongest Qwen that fits comfortably on 12 GB — use 2K-4K context',
+      'template': 'chatml',
+    },
+    {
+      'name': 'Phi-4-mini Instruct (Q4_K_M)',
+      'filename': 'phi-4-mini-instruct-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf',
+      'size': '2.5 GB',
+      'description':
+          'Microsoft\'s small reasoning model — strong at math and code',
+      'template': 'phi',
+    },
+    {
+      'name': 'SmolLM3-3B (Q4_K_M)',
+      'filename': 'smollm3-3b-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/ggml-org/SmolLM3-3B-GGUF/resolve/main/SmolLM3-Q4_K_M.gguf',
+      'size': '1.9 GB',
+      'description':
+          'Fully open 3B with 128K context — long documents and chat',
+      'template': 'chatml',
+    },
+    {
+      'name': 'Llama-3.1-8B Instruct (Q4_K_M)',
+      'filename': 'llama-3.1-8b-instruct-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf',
+      'size': '4.9 GB',
+      'description': 'Meta\'s 8B — strong general chat, needs ~6 GB free RAM',
+      'template': 'llama3',
+    },
+    {
+      'name': 'DeepSeek R1 Distill Qwen 7B (Q4_K_M)',
+      'filename': 'deepseek-r1-distill-qwen-7b-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf',
+      'size': '4.7 GB',
+      'description': 'Reasoning model — thinks step by step before answering',
+      'template': 'chatml',
+    },
+    {
+      'name': 'Qwen2.5-7B Instruct (Q4_K_M)',
+      'filename': 'qwen2.5-7b-instruct-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf',
+      'size': '4.7 GB',
+      'description': 'Bigger Qwen 2.5 — stronger answers, still fits on 12 GB',
+      'template': 'chatml',
+    },
+    {
+      'name': 'Ministral-8B Instruct (Q4_K_M)',
+      'filename': 'ministral-8b-instruct-2410-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/bartowski/Ministral-8B-Instruct-2410-GGUF/resolve/main/Ministral-8B-Instruct-2410-Q4_K_M.gguf',
+      'size': '4.9 GB',
+      'description': 'Mistral\'s fast 8B — strong general chat',
       'template': 'chatml',
     },
     {

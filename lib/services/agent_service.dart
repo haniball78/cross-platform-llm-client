@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import '../core/constants.dart';
 import 'cloud_service.dart';
 import 'cluster_service.dart';
+import 'guest_paths.dart';
 import 'hive_service.dart';
 import 'inference_service.dart';
 
@@ -77,6 +78,12 @@ class AgentService extends GetxService {
   /// The user can turn the phone tools off entirely.
   final toolsEnabled = true.obs;
 
+  /// Linux guest first-run setup: 'not_started' | 'copying' |
+  /// 'extracting' | 'installing' | 'ready' | 'ready_no_packages' |
+  /// 'failed'. Persisted in Hive so setup never re-runs.
+  final guestSetupState = 'not_started'.obs;
+  final guestPackagesInstalled = false.obs;
+
   String? _lastCloudProvider;
 
   @override
@@ -93,6 +100,16 @@ class AgentService extends GetxService {
           defaultValue: true,
         ) ??
         true;
+    guestSetupState.value = hive.getSetting<String>(
+          AppConstants.keyGuestSetupState,
+          defaultValue: 'not_started',
+        ) ??
+        'not_started';
+    guestPackagesInstalled.value = hive.getSetting<bool>(
+          AppConstants.keyGuestPackagesInstalled,
+          defaultValue: false,
+        ) ??
+        false;
   }
 
   Future<void> setBrainMode(String mode) async {
@@ -309,13 +326,28 @@ class AgentService extends GetxService {
       'Wi-Fi IP, port, pairing;\n'
       '{"tool":"wirelessShell","command":"getprop ro.build.version.sdk"} — '
       'runs one command on this phone. When paired it runs as the shell '
-      'user (getprop, settings get/put, pm list, dumpsys, logcat, ip, ps, '
-      'input, svc, cmd, am start); when not paired it runs a read-only '
-      'app shell and says so. If you need shell-user power and the '
-      'status says not paired, tell the user to pair from the Server view.\n'
+      'user (getprop, settings get/put, pm list/grant/revoke, dumpsys, '
+      'logcat, ip, ps, input, svc, cmd, am start, uiautomator dump, '
+      'screencap); when not paired it runs a read-only app shell and '
+      'says so. If you need shell-user power and the status says not '
+      'paired, tell the user to pair from the Server view.\n'
+      'Linux guest tools — an Ubuntu system inside this app, as fake '
+      'root (python3, git, nodejs when installed):\n'
+      '{"tool":"guestShell","command":"ls -la","timeout":30} — runs one '
+      'command in the guest bash; pipes, redirects and && work; the '
+      'working directory persists across calls;\n'
+      '{"tool":"guestWrite","path":"notes.md","content":"..."} — writes '
+      'a file (max 100 KB per call, creates parent dirs); relative '
+      'paths live under /home/agent;\n'
+      '{"tool":"guestRead","path":"notes.md"} — reads a file;\n'
+      '{"tool":"guestList","path":"/home/agent"} — lists a directory.\n'
+      'Shared with the phone: /phone (this app\u2019s files), /sdcard '
+      '(shared files), /shared (/sdcard/PrivateLM) — the guest file '
+      'tools can read and write real phone files there.\n'
       'Choose the tool for the job: accessibility (tap, clickText, '
-      'dumpScreen) for anything on the screen, wirelessShell for system '
-      'commands — you decide per step.\n'
+      'dumpScreen) for anything on the screen, wirelessShell for phone '
+      'system commands, guest tools for files and Linux commands — you '
+      'decide per step.\n'
       'Tap only on coordinates from the dump. After a tool result, '
       'continue until done, then reply with your final answer as plain text.';
 
@@ -425,10 +457,29 @@ class AgentService extends GetxService {
             return 'wirelessShell failed: command is required';
           }
           return await wirelessShell(command);
+        case 'guestShell':
+          final command = '${call['command'] ?? ''}'.trim();
+          if (command.isEmpty) {
+            return 'guestShell failed: command is required';
+          }
+          final timeout = (call['timeout'] as num?)?.toInt() ?? 30;
+          return await guestShell(command, timeout: timeout);
+        case 'guestWrite':
+          final path = '${call['path'] ?? ''}';
+          final content = '${call['content'] ?? ''}';
+          if (path.isEmpty) return 'guestWrite failed: path is required';
+          return await guestWrite(path, content);
+        case 'guestRead':
+          final path = '${call['path'] ?? ''}';
+          if (path.isEmpty) return 'guestRead failed: path is required';
+          return await guestRead(path);
+        case 'guestList':
+          final path = '${call['path'] ?? ''}';
+          return await guestList(path.isEmpty ? '/home/agent' : path);
         default:
           return 'Unknown tool "$name". Available tools: tap, clickText, '
               'swipe, back, home, recents, dumpScreen, wirelessStatus, '
-              'wirelessShell.';
+              'wirelessShell, guestShell, guestWrite, guestRead, guestList.';
       }
     } on _AgentNotAvailable catch (e) {
       return e.message;
@@ -501,6 +552,114 @@ class AgentService extends GetxService {
       'connectPort': connectPort,
     });
     return out.isEmpty ? 'wirelessShell failed: no output' : out;
+  }
+
+  // ── Linux guest (Ubuntu under proot) ──────────────────────────────
+
+  bool get guestReady =>
+      guestSetupState.value == 'ready' ||
+      guestSetupState.value == 'ready_no_packages';
+
+  /// Starts the first-run guest setup and polls its status until it
+  /// finishes or fails. The Terminal tab observes [guestSetupState].
+  Future<void> startGuestSetup() async {
+    if (guestReady) return;
+    try {
+      await _channel.invokeMethod('agentGuestSetupStart');
+    } catch (_) {
+      return;
+    }
+    await refreshGuestSetup();
+    while (guestSetupState.value != 'ready' &&
+        guestSetupState.value != 'ready_no_packages' &&
+        guestSetupState.value != 'failed') {
+      await Future.delayed(const Duration(seconds: 1));
+      await refreshGuestSetup();
+    }
+  }
+
+  Future<void> refreshGuestSetup() async {
+    try {
+      final status = await _channel
+          .invokeMapMethod<String, dynamic>('agentGuestSetupStatus');
+      if (status == null) return;
+      final state = '${status['state'] ?? ''}';
+      if (state.isNotEmpty) guestSetupState.value = state;
+      guestPackagesInstalled.value = status['packagesInstalled'] == true;
+      final hive =
+          Get.isRegistered<HiveService>() ? Get.find<HiveService>() : null;
+      if (hive != null) {
+        await hive.setSetting(
+            AppConstants.keyGuestSetupState, guestSetupState.value);
+        await hive.setSetting(AppConstants.keyGuestPackagesInstalled,
+            guestPackagesInstalled.value);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> retryGuestPackages() async {
+    try {
+      await _channel.invokeMethod('agentGuestSetupRetry');
+    } catch (_) {}
+    await refreshGuestSetup();
+  }
+
+  Future<String> guestShell(String command, {int timeout = 30}) async {
+    if (!guestReady) {
+      return 'guestShell failed: the Linux guest is not set up yet — open '
+          'the Terminal tab to set it up.';
+    }
+    final out = await _callString('agentGuestShell', {
+      'command': command,
+      'timeout': timeout.clamp(1, 120),
+    });
+    return out.isEmpty ? 'guestShell failed: no output' : out;
+  }
+
+  Future<String> guestWrite(String path, String content) async {
+    if (!guestReady) {
+      return 'guestWrite failed: the Linux guest is not set up yet — open '
+          'the Terminal tab to set it up.';
+    }
+    final normalized = GuestPaths.normalize(path);
+    if (normalized.isEmpty) {
+      return 'guestWrite failed: path escapes the guest ($path)';
+    }
+    if (!GuestPaths.isWriteAllowed(normalized)) {
+      return 'guestWrite failed: writes are only allowed under '
+          '/home/agent, /phone, /sdcard or /shared ($path)';
+    }
+    final out = await _callString('agentGuestWrite', {
+      'path': normalized,
+      'content': content,
+    });
+    return out.isEmpty ? 'guestWrite failed: no output' : out;
+  }
+
+  Future<String> guestRead(String path) async {
+    if (!guestReady) {
+      return 'guestRead failed: the Linux guest is not set up yet — open '
+          'the Terminal tab to set it up.';
+    }
+    final normalized = GuestPaths.normalize(path);
+    if (normalized.isEmpty) {
+      return 'guestRead failed: path escapes the guest ($path)';
+    }
+    final out = await _callString('agentGuestRead', {'path': normalized});
+    return out.isEmpty ? 'guestRead failed: no output' : out;
+  }
+
+  Future<String> guestList(String path) async {
+    if (!guestReady) {
+      return 'guestList failed: the Linux guest is not set up yet — open '
+          'the Terminal tab to set it up.';
+    }
+    final normalized = GuestPaths.normalize(path);
+    if (normalized.isEmpty) {
+      return 'guestList failed: path escapes the guest ($path)';
+    }
+    final out = await _callString('agentGuestList', {'path': normalized});
+    return out.isEmpty ? 'guestList failed: no output' : out;
   }
 
   /// Pairs this app with the phone's own wireless debugging, using
@@ -609,6 +768,14 @@ class AgentService extends GetxService {
         return 'wirelessStatus';
       case 'wirelessShell':
         return 'wirelessShell "${call['command'] ?? ''}"';
+      case 'guestShell':
+        return 'guestShell "${call['command'] ?? ''}"';
+      case 'guestWrite':
+        return 'guestWrite "${call['path'] ?? ''}"';
+      case 'guestRead':
+        return 'guestRead "${call['path'] ?? ''}"';
+      case 'guestList':
+        return 'guestList "${call['path'] ?? ''}"';
       default:
         return name;
     }

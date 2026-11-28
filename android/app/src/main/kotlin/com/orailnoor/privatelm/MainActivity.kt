@@ -18,6 +18,7 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import kotlin.concurrent.thread
@@ -37,6 +38,10 @@ class MainActivity : FlutterActivity() {
     private var overlayChannel: MethodChannel? = null
     private val agentChannelName = "com.orailnoor.privatelm/agent"
     private var agentChannel: MethodChannel? = null
+    private val guestPtyChannelName = "com.orailnoor.privatelm/guestPty"
+    private var guestPtyChannel: MethodChannel? = null
+    private val guestPtyEventsName = "com.orailnoor.privatelm/guestPtyStream"
+    private var guestPtyEvents: EventChannel? = null
     private var pendingImportResult: MethodChannel.Result? = null
     private var pendingModelsDir: String? = null
     private val monitoredInAppDownloads = ConcurrentHashMap.newKeySet<Long>()
@@ -316,6 +321,60 @@ class MainActivity : FlutterActivity() {
                 result.success(true)
                 return@setMethodCallHandler
             }
+            // Linux guest: setup and agent tools. No accessibility needed.
+            if (call.method == "agentGuestSetupStart") {
+                GuestSetup.start(this)
+                result.success(mapOf("started" to true))
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentGuestSetupStatus") {
+                result.success(GuestSetup.status(this))
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentGuestSetupRetry") {
+                GuestSetup.retryPackages(this)
+                result.success(mapOf("started" to true))
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentGuestShell") {
+                val command = call.argument<String>("command").orEmpty()
+                val timeout = (call.argument<Any>("timeout") as? Number)?.toLong() ?: 30L
+                thread {
+                    val output = GuestSession.execute(this, command, timeout)
+                    mainHandler.post { result.success(output) }
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentGuestWrite") {
+                val path = call.argument<String>("path").orEmpty()
+                val content = call.argument<String>("content").orEmpty()
+                thread {
+                    val output = GuestSession.writeFile(this, path, content)
+                    mainHandler.post { result.success(output) }
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentGuestRead") {
+                val path = call.argument<String>("path").orEmpty()
+                thread {
+                    val output = GuestSession.readFile(this, path)
+                    mainHandler.post { result.success(output) }
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentGuestList") {
+                val path = call.argument<String>("path").orEmpty()
+                thread {
+                    val output = GuestSession.listDir(this, path)
+                    mainHandler.post { result.success(output) }
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentGuestStop") {
+                GuestSession.stop()
+                result.success(true)
+                return@setMethodCallHandler
+            }
             val service = PrivateLmAccessibilityService.instance
             if (service == null) {
                 result.error(
@@ -351,6 +410,51 @@ class MainActivity : FlutterActivity() {
                 }
             } catch (e: Exception) {
                 result.error("AGENT_FAILED", e.message ?: e.toString(), null)
+            }
+        }
+
+        guestPtyEvents = EventChannel(flutterEngine.dartExecutor.binaryMessenger, guestPtyEventsName)
+        guestPtyEvents?.setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                GuestPty.setEventSink(events)
+            }
+
+            override fun onCancel(arguments: Any?) {
+                GuestPty.setEventSink(null)
+            }
+        })
+
+        guestPtyChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, guestPtyChannelName)
+        guestPtyChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "guestPtyStart" -> {
+                    val rows = (call.argument<Any>("rows") as? Number)?.toInt() ?: 24
+                    val cols = (call.argument<Any>("cols") as? Number)?.toInt() ?: 80
+                    thread {
+                        val error = GuestPty.start(this, rows, cols)
+                        mainHandler.post {
+                            if (error == null) result.success(mapOf("started" to true))
+                            else result.error("PTY_FAILED", error, null)
+                        }
+                    }
+                }
+                "guestPtyWrite" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    if (bytes != null) GuestPty.write(bytes)
+                    result.success(null)
+                }
+                "guestPtyResize" -> {
+                    val rows = (call.argument<Any>("rows") as? Number)?.toInt() ?: 24
+                    val cols = (call.argument<Any>("cols") as? Number)?.toInt() ?: 80
+                    GuestPty.resize(rows, cols)
+                    result.success(null)
+                }
+                "guestPtyStop" -> {
+                    GuestPty.stop()
+                    result.success(null)
+                }
+                "guestPtyRunning" -> result.success(GuestPty.isRunning())
+                else -> result.notImplemented()
             }
         }
 

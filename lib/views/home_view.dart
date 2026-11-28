@@ -7,6 +7,7 @@ import 'chat_view.dart';
 import 'model_view.dart';
 import 'server_view.dart';
 import 'settings_view.dart';
+import 'terminal_view.dart';
 import '../core/haptics.dart';
 
 class HomeView extends GetView<HomeController> {
@@ -21,6 +22,10 @@ class HomeView extends GetView<HomeController> {
         icon: Icons.layers_outlined,
         activeIcon: Icons.layers_rounded,
         label: 'Models'),
+    _NavItem(
+        icon: Icons.terminal_outlined,
+        activeIcon: Icons.terminal_rounded,
+        label: 'Terminal'),
     _NavItem(
         icon: Icons.lan_outlined,
         activeIcon: Icons.lan_rounded,
@@ -53,6 +58,7 @@ class HomeView extends GetView<HomeController> {
               children: const [
                 ChatView(),
                 ModelView(),
+                TerminalView(),
                 ServerView(),
                 SettingsView()
               ],

@@ -1,0 +1,403 @@
+package com.orailnoor.privatelm
+
+import android.content.Context
+import android.os.StatFs
+import android.system.Os
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
+
+/**
+ * The Ubuntu guest: one persistent proot session running /bin/bash,
+ * plus file access into the guest rootfs and the shared folders.
+ *
+ * The guest runs as fake root inside proot (-0) — on the host it is
+ * still the app UID. proot and its loader ship as native libraries
+ * (libproot.so / libproot-loader.so) so they stay executable under
+ * targetSdk 35; PROOT_LOADER points proot at the loader.
+ *
+ * Shared folders (proot -b binds, host <-> guest):
+ *   app filesDir/shared  <-> /phone   (private to this app)
+ *   app external files   <-> /sdcard  (visible to the user)
+ *   /sdcard/PrivateLM    <-> /shared  (when the app can create it)
+ */
+object GuestSession {
+    const val GUEST_DIR = "linux-guest"
+    const val SHARED_DIR = "shared"
+    const val AGENT_HOME = "/home/agent"
+    const val READY_MARKER = "guest-ready"
+    const val PACKAGES_MARKER = "guest-packages-installed"
+    const val MAX_OUTPUT_CHARS = 4000
+    const val MAX_WRITE_BYTES = 100 * 1024
+    private const val SENTINEL = "__PRIVATELM_GUEST_DONE__"
+    private const val DEFAULT_TIMEOUT_SECONDS = 30L
+    private const val MAX_TIMEOUT_SECONDS = 120L
+
+    fun guestRoot(context: Context): File = File(context.filesDir, GUEST_DIR)
+    fun sharedDir(context: Context): File =
+        File(context.filesDir, SHARED_DIR).apply { mkdirs() }
+
+    fun prootBinary(context: Context): File =
+        File(context.applicationInfo.nativeLibraryDir, "libproot.so")
+
+    fun prootLoader(context: Context): File =
+        File(context.applicationInfo.nativeLibraryDir, "libproot-loader.so")
+
+    private fun prootTmpDir(context: Context): File =
+        File(context.cacheDir, "proot-tmp").apply { mkdirs() }
+
+    private fun emptyDir(context: Context): File =
+        File(context.filesDir, "linux-empty").apply { mkdirs() }
+
+    fun isInstalled(context: Context): Boolean {
+        return File(guestRoot(context), READY_MARKER).isFile &&
+            File(guestRoot(context), "bin/bash").isFile
+    }
+
+    fun packagesInstalled(context: Context): Boolean =
+        File(guestRoot(context), PACKAGES_MARKER).isFile
+
+    fun freeBytes(context: Context): Long =
+        try {
+            StatFs(context.filesDir.path).availableBytes
+        } catch (_: Exception) {
+            0L
+        }
+
+    /** proot argv for a guest command; [guestCommand] runs as fake root. */
+    fun guestArgv(context: Context, guestCommand: List<String>): List<String> {
+        val root = guestRoot(context)
+        val cmd = mutableListOf(
+            prootBinary(context).path,
+            "--kill-on-exit",
+            "--kernel-release=5.15.0",
+            "-0",
+            "-r", root.path,
+            "-w", AGENT_HOME,
+        )
+        fun bind(spec: String) {
+            cmd.add("-b")
+            cmd.add(spec)
+        }
+        bind("/dev")
+        bind("/proc")
+        bind("/sys")
+        bind("/dev/urandom:/dev/random")
+        bind("/proc/self/fd:/dev/fd")
+        bind("/proc/self/fd/0:/dev/stdin")
+        bind("/proc/self/fd/1:/dev/stdout")
+        bind("/proc/self/fd/2:/dev/stderr")
+        bind("${emptyDir(context).path}:/sys/fs/selinux")
+        bind("${sharedDir(context).path}:/phone")
+        context.getExternalFilesDir(null)?.let { bind("${it.path}:/sdcard") }
+        val publicShared = File("/sdcard/PrivateLM")
+        if (publicShared.isDirectory || runCatching { publicShared.mkdirs() }.getOrDefault(false)) {
+            bind("${publicShared.path}:/shared")
+        }
+        cmd.addAll(guestCommand)
+        return cmd
+    }
+
+    fun guestEnv(context: Context): Array<String> = arrayOf(
+        "PROOT_LOADER=${prootLoader(context).path}",
+        "PROOT_TMP_DIR=${prootTmpDir(context).path}",
+        "HOME=$AGENT_HOME",
+        "USER=root",
+        "LOGNAME=root",
+        "TERM=xterm-256color",
+        "LANG=C.UTF-8",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    )
+
+    // ── Persistent bash session (pipes, no PTY) ──────────────────────
+
+    private val sessionLock = Object()
+    private var process: Process? = null
+    private var writer: java.io.BufferedWriter? = null
+    private val output = StringBuilder()
+    private var readerThread: Thread? = null
+    @Volatile private var sessionAlive = false
+
+    /**
+     * Starts the bash session when needed. Returns false when the
+     * guest is not installed or proot cannot start.
+     */
+    fun ensureStarted(context: Context): Boolean {
+        synchronized(sessionLock) {
+            if (sessionAlive && process?.isAlive == true) return true
+            stopLocked()
+            if (!isInstalled(context)) return false
+            if (!prootBinary(context).isFile || !prootLoader(context).isFile) return false
+            return try {
+                val builder = ProcessBuilder(guestArgv(context, listOf("/bin/bash")))
+                    .redirectErrorStream(true)
+                builder.environment().clear()
+                guestEnv(context).forEach {
+                    val split = it.indexOf('=')
+                    if (split > 0) builder.environment()[it.substring(0, split)] =
+                        it.substring(split + 1)
+                }
+                val proc = builder.start()
+                process = proc
+                writer = proc.outputStream.bufferedWriter(StandardCharsets.UTF_8)
+                output.clear()
+                sessionAlive = true
+                val thread = Thread({
+                    try {
+                        val reader = BufferedReader(
+                            InputStreamReader(proc.inputStream, StandardCharsets.UTF_8)
+                        )
+                        val buffer = CharArray(8192)
+                        var read: Int
+                        while (reader.read(buffer).also { read = it } != -1) {
+                            synchronized(sessionLock) {
+                                output.append(buffer, 0, read)
+                                sessionLock.notifyAll()
+                            }
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        synchronized(sessionLock) {
+                            sessionAlive = false
+                            sessionLock.notifyAll()
+                        }
+                    }
+                }, "guest-session-reader")
+                thread.isDaemon = true
+                thread.start()
+                readerThread = thread
+                true
+            } catch (_: Exception) {
+                stopLocked()
+                false
+            }
+        }
+    }
+
+    /**
+     * Runs one command in the persistent bash session and returns
+     * "exit=<code>\n<output>" (output truncated). A real shell: pipes,
+     * redirects and && work; the working directory persists across
+     * calls. On timeout sends Ctrl-C, then restarts the session.
+     * Never throws.
+     */
+    fun execute(context: Context, command: String, timeoutSeconds: Long): String {
+        val timeout = timeoutSeconds.coerceIn(1L, MAX_TIMEOUT_SECONDS)
+        synchronized(sessionLock) {
+            if (!ensureStarted(context)) {
+                return "error: Linux guest is not set up yet — open the Terminal tab to set it up."
+            }
+            val startLen: Int
+            try {
+                startLen = output.length
+                writer?.write(command)
+                writer?.write("\n")
+                writer?.write("echo $SENTINEL:$?\n")
+                writer?.flush()
+            } catch (_: Exception) {
+                stopLocked()
+                return "error: guest session died while sending the command"
+            }
+            val deadline = System.currentTimeMillis() + timeout * 1000
+            var sentinelAt = -1
+            var exitCode = -1
+            while (true) {
+                val text = output.toString()
+                val index = text.indexOf("$SENTINEL:", startLen)
+                if (index >= 0) {
+                    val lineEnd = text.indexOf('\n', index)
+                    val line = if (lineEnd >= 0) {
+                        text.substring(index, lineEnd)
+                    } else {
+                        text.substring(index)
+                    }
+                    exitCode = line.substringAfter("$SENTINEL:", "-1")
+                        .trim().toIntOrNull() ?: -1
+                    sentinelAt = index
+                    break
+                }
+                if (!sessionAlive) {
+                    stopLocked()
+                    return "error: guest session died"
+                }
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0) break
+                try {
+                    sessionLock.wait(remaining.coerceAtMost(1000L))
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+            if (sentinelAt < 0) {
+                try {
+                    writer?.write(0x03)
+                    writer?.flush()
+                } catch (_: Exception) {
+                }
+                val retryDeadline = System.currentTimeMillis() + 3000
+                while (System.currentTimeMillis() < retryDeadline) {
+                    val text = output.toString()
+                    val index = text.indexOf("$SENTINEL:", startLen)
+                    if (index >= 0) {
+                        sentinelAt = index
+                        val lineEnd = text.indexOf('\n', index)
+                        val line = if (lineEnd >= 0) text.substring(index, lineEnd)
+                        else text.substring(index)
+                        exitCode = line.substringAfter("$SENTINEL:", "-1")
+                            .trim().toIntOrNull() ?: -1
+                        break
+                    }
+                    if (!sessionAlive) break
+                    try {
+                        sessionLock.wait(500L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+                if (sentinelAt < 0) {
+                    stopLocked()
+                    return "error: command timed out after ${timeout}s — session restarted"
+                }
+            }
+            val raw = output.substring(startLen, sentinelAt).trim()
+            val text = if (raw.length > MAX_OUTPUT_CHARS) {
+                raw.substring(0, MAX_OUTPUT_CHARS) + "\n[output truncated]"
+            } else {
+                raw
+            }
+            // Drop what was consumed so the buffer does not grow forever.
+            val lineEnd = output.indexOf('\n', sentinelAt)
+            output.delete(0, if (lineEnd >= 0) lineEnd + 1 else output.length)
+            return "exit=$exitCode\n$text"
+        }
+    }
+
+    fun stop() {
+        synchronized(sessionLock) { stopLocked() }
+    }
+
+    private fun stopLocked() {
+        sessionAlive = false
+        try {
+            writer?.close()
+        } catch (_: Exception) {
+        }
+        writer = null
+        try {
+            process?.destroy()
+            process?.waitFor(2, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+        }
+        try {
+            process?.destroyForcibly()
+        } catch (_: Exception) {
+        }
+        process = null
+        readerThread = null
+        sessionLock.notifyAll()
+    }
+
+    // ── Guest files (resolved on the host, no shell quoting) ─────────
+
+    /**
+     * Maps a guest path to the host file behind it, or null when the
+     * path escapes the guest. Relative paths live under /home/agent.
+     * /phone, /sdcard and /shared map to the bind-mounted host dirs.
+     */
+    fun resolveGuestPath(context: Context, guestPath: String): File? {
+        val absolute = if (guestPath.startsWith("/")) guestPath
+        else "$AGENT_HOME/$guestPath"
+        val segments = ArrayDeque<String>()
+        for (part in absolute.split('/')) {
+            when (part) {
+                "", "." -> Unit
+                ".." -> if (segments.isEmpty()) return null else segments.removeLast()
+                else -> segments.addLast(part)
+            }
+        }
+        val first = segments.firstOrNull()
+        val rest = segments.drop(1).joinToString("/")
+        fun join(base: File, tail: String): File =
+            if (tail.isEmpty()) base else File(base, tail)
+        val host = when (first) {
+            "phone" -> join(sharedDir(context), rest)
+            "sdcard" -> {
+                val ext = context.getExternalFilesDir(null) ?: return null
+                join(ext, rest)
+            }
+            "shared" -> join(File("/sdcard/PrivateLM"), rest)
+            else -> join(guestRoot(context), segments.joinToString("/"))
+        }
+        val canonical = try {
+            host.canonicalFile
+        } catch (_: Exception) {
+            return null
+        }
+        val base = when (first) {
+            "phone" -> sharedDir(context).canonicalFile
+            "sdcard" -> context.getExternalFilesDir(null)?.canonicalFile ?: return null
+            "shared" -> File("/sdcard/PrivateLM").canonicalFile
+            else -> guestRoot(context).canonicalFile
+        }
+        if (canonical != base && !canonical.path.startsWith(base.path + "/")) return null
+        return canonical
+    }
+
+    fun writeFile(context: Context, guestPath: String, content: String): String {
+        val bytes = content.toByteArray(StandardCharsets.UTF_8)
+        if (bytes.size > MAX_WRITE_BYTES) {
+            return "guestWrite failed: content is over 100 KB in one call"
+        }
+        val file = resolveGuestPath(context, guestPath)
+            ?: return "guestWrite failed: path escapes the guest ($guestPath)"
+        return try {
+            file.parentFile?.mkdirs()
+            file.writeBytes(bytes)
+            "wrote ${bytes.size} bytes to $guestPath"
+        } catch (e: Exception) {
+            "guestWrite failed: ${e.message ?: e.toString()}"
+        }
+    }
+
+    fun readFile(context: Context, guestPath: String): String {
+        val file = resolveGuestPath(context, guestPath)
+            ?: return "guestRead failed: path escapes the guest ($guestPath)"
+        if (!file.isFile) return "guestRead failed: not found ($guestPath)"
+        return try {
+            val text = file.readText(StandardCharsets.UTF_8)
+            if (text.length > MAX_OUTPUT_CHARS) {
+                text.substring(0, MAX_OUTPUT_CHARS) + "\n[output truncated]"
+            } else {
+                text
+            }
+        } catch (e: Exception) {
+            "guestRead failed: ${e.message ?: e.toString()}"
+        }
+    }
+
+    fun listDir(context: Context, guestPath: String): String {
+        val dir = resolveGuestPath(context, guestPath)
+            ?: return "guestList failed: path escapes the guest ($guestPath)"
+        if (!dir.isDirectory) return "guestList failed: not a directory ($guestPath)"
+        return try {
+            val entries = dir.listFiles()?.sortedWith(
+                compareBy({ !it.isDirectory }, { it.name.lowercase() })
+            ) ?: emptyList()
+            if (entries.isEmpty()) return "$guestPath is empty"
+            val out = StringBuilder("$guestPath:\n")
+            for (entry in entries.take(200)) {
+                if (entry.isDirectory) {
+                    out.append(entry.name).append("/\n")
+                } else {
+                    out.append(entry.name).append(" (${entry.length()} bytes)\n")
+                }
+            }
+            if (entries.size > 200) out.append("... and ${entries.size - 200} more")
+            out.toString().trim()
+        } catch (e: Exception) {
+            "guestList failed: ${e.message ?: e.toString()}"
+        }
+    }
+}

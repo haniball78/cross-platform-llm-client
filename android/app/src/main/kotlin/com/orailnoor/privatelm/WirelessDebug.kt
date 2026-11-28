@@ -142,8 +142,9 @@ object WirelessDebug {
      * Commands the paired adb shell may run, as the shell user.
      * Same metacharacter rules as [parseCommand], but the wider set
      * the shell user needs: input (tap/keyevent/text), svc, cmd,
-     * settings get/put, and am start. Anything not listed — rm,
-     * reboot, su, keyguard changes — is refused by the allowlist.
+     * settings get/put, pm list/grant/revoke, am start, uiautomator
+     * dump, and screencap. Anything not listed — rm, reboot, su,
+     * keyguard changes, uiautomator runtest — is refused.
      */
     @JvmStatic
     fun parseAdbCommand(command: String): List<String>? {
@@ -154,13 +155,16 @@ object WirelessDebug {
         if (argv.isEmpty()) return null
         val allowedAdb = setOf(
             "getprop", "settings", "pm", "dumpsys", "logcat", "ip", "ps",
-            "input", "svc", "cmd", "am"
+            "input", "svc", "cmd", "am", "uiautomator", "screencap"
         )
         if (argv[0] !in allowedAdb) return null
         when (argv[0]) {
             "settings" -> if (argv.size < 2 || (argv[1] != "get" && argv[1] != "put")) return null
-            "pm" -> if (argv.size < 2 || argv[1] != "list") return null
+            "pm" -> if (argv.size < 2 ||
+                (argv[1] != "list" && argv[1] != "grant" && argv[1] != "revoke")
+            ) return null
             "am" -> if (argv.size < 2 || argv[1] != "start") return null
+            "uiautomator" -> if (argv.size < 2 || argv[1] != "dump") return null
             "logcat" -> return argv + "-d"
         }
         return argv

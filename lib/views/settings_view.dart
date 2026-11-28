@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../controllers/settings_controller.dart';
 import '../core/constants.dart';
@@ -144,6 +145,14 @@ class SettingsView extends GetView<SettingsController> {
                 builder: (ctx) => AppGroup(children: [_buildDeviceCard(ctx)]),
                 reactive: false,
               ),
+              _navRow(
+                context,
+                icon: Icons.description_outlined,
+                title: 'Licenses',
+                value: 'Open source',
+                builder: (ctx) => _buildLicensesGroup(ctx),
+                reactive: false,
+              ),
               AppRow(
                 icon: Icons.article_outlined,
                 title: 'Logs',
@@ -200,6 +209,33 @@ class SettingsView extends GetView<SettingsController> {
         ThemeMode.dark => 'Dark',
         ThemeMode.system => 'System',
       };
+
+  /// Third-party licenses (THIRD-PARTY-NOTICES.md, bundled as an asset).
+  /// The page itself scrolls (see _SettingsPage), so this is plain text.
+  Widget _buildLicensesGroup(BuildContext context) {
+    final t = AppTokens.of(context);
+    return FutureBuilder<String>(
+      future: rootBundle.loadString('THIRD-PARTY-NOTICES.md'),
+      builder: (ctx, snap) {
+        if (snap.connectionState != ConnectionState.done) {
+          return const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (snap.hasError) {
+          return Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text('Licenses could not be loaded.', style: t.body),
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+          child: SelectableText(snap.data ?? '', style: t.body),
+        );
+      },
+    );
+  }
 
   Widget _buildAppearanceGroup(BuildContext context) {
     final t = AppTokens.of(context);

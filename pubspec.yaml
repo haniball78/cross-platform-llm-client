@@ -68,6 +68,7 @@ dependencies:
   device_info_plus: ^12.4.0
   archive: ^4.0.9
   xml: ^6.6.1
+  xterm2: ^5.5.0
   qr_flutter: ^4.1.0
   mobile_scanner: ^7.4.2
 
@@ -87,3 +88,4 @@ flutter:
     - assets/
     - assets/webgpu_engine.html
     - assets/icons/
+    - THIRD-PARTY-NOTICES.md

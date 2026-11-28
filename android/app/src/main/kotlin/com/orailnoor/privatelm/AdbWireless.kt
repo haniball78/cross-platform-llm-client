@@ -102,8 +102,9 @@ object AdbWireless {
     fun shell(context: Context, command: String, connectPortHint: Int): String {
         if (WirelessDebug.parseAdbCommand(command) == null) {
             return "error: command not allowed — only these run, with no " +
-                "shell metacharacters: getprop, settings get/put, pm list, " +
-                "dumpsys, logcat, ip, ps, input, svc, cmd, am start"
+                "shell metacharacters: getprop, settings get/put, " +
+                "pm list/grant/revoke, dumpsys, logcat, ip, ps, input, " +
+                "svc, cmd, am start, uiautomator dump, screencap"
         }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(PREF_PAIRED, false)) {
