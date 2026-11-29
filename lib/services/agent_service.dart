@@ -158,6 +158,21 @@ class AgentService extends GetxService {
           defaultValue: 'not_started',
         ) ??
         'not_started';
+    // A "busy" setup state (downloading / extracting / installing)
+    // cannot survive a process restart: the native side always
+    // starts at "not_started" with no setup running, so a busy value
+    // restored from Hive is stale (seen on-device 2026-11-29: the
+    // app restarted mid-extract and the Terminal tab sat on
+    // "Extracting the system…" forever, no setup running, no Retry
+    // button). Reset it, then pick up the native side's real state —
+    // it derives it from the marker file, so an already-extracted
+    // guest reports ready even after a restart.
+    if (guestSetupState.value == 'downloading' ||
+        guestSetupState.value == 'extracting' ||
+        guestSetupState.value == 'installing') {
+      guestSetupState.value = 'not_started';
+    }
+    unawaited(refreshGuestSetup());
     guestPackagesInstalled.value = hive.getSetting<bool>(
           AppConstants.keyGuestPackagesInstalled,
           defaultValue: false,

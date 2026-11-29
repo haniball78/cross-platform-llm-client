@@ -65,19 +65,58 @@ object GuestSetup {
         logLines.joinToString("\n")
     }.takeLast(8000)
 
-    fun status(context: Context): Map<String, Any> = mapOf(
-        "state" to state,
-        "progress" to progress.toDouble(),
-        "message" to message,
-        "log" to logSnapshot(),
-        "guestReady" to (state == "ready" || state == "ready_no_packages"),
-        "packagesInstalled" to GuestSession.packagesInstalled(context),
-    )
+    fun status(context: Context): Map<String, Any> {
+        val effective = effectiveState(context)
+        return mapOf(
+            "state" to effective,
+            "progress" to progress.toDouble(),
+            "message" to message,
+            "log" to logSnapshot(),
+            "guestReady" to (effective == "ready" || effective == "ready_no_packages"),
+            "packagesInstalled" to GuestSession.packagesInstalled(context),
+        )
+    }
+
+    /**
+     * The state the marker file implies when no setup is running.
+     * The in-memory [state] resets to "not_started" on every process
+     * restart, but the marker file survives — so after a restart (or
+     * a setup interrupted mid-run, seen on-device 2026-11-29: the app
+     * restarted during the extract and the Terminal tab sat on
+     * "Extracting the system…" forever with no setup running and no
+     * Retry button), the marker is the truth. A guest whose rootfs is
+     * extracted counts as ready_no_packages even when the marker
+     * still says "installing": the packages step is the only thing
+     * left, and the terminal must not wait for it.
+     */
+    private fun derivedState(context: Context): String {
+        val root = GuestSession.guestRoot(context)
+        val marker = try {
+            File(root, GuestSession.READY_MARKER).takeIf { it.isFile }
+                ?.readText()?.trim()
+        } catch (_: Exception) {
+            null
+        } ?: return "not_started"
+        return when (marker) {
+            "ready" -> "ready"
+            "ready_no_packages" -> "ready_no_packages"
+            "installing" ->
+                if (File(root, "bin/bash").isFile) "ready_no_packages"
+                else "not_started"
+            else -> "not_started"
+        }
+    }
+
+    /** The in-memory state, or the marker-derived one when no setup
+     * has run yet in this process. */
+    private fun effectiveState(context: Context): String =
+        if (state == "not_started") derivedState(context) else state
 
     fun start(context: Context) {
         synchronized(this) {
             if (running) return
-            if (state == "ready" || state == "ready_no_packages") return
+            val effective = effectiveState(context)
+            if (effective == "ready" || effective == "ready_no_packages") return
             running = true
         }
         Thread({ runSetup(context.applicationContext) }, "guest-setup").start()
@@ -87,7 +126,8 @@ object GuestSetup {
     fun retryPackages(context: Context) {
         synchronized(this) {
             if (running) return
-            if (state != "ready_no_packages" && state != "failed") return
+            val effective = effectiveState(context)
+            if (effective != "ready_no_packages" && effective != "failed") return
             if (!GuestSession.isInstalled(context)) return
             running = true
         }
@@ -112,50 +152,64 @@ object GuestSetup {
                 fail(context, "Not enough free space — the Linux guest needs 400 MB free.")
                 return
             }
-            val tarball = File(context.filesDir, "linux-guest.tar.gz")
-            if (!tarball.isFile || tarball.length() != TARBALL_SIZE ||
-                sha256(tarball) != TARBALL_SHA256
-            ) {
-                state = "downloading"
-                message = "Downloading the Linux system (28 MB)…"
-                tarball.delete()
-                log(context, "Downloading tarball from $TARBALL_URL")
-                try {
-                    downloadTarball(tarball)
-                } catch (e: Exception) {
-                    tarball.delete()
-                    fail(context, "Could not download the Linux system: " +
-                        "${e.message} — check the network and retry.")
-                    return
-                }
-                log(context, "Downloaded ${tarball.length()} bytes")
-                if (sha256(tarball) != TARBALL_SHA256) {
-                    tarball.delete()
-                    fail(context, "The Linux system file failed its integrity check.")
-                    return
-                }
-                log(context, "SHA-256 verified")
-            } else {
-                log(context, "Tarball already on disk, hash OK — skipping download")
-            }
-            state = "extracting"
-            progress = 0.2f
-            message = "Extracting the Linux system…"
-            val staging = File(context.filesDir, "linux-guest.new")
-            staging.deleteRecursively()
-            staging.mkdirs()
-            log(context, "Extracting tarball…")
-            val extracted = extractTarball(tarball, staging) { fraction ->
-                progress = 0.2f + 0.6f * fraction
-            }
-            log(context, "Extracted $extracted entries")
             val root = GuestSession.guestRoot(context)
-            root.deleteRecursively()
-            if (!staging.renameTo(root)) {
-                fail(context, "Could not activate the Linux system.")
-                return
+            // Resumable setup: when the rootfs is already extracted
+            // (an earlier run got interrupted after the extract —
+            // seen on-device 2026-11-29, marker "installing" with a
+            // complete guest), do NOT wipe it and re-download: jump
+            // straight to the package install. Re-extracting a
+            // working guest wastes the download and, worse, leaves
+            // the tab stuck on "Extracting…" if the run is
+            // interrupted again.
+            val alreadyExtracted = File(root, "bin/bash").isFile &&
+                File(root, GuestSession.READY_MARKER).isFile
+            val tarball = File(context.filesDir, "linux-guest.tar.gz")
+            if (!alreadyExtracted) {
+                if (!tarball.isFile || tarball.length() != TARBALL_SIZE ||
+                    sha256(tarball) != TARBALL_SHA256
+                ) {
+                    state = "downloading"
+                    message = "Downloading the Linux system (28 MB)…"
+                    tarball.delete()
+                    log(context, "Downloading tarball from $TARBALL_URL")
+                    try {
+                        downloadTarball(tarball)
+                    } catch (e: Exception) {
+                        tarball.delete()
+                        fail(context, "Could not download the Linux system: " +
+                            "${e.message} — check the network and retry.")
+                        return
+                    }
+                    log(context, "Downloaded ${tarball.length()} bytes")
+                    if (sha256(tarball) != TARBALL_SHA256) {
+                        tarball.delete()
+                        fail(context, "The Linux system file failed its integrity check.")
+                        return
+                    }
+                    log(context, "SHA-256 verified")
+                } else {
+                    log(context, "Tarball already on disk, hash OK — skipping download")
+                }
+                state = "extracting"
+                progress = 0.2f
+                message = "Extracting the Linux system…"
+                val staging = File(context.filesDir, "linux-guest.new")
+                staging.deleteRecursively()
+                staging.mkdirs()
+                log(context, "Extracting tarball…")
+                val extracted = extractTarball(tarball, staging) { fraction ->
+                    progress = 0.2f + 0.6f * fraction
+                }
+                log(context, "Extracted $extracted entries")
+                root.deleteRecursively()
+                if (!staging.renameTo(root)) {
+                    fail(context, "Could not activate the Linux system.")
+                    return
+                }
+                log(context, "Activated linux-guest")
+            } else {
+                log(context, "Guest already extracted — resuming at package install")
             }
-            log(context, "Activated linux-guest")
             File(root, "home/agent").mkdirs()
             File(root, "phone").mkdirs()
             File(root, "sdcard").mkdirs()
