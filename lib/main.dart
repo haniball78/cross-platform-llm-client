@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:get/get.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 // import 'firebase_options.dart';
 import 'controllers/settings_controller.dart';
 import 'controllers/cloud_model_controller.dart';
@@ -38,9 +39,12 @@ void main() {
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
 
-    // Register logger first so everything routes to it
+    // Register logger first so everything routes to it, and load the
+    // persisted log so Settings → Logs shows history across restarts
+    // (a restart or a crash is exactly when the log is needed).
     final appLog = AppLogService();
     Get.put(appLog);
+    await appLog.init();
 
     // Flush buffered prints
     for (final line in appLogBuffer) {
@@ -48,7 +52,14 @@ void main() {
     }
     appLogBuffer.clear();
 
-    appLog.info('App started');
+    String versionLabel = '';
+    try {
+      final info = await PackageInfo.fromPlatform();
+      versionLabel = ' — PrivateLM ${info.version}+${info.buildNumber}';
+    } catch (_) {
+      // Version is a nicety; the start line logs without it.
+    }
+    appLog.info('App started$versionLabel');
 
     // Initialize Firebase before any Firebase-dependent services
     try {

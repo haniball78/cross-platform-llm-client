@@ -90,6 +90,12 @@ object GuestSession {
         bind("/proc/self/fd/1:/dev/stdout")
         bind("/proc/self/fd/2:/dev/stderr")
         bind("${emptyDir(context).path}:/sys/fs/selinux")
+        // DNS: bind the host resolv.conf when it actually names a
+        // nameserver; otherwise the guest gets public nameservers
+        // written into its own resolv.conf by ensureGuestDns().
+        if (hostResolvHasNameserver()) {
+            bind("/etc/resolv.conf:/etc/resolv.conf")
+        }
         bind("${sharedDir(context).path}:/phone")
         context.getExternalFilesDir(null)?.let { bind("${it.path}:/sdcard") }
         val publicShared = File("/sdcard/PrivateLM")
@@ -110,6 +116,55 @@ object GuestSession {
         "LANG=C.UTF-8",
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     )
+
+    /**
+     * Guest DNS. Android keeps DNS in system properties, so the host
+     * /etc/resolv.conf usually does not exist; the stock Ubuntu
+     * tarball ships an empty /etc/resolv.conf, so without either the
+     * guest has no DNS at all and apt-get can never work (proven
+     * on-device 2026-11-29: the guest's /etc/resolv.conf was empty,
+     * getent hosts archive.ubuntu.com failed). The guest gets DNS one
+     * of two ways: the host file is bind-mounted when it names a
+     * nameserver (see guestArgv), or public nameservers are written
+     * into the guest's own file by [ensureGuestDns].
+     */
+    private const val FALLBACK_DNS = "nameserver 1.1.1.1\nnameserver 8.8.8.8\n"
+
+    fun hostResolvHasNameserver(): Boolean = try {
+        File("/etc/resolv.conf").takeIf { it.isFile }?.readLines()
+            ?.any { it.trim().startsWith("nameserver") } == true
+    } catch (_: Exception) {
+        false
+    }
+
+    fun guestResolvHasNameserver(context: Context): Boolean = try {
+        File(guestRoot(context), "etc/resolv.conf").takeIf { it.isFile }
+            ?.readLines()?.any { it.trim().startsWith("nameserver") } == true
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Makes sure the guest can resolve names. Returns a short note
+     * for the setup/start log: "bind" when the host resolv.conf is
+     * usable (it is bind-mounted by guestArgv), "already" when the
+     * guest file already names a server, "fallback" when public
+     * nameservers were written into the guest file, "failed" when the
+     * write failed. Idempotent: only writes when the guest file has
+     * no nameserver line.
+     */
+    fun ensureGuestDns(context: Context): String {
+        if (hostResolvHasNameserver()) return "bind"
+        if (guestResolvHasNameserver(context)) return "already"
+        return try {
+            val file = File(guestRoot(context), "etc/resolv.conf")
+            file.parentFile?.mkdirs()
+            file.writeText(FALLBACK_DNS)
+            "fallback"
+        } catch (_: Exception) {
+            "failed"
+        }
+    }
 
     // ── Persistent bash session (pipes, no PTY) ──────────────────────
 
@@ -154,6 +209,10 @@ object GuestSession {
             stopLocked()
             if (!isInstalled(context)) return false
             if (!prootBinary(context).isFile || !prootLoader(context).isFile) return false
+            // Already-installed guests never re-run setup, so make
+            // sure DNS is in place here too (idempotent, tiny file
+            // check — see ensureGuestDns).
+            ensureGuestDns(context)
             return try {
                 val builder = ProcessBuilder(guestArgv(context, listOf("/bin/bash")))
                     .redirectErrorStream(true)

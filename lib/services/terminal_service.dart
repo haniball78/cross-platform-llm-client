@@ -7,6 +7,22 @@ import 'package:xterm2/xterm.dart';
 
 import 'app_log_service.dart';
 
+/// One-shot guard for the Terminal tab auto-start: the tab auto-starts
+/// a session once, when first entered; after any session ends, only
+/// an explicit Restart tap starts a new one. Without this, a session
+/// that exits at once (e.g. exit 255) loops forever, printing a new
+/// "[session exited: …]" line on every rebuild.
+class AutoStartGuard {
+  bool _taken = false;
+
+  /// Returns true only the first time it is called.
+  bool take() {
+    if (_taken) return false;
+    _taken = true;
+    return true;
+  }
+}
+
 /// The Terminal tab's own PTY session to the Linux guest.
 ///
 /// Separate from the agent's pipe session (AgentService guest tools):
@@ -26,6 +42,7 @@ class TerminalService extends GetxService {
   StreamSubscription<dynamic>? _events;
   late final ByteConversionSink _utf8Sink;
   bool _restarting = false;
+  final _autoStartGuard = AutoStartGuard();
 
   TerminalService() {
     terminal = Terminal(
@@ -39,7 +56,13 @@ class TerminalService extends GetxService {
         .startChunkedConversion(_TerminalWriteSink(terminal.write));
   }
 
-  Future<void> start({int rows = 24, int cols = 80}) async {
+  /// Starts the PTY session. With [auto] true (the Terminal tab's
+  /// auto-start) this is one-shot per app lifetime: a session that
+  /// exits at once must not restart itself in a loop — after any
+  /// session end, only an explicit [restart] (or [start]) tap starts
+  /// a new one.
+  Future<void> start({int rows = 24, int cols = 80, bool auto = false}) async {
+    if (auto && !_autoStartGuard.take()) return;
     if (running.value || starting.value) return;
     starting.value = true;
     exited.value = false;
@@ -77,6 +100,15 @@ class TerminalService extends GetxService {
     if (event is Uint8List) {
       _utf8Sink.add(event);
     } else if (event is Map) {
+      // Diagnostics from the native side (GuestPty.start logs the
+      // exact proot argv + env keys): keep them in the app log so a
+      // silent session exit can be matched against what launched.
+      final logLine = event['log'];
+      if (logLine is String) {
+        if (Get.isRegistered<AppLogService>()) {
+          Get.find<AppLogService>().info(logLine);
+        }
+      }
       final code = event['exit'];
       if (code != null) {
         running.value = false;

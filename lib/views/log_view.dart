@@ -39,7 +39,7 @@ class _LogViewState extends State<LogView> {
       confirmLabel: 'Clear',
       destructive: true,
     );
-    if (ok) _logs.clear();
+    if (ok) await _logs.clear();
   }
 
   @override

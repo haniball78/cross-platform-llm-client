@@ -160,6 +160,7 @@ object GuestSetup {
             File(root, "phone").mkdirs()
             File(root, "sdcard").mkdirs()
             File(root, "shared").mkdirs()
+            log(context, "Guest DNS: ${GuestSession.ensureGuestDns(context)}")
             tarball.delete()
             installPackages(context)
         } catch (e: Exception) {

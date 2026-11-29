@@ -24,8 +24,10 @@ class TerminalView extends StatelessWidget {
       final state = agent.guestSetupState.value;
       final ready = agent.guestReady;
       if (ready && !terminal.running.value && !terminal.starting.value) {
-        // Start once, after this frame, when setup just finished.
-        Future.microtask(() => terminal.start());
+        // Auto-start once, after this frame, when setup just finished.
+        // One-shot: after any session ends, only an explicit Restart
+        // tap starts a new one (see TerminalService.start auto flag).
+        Future.microtask(() => terminal.start(auto: true));
       }
       return SafeArea(
         child: Column(

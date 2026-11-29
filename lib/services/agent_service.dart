@@ -284,6 +284,7 @@ class AgentService extends GetxService {
         onToolUse?.call(note);
       }
       if (reply.text.startsWith('ERROR')) {
+        _logToolFailure('Agent brain error', details: _tail(reply.text, 200));
         finalText = reply.text;
         break;
       }
@@ -310,6 +311,22 @@ class AgentService extends GetxService {
       }
       final result = await executeTool(call);
       final name = '${call['tool'] ?? call['action'] ?? ''}';
+      // One log line per failed tool call. Tools that self-log their
+      // own failures (guestShell/guestWrite/guestRead/guestList/
+      // wirelessShell, and any native 'error:' result) are skipped
+      // here so a failure is never logged twice.
+      const selfLoggedTools = {
+        'guestShell',
+        'guestWrite',
+        'guestRead',
+        'guestList',
+        'wirelessShell',
+      };
+      if (AgentPlan.looksFailed(result) &&
+          !selfLoggedTools.contains(name) &&
+          !result.startsWith('error:')) {
+        _logToolFailure('Tool $name failed', details: _tail(result));
+      }
       final line =
           '🔧 used tool [${reply.brain}${reply.brain == 'cloud' ? '/${_cloudLabel(_lastCloudProvider)}' : ''}]: ${_describeTool(call)} → $result';
       toolUses.add(line);
@@ -875,7 +892,24 @@ class AgentService extends GetxService {
       'command': command,
       'connectPort': connectPort,
     });
-    return out.isEmpty ? 'wirelessShell failed: no output' : out;
+    if (out.isEmpty) {
+      _logToolFailure('wirelessShell failed: no output',
+          details: 'command: ${_short(command)}');
+      return 'wirelessShell failed: no output';
+    }
+    if (out.startsWith('error:')) {
+      _logToolFailure('wirelessShell failed',
+          details: 'command: ${_short(command)}\n${_tail(out)}');
+      return out;
+    }
+    if (out.startsWith('exit=')) {
+      final code = int.tryParse(out.split('\n').first.substring(5).trim());
+      if (code != null && code != 0) {
+        _logToolFailure('wirelessShell failed (exit=$code)',
+            details: 'command: ${_short(command)}\n${_tail(out)}');
+      }
+    }
+    return out;
   }
 
   // ── Linux guest (Ubuntu under proot) ──────────────────────────────
@@ -963,7 +997,24 @@ class AgentService extends GetxService {
       'command': command,
       'timeout': timeout.clamp(1, 120),
     });
-    return out.isEmpty ? 'guestShell failed: no output' : out;
+    if (out.isEmpty) {
+      _logToolFailure('guestShell failed: no output',
+          details: 'command: ${_short(command)}');
+      return 'guestShell failed: no output';
+    }
+    if (out.startsWith('error:')) {
+      _logToolFailure('guestShell failed',
+          details: 'command: ${_short(command)}\n${_tail(out)}');
+      return out;
+    }
+    if (out.startsWith('exit=')) {
+      final code = int.tryParse(out.split('\n').first.substring(5).trim());
+      if (code != null && code != 0) {
+        _logToolFailure('guestShell failed (exit=$code)',
+            details: 'command: ${_short(command)}\n${_tail(out)}');
+      }
+    }
+    return out;
   }
 
   Future<String> guestWrite(String path, String content) async {
@@ -983,6 +1034,12 @@ class AgentService extends GetxService {
       'path': normalized,
       'content': content,
     });
+    if (out.isEmpty || out.startsWith('guestWrite failed')) {
+      _logToolFailure(
+        out.isEmpty ? 'guestWrite failed: no output' : out.split('\n').first,
+        details: 'path: ${_short(normalized)}',
+      );
+    }
     return out.isEmpty ? 'guestWrite failed: no output' : out;
   }
 
@@ -996,6 +1053,12 @@ class AgentService extends GetxService {
       return 'guestRead failed: path escapes the guest ($path)';
     }
     final out = await _callString('agentGuestRead', {'path': normalized});
+    if (out.isEmpty || out.startsWith('guestRead failed')) {
+      _logToolFailure(
+        out.isEmpty ? 'guestRead failed: no output' : out.split('\n').first,
+        details: 'path: ${_short(normalized)}',
+      );
+    }
     return out.isEmpty ? 'guestRead failed: no output' : out;
   }
 
@@ -1009,6 +1072,12 @@ class AgentService extends GetxService {
       return 'guestList failed: path escapes the guest ($path)';
     }
     final out = await _callString('agentGuestList', {'path': normalized});
+    if (out.isEmpty || out.startsWith('guestList failed')) {
+      _logToolFailure(
+        out.isEmpty ? 'guestList failed: no output' : out.split('\n').first,
+        details: 'path: ${_short(normalized)}',
+      );
+    }
     return out.isEmpty ? 'guestList failed: no output' : out;
   }
 
@@ -1067,7 +1136,16 @@ class AgentService extends GetxService {
       'port': p,
       'code': code.trim(),
     });
-    return out.isEmpty ? 'Pairing failed: no answer from the phone.' : out;
+    if (out.isEmpty) {
+      _logToolFailure('Wireless pairing failed: no answer from the phone.',
+          details: 'port: $p');
+      return 'Pairing failed: no answer from the phone.';
+    }
+    if (out.startsWith('error:')) {
+      _logToolFailure('Wireless pairing failed',
+          details: 'port: $p\n${_tail(out, 200)}');
+    }
+    return out;
   }
 
   /// The pairing port + code the user typed in the Server view, or a
@@ -1135,6 +1213,24 @@ class AgentService extends GetxService {
         .setSetting(AppConstants.keyWirelessConnectPort, trimmed);
     return null;
   }
+
+  /// Logs one app error line. Failures are logged once, at the choke
+  /// point that owns them — the guest/wireless wrappers self-log, the
+  /// tool loop logs everything else — never on success, never twice
+  /// per failure. Never called with a pairing code or a secret.
+  void _logToolFailure(String message, {String? details}) {
+    if (!Get.isRegistered<AppLogService>()) return;
+    Get.find<AppLogService>().error(message, details: details);
+  }
+
+  /// First [max] chars of a command or argument, for a log line.
+  String _short(String text, [int max = 100]) =>
+      text.length <= max ? text : '${text.substring(0, max)}…';
+
+  /// Last [max] chars of a tool result, for log details — tails only,
+  /// never full guest output.
+  String _tail(String text, [int max = 500]) =>
+      text.length <= max ? text : text.substring(text.length - max);
 
   String _describeTool(Map<String, dynamic> call) {
     final name = '${call['tool'] ?? call['action'] ?? ''}';

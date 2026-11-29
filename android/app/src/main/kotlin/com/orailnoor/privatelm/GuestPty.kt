@@ -81,6 +81,9 @@ object GuestPty {
         }
         val argv = GuestSession.guestArgv(context, listOf("/bin/bash"))
         val env = GuestSession.guestEnv(context)
+        // Already-installed guests never re-run setup: make sure DNS
+        // is in place before launch (idempotent — see ensureGuestDns).
+        val dns = GuestSession.ensureGuestDns(context)
         val pidArray = IntArray(1)
         return try {
             val masterFd = createSubprocess(
@@ -97,6 +100,27 @@ object GuestPty {
             running = true
             startReader()
             startWaiter()
+            // Diagnostics for the next on-device test: what exactly
+            // was launched (argv + env keys) goes to the app log
+            // (Settings → Logs) as a 'log' event, so a silent 255
+            // exit can be matched against the real command. Env
+            // values are keys only, except the loader and tmp paths,
+            // which hold no secrets. The waiter's exit code is logged
+            // on the Dart side already ('Terminal session exited: N').
+            val sink = eventSink
+            if (sink != null) {
+                val argvText = argv.joinToString(" ")
+                val envSummary = env.joinToString(", ") { entry ->
+                    val key = entry.substringBefore('=')
+                    if (key == "PROOT_LOADER" || key == "PROOT_TMP_DIR") {
+                        entry
+                    } else {
+                        key
+                    }
+                }
+                val line = "PTY start: $argvText | env: $envSummary | dns: $dns"
+                mainHandler.post { sink.success(mapOf("log" to line)) }
+            }
             null
         } catch (e: Exception) {
             stopLocked()
