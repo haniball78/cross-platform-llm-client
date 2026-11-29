@@ -121,6 +121,30 @@ object GuestSession {
     @Volatile private var sessionAlive = false
 
     /**
+     * Set by [requestInterrupt]; [execute] checks it in its wait loop.
+     * Reset at the start of every execute so a stale cancel never
+     * kills the next command.
+     */
+    @Volatile private var interruptRequested = false
+
+    /**
+     * Interrupts the running guest command: sends Ctrl-C to the bash
+     * and wakes the waiting execute, which restarts the session and
+     * reports the command as cancelled. Safe to call from any thread:
+     * execute only reads (never writes) while it waits, and the
+     * writer access is null-guarded.
+     */
+    fun requestInterrupt() {
+        interruptRequested = true
+        try {
+            writer?.write(0x03)
+            writer?.flush()
+        } catch (_: Exception) {
+        }
+        synchronized(sessionLock) { sessionLock.notifyAll() }
+    }
+
+    /**
      * Starts the bash session when needed. Returns false when the
      * guest is not installed or proot cannot start.
      */
@@ -186,6 +210,7 @@ object GuestSession {
     fun execute(context: Context, command: String, timeoutSeconds: Long): String {
         val timeout = timeoutSeconds.coerceIn(1L, MAX_TIMEOUT_SECONDS)
         synchronized(sessionLock) {
+            interruptRequested = false
             if (!ensureStarted(context)) {
                 return "error: Linux guest is not set up yet — open the Terminal tab to set it up."
             }
@@ -218,6 +243,7 @@ object GuestSession {
                     sentinelAt = index
                     break
                 }
+                if (interruptRequested) break
                 if (!sessionAlive) {
                     stopLocked()
                     return "error: guest session died"
@@ -229,6 +255,10 @@ object GuestSession {
                 } catch (_: InterruptedException) {
                     break
                 }
+            }
+            if (interruptRequested) {
+                stopLocked()
+                return "error: command cancelled — session restarted"
             }
             if (sentinelAt < 0) {
                 try {

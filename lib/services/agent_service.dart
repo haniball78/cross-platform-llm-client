@@ -5,10 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../core/constants.dart';
+import 'agent_memory_service.dart';
 import 'app_log_service.dart';
+import 'background_task_service.dart';
 import 'cloud_service.dart';
 import 'cluster_service.dart';
 import 'guest_paths.dart';
+import 'guest_tools.dart';
 import 'hive_service.dart';
 import 'inference_service.dart';
 
@@ -79,6 +82,18 @@ class AgentService extends GetxService {
   /// The user can turn the phone tools off entirely.
   final toolsEnabled = true.obs;
 
+  /// Extra guest tools (guestDownload, guestSearch). Default on.
+  final extraGuestToolsEnabled = true.obs;
+
+  AgentMemoryService? get _memory => Get.isRegistered<AgentMemoryService>()
+      ? Get.find<AgentMemoryService>()
+      : null;
+
+  BackgroundTaskService? get _bgTasks =>
+      Get.isRegistered<BackgroundTaskService>()
+          ? Get.find<BackgroundTaskService>()
+          : null;
+
   /// Linux guest first-run setup: 'not_started' | 'downloading' |
   /// 'extracting' | 'installing' | 'ready' | 'ready_no_packages' |
   /// 'failed'. Persisted in Hive so setup never re-runs.
@@ -122,6 +137,11 @@ class AgentService extends GetxService {
           defaultValue: true,
         ) ??
         true;
+    extraGuestToolsEnabled.value = hive.getSetting<bool>(
+          AppConstants.keyExtraGuestToolsEnabled,
+          defaultValue: true,
+        ) ??
+        true;
     guestSetupState.value = hive.getSetting<String>(
           AppConstants.keyGuestSetupState,
           defaultValue: 'not_started',
@@ -158,6 +178,12 @@ class AgentService extends GetxService {
         .setSetting(AppConstants.keyChatToolsEnabled, value);
   }
 
+  Future<void> setExtraGuestToolsEnabled(bool value) async {
+    extraGuestToolsEnabled.value = value;
+    await Get.find<HiveService>()
+        .setSetting(AppConstants.keyExtraGuestToolsEnabled, value);
+  }
+
   void toggleTools() => unawaited(setToolsEnabled(!toolsEnabled.value));
 
   // ── Tool loop ─────────────────────────────────────────────────────
@@ -184,6 +210,14 @@ class AgentService extends GetxService {
     var stopped = false;
     var hitLimit = false;
 
+    // Agent memory: what the agent remembers goes into the prompt once
+    // per agent run, only when the memory toggle is on.
+    final memory = _memory;
+    final effectiveSystemPrompt =
+        memory != null && memory.enabled.value && memory.facts.isNotEmpty
+            ? '$systemPrompt\n\n${AgentMemoryStore.memorySection(memory.facts.toList())}'
+            : systemPrompt;
+
     for (var round = 1; round <= maxToolRounds; round++) {
       if (shouldStop?.call() == true) {
         stopped = true;
@@ -191,7 +225,7 @@ class AgentService extends GetxService {
       }
       final reply = await askModel(
         prompt: lastUserTurn,
-        systemPrompt: _toolsSystemPrompt(systemPrompt),
+        systemPrompt: _toolsSystemPrompt(effectiveSystemPrompt),
         history: messages,
       );
       if (shouldStop?.call() == true) {
@@ -346,7 +380,7 @@ class AgentService extends GetxService {
 
   // ── Tool calls ────────────────────────────────────────────────────
 
-  static const _toolsSystemPromptSuffix = '\n\nPhone tools — you can '
+  static const _toolsBaseSuffix = '\n\nPhone tools — you can '
       'control this phone. To use one, reply with exactly one JSON '
       'object and no other text:\n'
       '{"tool":"tap","x":120,"y":300} — tap at dp coordinates;\n'
@@ -376,15 +410,51 @@ class AgentService extends GetxService {
       '{"tool":"guestList","path":"/home/agent"} — lists a directory.\n'
       'Shared with the phone: /phone (this app\u2019s files), /sdcard '
       '(shared files), /shared (/sdcard/PrivateLM) — the guest file '
-      'tools can read and write real phone files there.\n'
-      'Choose the tool for the job: accessibility (tap, clickText, '
-      'dumpScreen) for anything on the screen, wirelessShell for phone '
-      'system commands, guest tools for files and Linux commands — you '
-      'decide per step.\n'
+      'tools can read and write real phone files there.\n';
+
+  static const _toolsClosingSuffix = 'Choose the tool for the job: '
+      'accessibility (tap, clickText, dumpScreen) for anything on the '
+      'screen, wirelessShell for phone system commands, guest tools for '
+      'files and Linux commands, backgroundShell for long commands that '
+      'should keep running in the background — you decide per step.\n'
       'Tap only on coordinates from the dump. After a tool result, '
       'continue until done, then reply with your final answer as plain text.';
 
-  String _toolsSystemPrompt(String base) => base + _toolsSystemPromptSuffix;
+  /// The tool list the model sees. Tools whose toggle is off are not
+  /// listed here, and executeTool rejects their calls too.
+  String _buildToolsSuffix() {
+    final buffer = StringBuffer(_toolsBaseSuffix);
+    final memory = _memory;
+    if (memory != null && memory.enabled.value) {
+      buffer.write(
+        '{"tool":"remember","fact":"the user prefers dark mode"} — '
+        'remember one short fact about the user for later chats;\n',
+      );
+    }
+    if (extraGuestToolsEnabled.value) {
+      buffer.write(
+        '{"tool":"guestDownload","url":"https://example.com/file.zip",'
+        '"path":"file.zip"} — downloads a file into the guest '
+        '(max 100 MB, 60 s);\n',
+      );
+      buffer.write(
+        '{"tool":"guestSearch","query":"TODO","path":"/home/agent"} — '
+        'searches file contents in the guest (max 20 matching lines);\n',
+      );
+    }
+    final bg = _bgTasks;
+    if (bg != null && bg.enabled.value) {
+      buffer.write(
+        '{"tool":"backgroundShell","command":"apt-get update"} — runs a '
+        'long command in the background and returns its job id at once; '
+        'check it in Settings → Background tasks;\n',
+      );
+    }
+    buffer.write(_toolsClosingSuffix);
+    return buffer.toString();
+  }
+
+  String _toolsSystemPrompt(String base) => base + _buildToolsSuffix();
 
   bool _looksLikeToolCall(String reply) =>
       reply.contains('"tool"') || reply.contains('"action"');
@@ -509,10 +579,69 @@ class AgentService extends GetxService {
         case 'guestList':
           final path = '${call['path'] ?? ''}';
           return await guestList(path.isEmpty ? '/home/agent' : path);
+        case 'remember':
+          final memory = _memory;
+          if (memory == null || !memory.enabled.value) {
+            return 'Agent memory is off — turn it on in Settings → Agent '
+                'memory.';
+          }
+          final fact = '${call['fact'] ?? ''}';
+          if (fact.trim().isEmpty) {
+            return 'remember failed: fact is required';
+          }
+          final saved = await memory.remember(fact);
+          return saved
+              ? 'Remembered: ${fact.trim()}'
+              : 'remember failed: fact is empty, too long, or already '
+                  'remembered';
+        case 'guestDownload':
+          if (!extraGuestToolsEnabled.value) {
+            return 'Extra guest tools are off — turn them on in '
+                'Settings → Agent.';
+          }
+          final url = '${call['url'] ?? ''}';
+          final dlPath = '${call['path'] ?? ''}';
+          if (url.isEmpty || dlPath.isEmpty) {
+            return 'guestDownload failed: url and path are required';
+          }
+          return await guestDownload(url, dlPath);
+        case 'guestSearch':
+          if (!extraGuestToolsEnabled.value) {
+            return 'Extra guest tools are off — turn them on in '
+                'Settings → Agent.';
+          }
+          final query = '${call['query'] ?? ''}';
+          final searchPath = '${call['path'] ?? ''}';
+          if (query.isEmpty) {
+            return 'guestSearch failed: query is required';
+          }
+          return await guestSearch(
+            query,
+            searchPath.isEmpty ? '/home/agent' : searchPath,
+          );
+        case 'backgroundShell':
+          final bg = _bgTasks;
+          if (bg == null || !bg.enabled.value) {
+            return 'Background tasks are off — turn them on in '
+                'Settings → Background tasks.';
+          }
+          final command = '${call['command'] ?? ''}'.trim();
+          if (command.isEmpty) {
+            return 'backgroundShell failed: command is required';
+          }
+          final jobId = await bg.enqueue(command);
+          if (jobId == null) {
+            return 'backgroundShell failed: the Linux guest is not set '
+                'up yet — open the Terminal tab to set it up.';
+          }
+          return 'Background job started (id: $jobId). It keeps running '
+              'while the app is in the background; see Settings → '
+              'Background tasks.';
         default:
           return 'Unknown tool "$name". Available tools: tap, clickText, '
               'swipe, back, home, recents, dumpScreen, wirelessStatus, '
-              'wirelessShell, guestShell, guestWrite, guestRead, guestList.';
+              'wirelessShell, guestShell, guestWrite, guestRead, guestList, '
+              'remember, guestDownload, guestSearch, backgroundShell.';
       }
     } on _AgentNotAvailable catch (e) {
       return e.message;
@@ -721,6 +850,45 @@ class AgentService extends GetxService {
     return out.isEmpty ? 'guestList failed: no output' : out;
   }
 
+  /// Downloads a URL into the guest with curl (follows redirects,
+  /// 60 s, 100 MB cap). The path must be writable inside the guest.
+  Future<String> guestDownload(String url, String path) async {
+    if (!guestReady) {
+      return 'guestDownload failed: the Linux guest is not set up yet — '
+          'open the Terminal tab to set it up.';
+    }
+    final error = GuestDownloadArgs.validate(url, path);
+    if (error != null) return 'guestDownload failed: $error';
+    final normalized = GuestPaths.normalize(path);
+    final command = GuestDownloadArgs.buildCommand(url, normalized);
+    final out = await guestShell(command, timeout: 120);
+    if (out.startsWith('error:')) return out;
+    return GuestDownloadArgs.parseResult(out, normalized);
+  }
+
+  /// Case-insensitive recursive search of file contents in the guest.
+  Future<String> guestSearch(String query, String path) async {
+    if (!guestReady) {
+      return 'guestSearch failed: the Linux guest is not set up yet — '
+          'open the Terminal tab to set it up.';
+    }
+    final error = GuestSearchArgs.validate(query, path);
+    if (error != null) return 'guestSearch failed: $error';
+    final normalized = GuestPaths.normalize(path);
+    final command = GuestSearchArgs.buildCommand(query, normalized);
+    final out = await guestShell(command, timeout: 120);
+    if (out.startsWith('error:')) return out;
+    final body = out.contains('\n') ? out.substring(out.indexOf('\n') + 1) : '';
+    return GuestSearchArgs.formatResults(body, normalized);
+  }
+
+  /// Interrupts the running guest command (background task cancel).
+  Future<void> interruptGuest() async {
+    try {
+      await _channel.invokeMethod('agentGuestInterrupt');
+    } catch (_) {}
+  }
+
   /// Pairs this app with the phone's own wireless debugging, using
   /// the port + 6-digit code the user typed in the Server view.
   /// Returns the result line to show the user.
@@ -835,6 +1003,14 @@ class AgentService extends GetxService {
         return 'guestRead "${call['path'] ?? ''}"';
       case 'guestList':
         return 'guestList "${call['path'] ?? ''}"';
+      case 'remember':
+        return 'remember "${call['fact'] ?? ''}"';
+      case 'guestDownload':
+        return 'guestDownload "${call['url'] ?? ''}" → "${call['path'] ?? ''}"';
+      case 'guestSearch':
+        return 'guestSearch "${call['query'] ?? ''}"';
+      case 'backgroundShell':
+        return 'backgroundShell "${call['command'] ?? ''}"';
       default:
         return name;
     }

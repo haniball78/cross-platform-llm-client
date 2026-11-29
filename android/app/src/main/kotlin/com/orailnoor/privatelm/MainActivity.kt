@@ -375,6 +375,11 @@ class MainActivity : FlutterActivity() {
                 result.success(true)
                 return@setMethodCallHandler
             }
+            if (call.method == "agentGuestInterrupt") {
+                GuestSession.requestInterrupt()
+                result.success(true)
+                return@setMethodCallHandler
+            }
             val service = PrivateLmAccessibilityService.instance
             if (service == null) {
                 result.error(

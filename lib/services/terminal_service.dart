@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:xterm2/xterm.dart';
 
+import 'app_log_service.dart';
+
 /// The Terminal tab's own PTY session to the Linux guest.
 ///
 /// Separate from the agent's pipe session (AgentService guest tools):
@@ -80,6 +82,12 @@ class TerminalService extends GetxService {
         running.value = false;
         exited.value = true;
         terminal.write('\r\n[session exited: $code — tap Restart]\r\n');
+        // The exit code is also the clue for the next diagnosis
+        // (why the guest shell died), so keep it in the app log.
+        if (Get.isRegistered<AppLogService>()) {
+          Get.find<AppLogService>().error(
+              'Terminal session exited: $code');
+        }
       }
     }
   }

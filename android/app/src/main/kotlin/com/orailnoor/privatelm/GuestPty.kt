@@ -1,6 +1,8 @@
 package com.orailnoor.privatelm
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import io.flutter.plugin.common.EventChannel
 import java.io.FileInputStream
@@ -55,6 +57,18 @@ object GuestPty {
     private var readerThread: Thread? = null
     private var waiterThread: Thread? = null
 
+    /**
+     * Flutter's EventSink MUST be called on the main thread
+     * (FlutterJNI enforces @UiThread and throws otherwise). The
+     * reader and waiter threads below are background threads, so
+     * every event goes through this handler. Calling the sink
+     * directly from those threads crashed the whole app on
+     * 2026-11-29 (dropbox: "Methods marked with @UiThread must
+     * be executed on the main thread. Current thread:
+     * guest-pty-waiter", GuestPty.kt:122).
+     */
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     fun setEventSink(sink: EventChannel.EventSink?) {
         eventSink = sink
     }
@@ -98,7 +112,11 @@ object GuestPty {
                 val buffer = ByteArray(8192)
                 var read: Int
                 while (input.read(buffer).also { read = it } != -1) {
-                    eventSink?.success(buffer.copyOf(read))
+                    val data = buffer.copyOf(read)
+                    val sink = eventSink
+                    if (sink != null) {
+                        mainHandler.post { sink.success(data) }
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -119,8 +137,13 @@ object GuestPty {
             synchronized(this) {
                 if (running) {
                     running = false
-                    eventSink?.success(mapOf("exit" to code))
-                    eventSink?.endOfStream()
+                    val sink = eventSink
+                    if (sink != null) {
+                        mainHandler.post {
+                            sink.success(mapOf("exit" to code))
+                            sink.endOfStream()
+                        }
+                    }
                     stopLocked()
                 }
             }

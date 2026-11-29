@@ -7,6 +7,10 @@ import '../core/ui.dart';
 import '../widgets/home_empty_state.dart' show providerLabel;
 import '../services/inference_service.dart';
 import '../services/hive_service.dart';
+import '../services/agent_service.dart';
+import '../services/agent_memory_service.dart';
+import '../services/background_job.dart';
+import '../services/background_task_service.dart';
 import '../services/local_image_service.dart';
 import '../services/update_service.dart';
 import '../services/device_info_service.dart';
@@ -93,6 +97,53 @@ class SettingsView extends GetView<SettingsController> {
                     ]),
               ),
             ]),
+            const SectionHeader('Agent memory'),
+            if (Get.isRegistered<AgentMemoryService>())
+              AppGroup(dividerIndent: 60, children: [
+                _buildMemoryToggleRow(context),
+                _navRow(
+                  context,
+                  icon: Icons.lightbulb_outline_rounded,
+                  title: 'Saved facts',
+                  value:
+                      '${Get.find<AgentMemoryService>().facts.length} facts',
+                  builder: (ctx) => _buildMemoryFactsPage(ctx),
+                ),
+              ]),
+            const SectionHeader('Extra guest tools'),
+            if (Get.isRegistered<AgentService>())
+              AppGroup(dividerIndent: 60, children: [
+                AppRow(
+                  icon: Icons.download_rounded,
+                  title: 'Download & search in the guest',
+                  subtitle:
+                      'Lets the agent download files and search file contents in the Linux guest',
+                  trailing: Switch(
+                    value: Get.find<AgentService>()
+                        .extraGuestToolsEnabled
+                        .value,
+                    onChanged: (v) => Get.find<AgentService>()
+                        .setExtraGuestToolsEnabled(v),
+                  ),
+                  onTap: () {
+                    final agent = Get.find<AgentService>();
+                    agent.setExtraGuestToolsEnabled(
+                        !agent.extraGuestToolsEnabled.value);
+                  },
+                ),
+              ]),
+            const SectionHeader('Background tasks'),
+            if (Get.isRegistered<BackgroundTaskService>())
+              AppGroup(dividerIndent: 60, children: [
+                _buildBackgroundToggleRow(context),
+                _navRow(
+                  context,
+                  icon: Icons.work_history_rounded,
+                  title: 'Jobs',
+                  value: _backgroundJobsSummary(),
+                  builder: (ctx) => _buildBackgroundJobsPage(ctx),
+                ),
+              ]),
             const SectionHeader('Performance'),
             AppGroup(dividerIndent: 60, children: [
               _navRow(
@@ -920,6 +971,128 @@ class SettingsView extends GetView<SettingsController> {
   /// exemption and the background service. The section is a plain list of
   /// rows; every action opens a system screen — Android never lets an app
   /// grant these to itself.
+  Widget _buildMemoryToggleRow(BuildContext context) {
+    final memory = Get.find<AgentMemoryService>();
+    return AppRow(
+      icon: Icons.psychology_outlined,
+      title: 'Agent memory',
+      subtitle: memory.enabled.value
+          ? 'The agent remembers facts across chats'
+          : 'Off — the agent starts each chat fresh',
+      trailing: Switch(
+        value: memory.enabled.value,
+        onChanged: (v) => memory.setEnabled(v),
+      ),
+      onTap: () => memory.setEnabled(!memory.enabled.value),
+    );
+  }
+
+  Widget _buildMemoryFactsPage(BuildContext context) {
+    final memory = Get.find<AgentMemoryService>();
+    if (memory.facts.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(16),
+        child: Text(
+          'No facts saved yet. The agent saves facts with the remember tool.',
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AppGroup(dividerIndent: 60, children: [
+          for (var i = 0; i < memory.facts.length; i++)
+            AppRow(
+              icon: Icons.lightbulb_outline_rounded,
+              title: memory.facts[i],
+              trailing: IconButton(
+                icon: const Icon(Icons.delete_outline_rounded),
+                onPressed: () => memory.removeAt(i),
+              ),
+            ),
+        ]),
+        const SizedBox(height: 12),
+        TextButton(
+          onPressed: () => memory.clearAll(),
+          child: const Text('Clear all'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBackgroundToggleRow(BuildContext context) {
+    final tasks = Get.find<BackgroundTaskService>();
+    return AppRow(
+      icon: Icons.play_circle_outline_rounded,
+      title: 'Background tasks',
+      subtitle: tasks.enabled.value
+          ? 'Long guest commands keep running in the background (holds a wake lock and shows a notification while a job runs)'
+          : 'Off — guest commands only run while the chat is open',
+      trailing: Switch(
+        value: tasks.enabled.value,
+        onChanged: (v) => tasks.setEnabled(v),
+      ),
+      onTap: () => tasks.setEnabled(!tasks.enabled.value),
+    );
+  }
+
+  String _backgroundJobsSummary() {
+    final tasks = Get.find<BackgroundTaskService>();
+    final running = tasks.jobs.where((j) => j.isRunning).length;
+    final queued = tasks.jobs.where((j) => j.isQueued).length;
+    if (running > 0) return '$running running';
+    if (queued > 0) return '$queued queued';
+    return '${tasks.jobs.length} jobs';
+  }
+
+  Widget _buildBackgroundJobsPage(BuildContext context) {
+    final tasks = Get.find<BackgroundTaskService>();
+    final jobs = tasks.jobs;
+    if (jobs.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(16),
+        child: Text(
+          'No jobs yet. The agent starts jobs with the backgroundShell tool.',
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AppGroup(dividerIndent: 60, children: [
+          for (final job in jobs)
+            AppRow(
+              icon: Icons.terminal_rounded,
+              title: job.command,
+              subtitle: _backgroundJobSubtitle(job),
+              trailing: (job.isQueued || job.isRunning)
+                  ? TextButton(
+                      onPressed: () => tasks.cancelJob(job.id),
+                      child: const Text('Cancel'),
+                    )
+                  : null,
+            ),
+        ]),
+        const SizedBox(height: 12),
+        TextButton(
+          onPressed: () => tasks.clearFinished(),
+          child: const Text('Clear finished'),
+        ),
+      ],
+    );
+  }
+
+  String _backgroundJobSubtitle(BackgroundJob job) {
+    final buffer = StringBuffer(job.statusLabel);
+    if (job.exitCode != null) buffer.write(' · exit ${job.exitCode}');
+    final tail = job.outputTail;
+    if (tail.isNotEmpty) {
+      final shown = tail.length > 200 ? '${tail.substring(0, 200)}…' : tail;
+      buffer.write('\n$shown');
+    }
+    return buffer.toString();
+  }
+
   Widget _buildPermissionsGroup(BuildContext context) {
     final t = AppTokens.of(context);
     if (!Get.isRegistered<OverlayService>()) {

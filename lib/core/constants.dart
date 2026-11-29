@@ -12,6 +12,13 @@ class AppConstants {
   static const String keyAgentBrainMode =
       'agent_brain_mode'; // 'both' | 'local' | 'cloud'
   static const String keyChatToolsEnabled = 'chat_tools_enabled';
+  static const String keyAgentMemoryEnabled = 'agent_memory_enabled';
+  static const String keyAgentMemoryFacts = 'agent_memory_facts';
+  static const String keyExtraGuestToolsEnabled =
+      'extra_guest_tools_enabled';
+  static const String keyBackgroundTasksEnabled =
+      'background_tasks_enabled';
+  static const String keyBackgroundJobs = 'background_jobs';
   static const String keyWirelessPairPort = 'wireless_pair_port';
   static const String keyWirelessPairCode = 'wireless_pair_code';
   static const String keyWirelessConnectPort = 'wireless_connect_port';

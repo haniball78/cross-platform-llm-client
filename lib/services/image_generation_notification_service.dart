@@ -49,9 +49,9 @@ class ImageGenerationNotificationService {
         autoStartOnBoot: false,
         isForegroundMode: true,
         notificationChannelId: _channelId,
-        initialNotificationTitle: 'Image generation running',
+        initialNotificationTitle: 'PrivateLM running',
         initialNotificationContent:
-            'You can leave the app. We will notify you when it finishes.',
+            'Working in the background — you can leave the app.',
         foregroundServiceNotificationId: _foregroundNotificationId,
         foregroundServiceTypes: const [AndroidForegroundType.dataSync],
       ),
@@ -233,6 +233,17 @@ void imageGenerationBackgroundStart(ServiceInstance service) async {
           'You can leave the app. We will notify you when it finishes.';
       service.setForegroundNotificationInfo(
         title: 'Image generation running',
+        content: content,
+      );
+    });
+    // Background agent tasks share this same service (one foreground
+    // service, one wake lock): the task runner feeds it progress
+    // events while a job runs.
+    service.on('taskProgress').listen((event) {
+      final content = event?['content'] as String? ??
+          'Background task running.';
+      service.setForegroundNotificationInfo(
+        title: 'Background task running',
         content: content,
       );
     });
