@@ -4,11 +4,13 @@ import android.app.AlertDialog
 import android.app.AlarmManager
 import android.app.DownloadManager
 import android.app.PendingIntent
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import androidx.core.content.FileProvider
 import android.util.Log
 import android.os.Handler
@@ -253,6 +255,16 @@ class MainActivity : FlutterActivity() {
                 "openAccessibilitySettings" -> {
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     result.success(true)
+                }
+                "isAccessibilityEnabled" -> {
+                    val manager = getSystemService(Context.ACCESSIBILITY_SERVICE)
+                        as? AccessibilityManager
+                    val enabled = manager
+                        ?.getEnabledAccessibilityServiceList(
+                            AccessibilityServiceInfo.FEEDBACK_GENERIC)
+                        ?.any { it.id.startsWith("$packageName/") }
+                        ?: false
+                    result.success(enabled)
                 }
                 "startBubble" -> {
                     if (!Settings.canDrawOverlays(this)) {

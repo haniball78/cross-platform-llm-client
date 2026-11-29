@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../core/constants.dart';
+import 'app_log_service.dart';
 import 'cloud_service.dart';
 import 'cluster_service.dart';
 import 'guest_paths.dart';
@@ -78,11 +79,32 @@ class AgentService extends GetxService {
   /// The user can turn the phone tools off entirely.
   final toolsEnabled = true.obs;
 
-  /// Linux guest first-run setup: 'not_started' | 'copying' |
+  /// Linux guest first-run setup: 'not_started' | 'downloading' |
   /// 'extracting' | 'installing' | 'ready' | 'ready_no_packages' |
   /// 'failed'. Persisted in Hive so setup never re-runs.
   final guestSetupState = 'not_started'.obs;
   final guestPackagesInstalled = false.obs;
+
+  /// Setup progress 0.0–1.0 and the current status line, polled from
+  /// the native setup thread. Drives the first-run screen's bar.
+  final guestSetupProgress = 0.0.obs;
+  final guestSetupMessage = ''.obs;
+
+  /// The timestamped setup log is forwarded line by line to the app
+  /// log (Settings → Logs) — the one place logs live. There is no
+  /// separate setup-log observable on purpose: no second log store,
+  /// no separate log screen.
+  var _setupLogForwarded = 0;
+
+  /// The first-run download screen is dismissed for good once the user
+  /// taps "Continue without Linux". Setup stays available from the
+  /// Terminal tab.
+  final firstRunDismissed = false.obs;
+
+  /// Show the first-run screen until the guest is ready or the user
+  /// skips it. Also true while a setup is running or has failed, so
+  /// the screen doubles as the progress / retry UI.
+  bool get showFirstRun => !firstRunDismissed.value && !guestReady;
 
   String? _lastCloudProvider;
 
@@ -110,6 +132,17 @@ class AgentService extends GetxService {
           defaultValue: false,
         ) ??
         false;
+    firstRunDismissed.value =
+        hive.getSetting<bool>('first_run_dismissed', defaultValue: false) ??
+            false;
+  }
+
+  /// Hides the first-run screen for good. The Linux guest can still be
+  /// set up later from the Terminal tab.
+  Future<void> dismissFirstRun() async {
+    firstRunDismissed.value = true;
+    await Get.find<HiveService>()
+        .setSetting('first_run_dismissed', true);
   }
 
   Future<void> setBrainMode(String mode) async {
@@ -586,6 +619,32 @@ class AgentService extends GetxService {
       final state = '${status['state'] ?? ''}';
       if (state.isNotEmpty) guestSetupState.value = state;
       guestPackagesInstalled.value = status['packagesInstalled'] == true;
+      final progress = status['progress'];
+      if (progress is num) guestSetupProgress.value = progress.toDouble();
+      final message = status['message'];
+      if (message is String && message.isNotEmpty) {
+        guestSetupMessage.value = message;
+      }
+      final log = status['log'];
+      if (log is String && log.isNotEmpty) {
+        final lines =
+            log.split('\n').where((l) => l.trim().isNotEmpty).toList();
+        // A fresh run clears the native log, so fewer lines than
+        // forwarded means: start over from the first line.
+        if (lines.length < _setupLogForwarded) _setupLogForwarded = 0;
+        if (Get.isRegistered<AppLogService>() &&
+            lines.length > _setupLogForwarded) {
+          final appLog = Get.find<AppLogService>();
+          for (final line in lines.sublist(_setupLogForwarded)) {
+            if (line.contains('FAILED')) {
+              appLog.error(line);
+            } else {
+              appLog.info(line);
+            }
+          }
+          _setupLogForwarded = lines.length;
+        }
+      }
       final hive =
           Get.isRegistered<HiveService>() ? Get.find<HiveService>() : null;
       if (hive != null) {

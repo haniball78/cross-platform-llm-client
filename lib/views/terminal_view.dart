@@ -4,6 +4,7 @@ import 'package:xterm2/xterm.dart' as xterm;
 
 import '../services/agent_service.dart';
 import '../services/terminal_service.dart';
+import 'log_view.dart';
 
 /// The Terminal tab: a live shell in the Ubuntu guest, as fake root.
 ///
@@ -183,7 +184,7 @@ class _SetupArea extends StatelessWidget {
       {required this.agent, required this.state, required this.isDark});
 
   static const _labels = {
-    'copying': 'Copying system files…',
+    'downloading': 'Downloading the system (28 MB)…',
     'extracting': 'Extracting the system…',
     'installing': 'Installing packages (python3, git, nodejs)…',
   };
@@ -207,8 +208,8 @@ class _SetupArea extends StatelessWidget {
             const SizedBox(height: 8),
             const Text(
               'A real Linux shell with python3, git and nodejs. '
-              'The system ships with the app and installs on first '
-              'use (about 80 MB). The agent uses the same system '
+              'The system downloads on first use (about 80 MB once '
+              'installed). The agent uses the same system '
               'through its guest tools; this terminal is a separate '
               'session, so your typing never mixes with its commands.',
               textAlign: TextAlign.center,
@@ -222,7 +223,17 @@ class _SetupArea extends StatelessWidget {
               const Icon(Icons.error_outline_rounded,
                   size: 32, color: Colors.red),
               const SizedBox(height: 8),
-              const Text('Setup failed — check storage and try again.'),
+              Text(
+                agent.guestSetupMessage.value.isNotEmpty
+                    ? agent.guestSetupMessage.value
+                    : 'Setup failed — check storage and try again.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => Get.to(() => const LogView()),
+                child: const Text('View logs'),
+              ),
               const SizedBox(height: 12),
               FilledButton(
                 onPressed: () => agent.startGuestSetup(),

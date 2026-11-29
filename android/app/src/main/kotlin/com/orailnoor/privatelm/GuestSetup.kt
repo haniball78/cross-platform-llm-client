@@ -6,27 +6,36 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.zip.GZIPInputStream
 
 /**
- * First-run setup of the Ubuntu guest: copies the bundled rootfs
- * tarball out of the APK assets, verifies its sha256, extracts it
- * to filesDir/linux-guest, then installs python3/git/nodejs once
- * over the network. Without network the guest still boots with the
- * base tools and the packages install is retried later.
+ * First-run setup of the Ubuntu guest: downloads the stock rootfs
+ * tarball from the official Ubuntu server (it is NOT bundled in the
+ * APK), verifies its sha256, extracts it to filesDir/linux-guest,
+ * then installs python3/git/nodejs once over the network. Without
+ * network the setup fails cleanly and can be retried later; the app
+ * works without the guest until then.
  *
  * State is kept here for polling; the Dart side persists the final
  * state in Hive so setup never re-runs.
  */
 object GuestSetup {
-    const val TARBALL_ASSET = "ubuntu-base-22.04-base-arm64.tar.gz"
+    const val TARBALL_URL =
+        "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04-base-arm64.tar.gz"
     const val TARBALL_SHA256 =
         "6dd67ec02fdc64b5bba4125066462d01e66a2ae14c4c9e571541fba617d7e721"
     const val TARBALL_SIZE = 27660560L
     private const val MIN_FREE_BYTES = 400L * 1024 * 1024
     private const val APT_PACKAGES =
         "python3 git nodejs openssh-client bash curl"
+    private const val MAX_LOG_LINES = 200
 
     @Volatile var state = "not_started"
         private set
@@ -36,10 +45,31 @@ object GuestSetup {
         private set
     @Volatile private var running = false
 
+    /** Timestamped setup log: kept in memory (capped) and exposed via
+     * status() so the Dart side forwards it to the app log — the one
+     * place logs live (Settings → Logs). There is no second log file
+     * and no separate log screen: a failed setup must be diagnosable
+     * from the app log alone. */
+    private val logLines = mutableListOf<String>()
+
+    private fun log(context: Context, line: String) {
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val entry = "[$stamp] $line"
+        synchronized(logLines) {
+            logLines.add(entry)
+            if (logLines.size > MAX_LOG_LINES) logLines.removeAt(0)
+        }
+    }
+
+    private fun logSnapshot(): String = synchronized(logLines) {
+        logLines.joinToString("\n")
+    }.takeLast(8000)
+
     fun status(context: Context): Map<String, Any> = mapOf(
         "state" to state,
         "progress" to progress.toDouble(),
         "message" to message,
+        "log" to logSnapshot(),
         "guestReady" to (state == "ready" || state == "ready_no_packages"),
         "packagesInstalled" to GuestSession.packagesInstalled(context),
     )
@@ -63,6 +93,7 @@ object GuestSetup {
         }
         Thread({
             try {
+                log(context.applicationContext, "Retrying package install…")
                 installPackages(context.applicationContext)
             } finally {
                 synchronized(this) { running = false }
@@ -72,24 +103,40 @@ object GuestSetup {
 
     private fun runSetup(context: Context) {
         try {
-            state = "copying"
+            synchronized(logLines) { logLines.clear() }
+            val freeMb = GuestSession.freeBytes(context) / (1024 * 1024)
+            log(context, "Setup started — free space: $freeMb MB (need 400 MB)")
             progress = 0.02f
             message = "Checking storage…"
             if (GuestSession.freeBytes(context) < MIN_FREE_BYTES) {
-                fail("Not enough free space — the Linux guest needs 400 MB free.")
+                fail(context, "Not enough free space — the Linux guest needs 400 MB free.")
                 return
             }
             val tarball = File(context.filesDir, "linux-guest.tar.gz")
             if (!tarball.isFile || tarball.length() != TARBALL_SIZE ||
                 sha256(tarball) != TARBALL_SHA256
             ) {
-                message = "Copying the Linux system…"
-                copyAsset(context, tarball)
-                if (sha256(tarball) != TARBALL_SHA256) {
+                state = "downloading"
+                message = "Downloading the Linux system (28 MB)…"
+                tarball.delete()
+                log(context, "Downloading tarball from $TARBALL_URL")
+                try {
+                    downloadTarball(tarball)
+                } catch (e: Exception) {
                     tarball.delete()
-                    fail("The Linux system file failed its integrity check.")
+                    fail(context, "Could not download the Linux system: " +
+                        "${e.message} — check the network and retry.")
                     return
                 }
+                log(context, "Downloaded ${tarball.length()} bytes")
+                if (sha256(tarball) != TARBALL_SHA256) {
+                    tarball.delete()
+                    fail(context, "The Linux system file failed its integrity check.")
+                    return
+                }
+                log(context, "SHA-256 verified")
+            } else {
+                log(context, "Tarball already on disk, hash OK — skipping download")
             }
             state = "extracting"
             progress = 0.2f
@@ -97,15 +144,18 @@ object GuestSetup {
             val staging = File(context.filesDir, "linux-guest.new")
             staging.deleteRecursively()
             staging.mkdirs()
-            extractTarball(tarball, staging) { fraction ->
+            log(context, "Extracting tarball…")
+            val extracted = extractTarball(tarball, staging) { fraction ->
                 progress = 0.2f + 0.6f * fraction
             }
+            log(context, "Extracted $extracted entries")
             val root = GuestSession.guestRoot(context)
             root.deleteRecursively()
             if (!staging.renameTo(root)) {
-                fail("Could not activate the Linux system.")
+                fail(context, "Could not activate the Linux system.")
                 return
             }
+            log(context, "Activated linux-guest")
             File(root, "home/agent").mkdirs()
             File(root, "phone").mkdirs()
             File(root, "sdcard").mkdirs()
@@ -113,7 +163,11 @@ object GuestSetup {
             tarball.delete()
             installPackages(context)
         } catch (e: Exception) {
-            fail(e.message ?: e.toString())
+            log(context, "FAILED with exception: ${e.message ?: e.toString()}")
+            e.stackTraceToString().lineSequence().take(10).forEach {
+                log(context, it)
+            }
+            fail(context, e.message ?: e.toString())
         } finally {
             synchronized(this) { running = false }
         }
@@ -123,10 +177,13 @@ object GuestSetup {
         state = "installing"
         progress = 0.85f
         message = "Installing python3, git and nodejs…"
+        log(context, "Installing packages — apt-get update…")
         val update = GuestSession.execute(
             context, "apt-get update", 120
         )
         if (!update.startsWith("exit=0")) {
+            log(context, "apt-get update failed: ${update.lineSequence().firstOrNull()}")
+            log(context, update.takeLast(800))
             GuestSession.execute(context, "echo setup > /dev/null", 10)
             state = "ready_no_packages"
             progress = 1f
@@ -136,10 +193,13 @@ object GuestSetup {
                 .writeText("ready_no_packages\n")
             return
         }
+        log(context, "apt-get update OK — installing $APT_PACKAGES…")
         val install = GuestSession.execute(
             context, "DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_PACKAGES", 300
         )
         if (!install.startsWith("exit=0")) {
+            log(context, "apt-get install failed: ${install.lineSequence().firstOrNull()}")
+            log(context, install.takeLast(800))
             state = "ready_no_packages"
             progress = 1f
             message = "Linux guest is ready, but installing $APT_PACKAGES failed — retry from the Terminal tab."
@@ -154,23 +214,50 @@ object GuestSetup {
         state = "ready"
         progress = 1f
         message = "Linux guest is ready."
+        log(context, "Setup ready — packages installed")
     }
 
-    private fun fail(text: String) {
+    private fun fail(context: Context, text: String) {
         state = "failed"
         progress = 0f
         message = text
+        log(context, "FAILED: $text")
     }
 
-    private fun copyAsset(context: Context, dest: File) {
-        context.assets.open(TARBALL_ASSET).use { input ->
+    /**
+     * Downloads the rootfs tarball from the official Ubuntu server.
+     * Progress runs 0.02–0.20 of the whole setup. A partial or
+     * size-mismatched download throws; the caller deletes the file.
+     */
+    private fun downloadTarball(dest: File) {
+        val conn = URL(TARBALL_URL).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = true
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 30_000
+        conn.connect()
+        if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+            throw IOException("HTTP ${conn.responseCode}")
+        }
+        val total = conn.contentLengthLong
+        if (total > 0 && total != TARBALL_SIZE) {
+            throw IOException("unexpected size: $total bytes")
+        }
+        conn.inputStream.use { input ->
             FileOutputStream(dest).use { output ->
                 val buffer = ByteArray(1024 * 1024)
                 var read: Int
+                var downloaded = 0L
                 while (input.read(buffer).also { read = it } != -1) {
                     output.write(buffer, 0, read)
+                    downloaded += read
+                    if (total > 0) {
+                        progress = 0.02f + 0.18f * (downloaded.toFloat() / total)
+                    }
                 }
             }
+        }
+        if (dest.length() != TARBALL_SIZE) {
+            throw IOException("incomplete download: ${dest.length()} bytes")
         }
     }
 
@@ -189,15 +276,17 @@ object GuestSetup {
     /**
      * Streaming GNU tar reader: regular files, dirs, symlinks and
      * hardlinks; GNU longnames; device nodes and anything else are
-     * skipped. File modes come from the tar header.
+     * skipped. File modes come from the tar header. Returns the
+     * number of entries written, for the setup log.
      */
     private fun extractTarball(
         tarball: File,
         destDir: File,
         onProgress: (Float) -> Unit,
-    ) {
+    ): Int {
         val total = tarball.length().coerceAtLeast(1L)
         var compressedRead = 0L
+        var extracted = 0
         val counting = object : FileInputStream(tarball) {
             override fun read(b: ByteArray, off: Int, len: Int): Int {
                 val n = super.read(b, off, len)
@@ -239,6 +328,7 @@ object GuestSetup {
                             runCatching {
                                 Os.chmod(dir.path, parseOctal(header, 100, 8))
                             }
+                            extracted++
                         }
                     }
                     '2' -> {
@@ -248,6 +338,7 @@ object GuestSetup {
                             target.parentFile?.mkdirs()
                             runCatching { target.delete() }
                             runCatching { Os.symlink(link, target.path) }
+                            extracted++
                         }
                     }
                     '1' -> {
@@ -258,6 +349,7 @@ object GuestSetup {
                             val source = safeTarget(destDir, link)
                             if (source != null && source.isFile) {
                                 source.copyTo(target, overwrite = true)
+                                extracted++
                             }
                         }
                         skipBlocks(gzip, dataBlocks)
@@ -283,6 +375,7 @@ object GuestSetup {
                             runCatching {
                                 Os.chmod(target.path, parseOctal(header, 100, 8))
                             }
+                            extracted++
                         }
                     }
                     else -> skipBlocks(gzip, dataBlocks)
@@ -290,6 +383,7 @@ object GuestSetup {
                 onProgress((compressedRead.toFloat() / total).coerceIn(0f, 1f))
             }
         }
+        return extracted
     }
 
     private fun readFully(input: java.io.InputStream, buffer: ByteArray): Boolean {

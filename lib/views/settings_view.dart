@@ -17,6 +17,7 @@ import '../services/overlay_service.dart';
 import 'package:llama_flutter_android/llama_flutter_android.dart';
 import 'cluster_view.dart';
 import 'log_view.dart';
+import 'permission_consent_view.dart';
 import '../core/haptics.dart';
 
 const _tabular = [FontFeature.tabularFigures()];
@@ -931,6 +932,15 @@ class SettingsView extends GetView<SettingsController> {
     }
     final overlay = Get.find<OverlayService>();
     return Column(children: [
+      // The consent page comes first: the user reads why each
+      // permission is needed before any system request is opened.
+      AppRow(
+        icon: Icons.shield_outlined,
+        title: 'Why each permission',
+        subtitle: 'Read what every permission is for, then grant it',
+        chevron: true,
+        onTap: () => Get.to(() => const PermissionConsentView()),
+      ),
       AppRow(
         icon: Icons.layers_outlined,
         title: 'Draw over other apps',
@@ -941,14 +951,7 @@ class SettingsView extends GetView<SettingsController> {
             overlay.canDrawOverlays.value ? 'Granted' : 'Not granted',
             style: t.caption.copyWith(fontSize: 14)),
         chevron: true,
-        onTap: () async {
-          await overlay.requestOverlayPermission();
-          if (!overlay.canDrawOverlays.value && context.mounted) {
-            showToast('Overlay not granted',
-                'Allow "Display over other apps" for PrivateLM, then try again.',
-                tone: ToastTone.warning);
-          }
-        },
+        onTap: () => Get.to(() => const PermissionConsentView()),
       ),
       AppRow(
         icon: Icons.bubble_chart_outlined,
@@ -989,7 +992,7 @@ class SettingsView extends GetView<SettingsController> {
         title: 'Accessibility',
         subtitle: 'Enable PrivateLM in system Accessibility settings',
         chevron: true,
-        onTap: () => overlay.openAccessibilitySettings(),
+        onTap: () => Get.to(() => const PermissionConsentView()),
       ),
       AppRow(
         icon: Icons.battery_charging_full_rounded,

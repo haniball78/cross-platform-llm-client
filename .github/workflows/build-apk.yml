@@ -48,9 +48,11 @@ jobs:
       # alignment itself. Fails the run if the NDK is missing.
       - name: Build proot from source (16 KB aligned)
         run: bash scripts/build-proot.sh
-      # Fail fast if a guest binary lost its 16 KB alignment or the
-      # bundled Ubuntu image is not the pinned one (the hash is read
-      # from GuestSetup.kt, the single source of truth).
+      # Fail fast if a guest binary lost its 16 KB alignment, or if
+      # the Ubuntu tarball the app downloads on first run is not the
+      # pinned one (URL and hash are read from GuestSetup.kt, the
+      # single source of truth). The tarball is downloaded here and
+      # hash-checked, exactly like the app does at first run.
       - name: Verify guest artifacts
         run: |
           for so in android/app/src/main/jniLibs/arm64-v8a/libproot.so android/app/src/main/jniLibs/arm64-v8a/libproot-loader.so android/app/src/main/jniLibs/arm64-v8a/libtermux.so; do
@@ -61,7 +63,9 @@ jobs:
           done
           test "$(strings android/app/src/main/jniLibs/arm64-v8a/libproot.so | grep -cF v5.5.0-25dc6a31)" -ge 1 || { echo "proot version string not found"; exit 1; }
           PINNED=$(grep -oE '[0-9a-f]{64}' android/app/src/main/kotlin/com/orailnoor/privatelm/GuestSetup.kt | head -1)
-          ACTUAL=$(sha256sum assets/ubuntu-base-22.04-base-arm64.tar.gz | cut -d' ' -f1)
+          URL=$(grep -oE 'https://[^"]*ubuntu-base[^"]*\.tar\.gz' android/app/src/main/kotlin/com/orailnoor/privatelm/GuestSetup.kt | head -1)
+          curl -fsSL "$URL" -o /tmp/ubuntu-base.tar.gz
+          ACTUAL=$(sha256sum /tmp/ubuntu-base.tar.gz | cut -d' ' -f1)
           echo "ubuntu tarball sha256: $ACTUAL (pinned: $PINNED)"
           test "$ACTUAL" = "$PINNED" || { echo "Ubuntu tarball hash mismatch"; exit 1; }
       - uses: actions/setup-java@v4

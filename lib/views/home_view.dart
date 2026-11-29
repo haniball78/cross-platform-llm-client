@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../controllers/home_controller.dart';
+import '../services/agent_service.dart';
 import '../widgets/chat_drawer.dart';
 import 'chat_view.dart';
+import 'first_run_view.dart';
 import 'model_view.dart';
 import 'server_view.dart';
 import 'settings_view.dart';
@@ -44,7 +46,9 @@ class HomeView extends GetView<HomeController> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Obx(() => Scaffold(
+    return Obx(() {
+      final showFirstRun = Get.find<AgentService>().showFirstRun;
+      return Scaffold(
           key: controller.scaffoldKey,
           backgroundColor: isDark ? Colors.black : Colors.white,
           drawer: const ChatDrawer(),
@@ -52,7 +56,9 @@ class HomeView extends GetView<HomeController> {
           // Edge-swipe only where the sidebar makes sense.
           drawerEnableOpenDragGesture: controller.currentTab.value == 0,
           drawerEdgeDragWidth: 28,
-          body: Obx(() {
+          body: showFirstRun
+              ? const FirstRunView()
+              : Obx(() {
             final content = IndexedStack(
               index: controller.currentTab.value,
               children: const [
@@ -77,9 +83,11 @@ class HomeView extends GetView<HomeController> {
             }
             return content;
           }),
-          bottomNavigationBar:
-              _isWide ? null : _buildBottomNav(context, isDark),
-        ));
+          bottomNavigationBar: showFirstRun
+              ? null
+              : (_isWide ? null : _buildBottomNav(context, isDark)),
+        );
+    });
   }
 
   Widget _buildBottomNav(BuildContext context, bool isDark) {

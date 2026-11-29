@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Accessibility service config for PrivateLM. The service only acts
      when the user asks the chat model to (tap / swipe / click text /
-     back / home / screen dump); it never acts by itself. -->
+     back / home / screen dump); it never acts by itself, and it takes
+     no action on accessibility events — onAccessibilityEvent is a
+     no-op, so only the two window event types are subscribed.
+     canRetrieveWindowContent is required: click-by-text and the screen
+     dump read the active window of whichever app is on screen, and
+     only while a user-started agent run is in progress. There is no
+     packageNames restriction for the same reason: the agent's hands
+     must see other apps' windows, not only PrivateLM's own. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:packageNames="com.orailnoor.privatelm"
-    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault"
     android:canRetrieveWindowContent="true"
