@@ -110,6 +110,31 @@ class SettingsView extends GetView<SettingsController> {
                   builder: (ctx) => _buildMemoryFactsPage(ctx),
                 ),
               ]),
+            const SectionHeader('Smart planning'),
+            if (Get.isRegistered<AgentService>())
+              AppGroup(dividerIndent: 60, children: [
+                AppRow(
+                  icon: Icons.checklist_rounded,
+                  title: 'التخطيط الذكي',
+                  subtitle: Get.find<AgentService>()
+                          .smartPlanningEnabled
+                          .value
+                      ? 'Smart planning — the agent plans multi-step requests first and shows each step'
+                      : 'Off — the agent acts without a plan first',
+                  trailing: Switch(
+                    value: Get.find<AgentService>()
+                        .smartPlanningEnabled
+                        .value,
+                    onChanged: (v) => Get.find<AgentService>()
+                        .setSmartPlanningEnabled(v),
+                  ),
+                  onTap: () {
+                    final agent = Get.find<AgentService>();
+                    agent.setSmartPlanningEnabled(
+                        !agent.smartPlanningEnabled.value);
+                  },
+                ),
+              ]),
             const SectionHeader('Extra guest tools'),
             if (Get.isRegistered<AgentService>())
               AppGroup(dividerIndent: 60, children: [

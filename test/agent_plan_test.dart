@@ -1,0 +1,175 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:privatelm/services/agent_plan.dart';
+
+void main() {
+  group('AgentPlan.parse', () {
+    test('parses the PLAN: format', () {
+      const reply = 'PLAN:\n1. Create notes.md\n2. List the files';
+      final plan = AgentPlan.parse(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps.length, 2);
+      expect(plan.steps[0].text, 'Create notes.md');
+      expect(plan.steps[1].text, 'List the files');
+    });
+
+    test('accepts a reply that is only numbered lines', () {
+      const reply = '1. Dump the screen\n2. Tap Settings';
+      final plan = AgentPlan.parse(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps.length, 2);
+    });
+
+    test('unwraps a fenced plan', () {
+      const reply = '```\nPLAN:\n1. One thing\n2. Another thing\n```';
+      expect(AgentPlan.parse(reply), isNotNull);
+    });
+
+    test('caps at 5 steps', () {
+      const reply = 'PLAN:\n1. a\n2. b\n3. c\n4. d\n5. e\n6. f\n7. g';
+      final plan = AgentPlan.parse(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps.length, AgentPlan.maxSteps);
+      expect(plan.steps.last.text, 'e');
+    });
+
+    test('a single step is not a plan', () {
+      expect(AgentPlan.parse('PLAN:\n1. Just one thing'), isNull);
+    });
+
+    test('plain text and tool calls are not plans', () {
+      expect(AgentPlan.parse('Sure, I will do that.'), isNull);
+      expect(
+          AgentPlan.parse('{"tool":"guestList","path":"/home/agent"}'),
+          isNull);
+      expect(AgentPlan.parse(''), isNull);
+    });
+
+    test('long step text is truncated', () {
+      final reply = 'PLAN:\n1. ${'x' * 300}\n2. short';
+      final plan = AgentPlan.parse(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps[0].text.length, AgentPlan.maxStepChars + 1);
+      expect(plan.steps[0].text.endsWith('…'), isTrue);
+    });
+
+    test('stops at non-numbered text after the steps', () {
+      const reply = 'PLAN:\n1. First\n2. Second\nAnd then done.';
+      final plan = AgentPlan.parse(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps.length, 2);
+    });
+  });
+
+  group('AgentPlan step state', () {
+    AgentPlan twoStepPlan() => AgentPlan([
+          AgentPlanStep('First step'),
+          AgentPlanStep('Second step'),
+        ]);
+
+    test('current starts at step 1, advances as steps finish', () {
+      final plan = twoStepPlan();
+      expect(plan.currentIndex, 0);
+      expect(plan.current!.text, 'First step');
+      expect(plan.isComplete, isFalse);
+      plan.steps[0].status = AgentPlanStepStatus.done;
+      expect(plan.currentIndex, 1);
+      plan.steps[1].status = AgentPlanStepStatus.failed;
+      expect(plan.isComplete, isTrue);
+      expect(plan.current, isNull);
+      expect(plan.allDone, isFalse);
+    });
+
+    test('allDone is true only when every step is done', () {
+      final plan = twoStepPlan();
+      plan.steps[0].status = AgentPlanStepStatus.done;
+      expect(plan.allDone, isFalse);
+      plan.steps[1].status = AgentPlanStepStatus.done;
+      expect(plan.allDone, isTrue);
+    });
+
+    test('a doing step is still current (retry keeps it)', () {
+      final plan = twoStepPlan();
+      plan.steps[0].status = AgentPlanStepStatus.doing;
+      plan.steps[0].retried = true;
+      expect(plan.currentIndex, 0);
+      expect(plan.isComplete, isFalse);
+    });
+  });
+
+  group('AgentPlan visible lines', () {
+    test('planLine lists every step', () {
+      final plan = AgentPlan(
+          [AgentPlanStep('Do this'), AgentPlanStep('Then that')]);
+      expect(plan.planLine(), startsWith('📋 Plan (2 steps):'));
+      expect(plan.planLine(), contains('1. Do this'));
+      expect(plan.planLine(), contains('2. Then that'));
+    });
+
+    test('doneLine and failedLine name the step', () {
+      final plan = AgentPlan(
+          [AgentPlanStep('Do this'), AgentPlanStep('Then that')]);
+      expect(plan.doneLine(0), '✓ Step 1 done: Do this');
+      expect(plan.failedLine(1), '✗ Step 2 failed: Then that');
+    });
+  });
+
+  group('AgentPlan.looksFailed', () {
+    test('tool failure strings count as failed', () {
+      expect(AgentPlan.looksFailed('tap failed'), isTrue);
+      expect(AgentPlan.looksFailed('guestWrite failed: path is required'),
+          isTrue);
+      expect(AgentPlan.looksFailed('ERROR: No local model loaded.'), isTrue);
+      expect(
+          AgentPlan.looksFailed(
+              'Screen is empty or the accessibility service cannot read it.'),
+          isTrue);
+      expect(AgentPlan.looksFailed('nothing matching "Settings" found'),
+          isTrue);
+      expect(AgentPlan.looksFailed('guestShell failed: no output'), isTrue);
+    });
+
+    test('success strings do not count as failed', () {
+      expect(AgentPlan.looksFailed('tapped (120, 300)'), isFalse);
+      expect(AgentPlan.looksFailed('clicked "Settings"'), isFalse);
+      expect(AgentPlan.looksFailed('Background job started (id: abc).'),
+          isFalse);
+      expect(AgentPlan.looksFailed('Remembered: likes tea'), isFalse);
+    });
+
+    test('only the first line is checked', () {
+      // A screen dump may show the word 'failed' on screen; the dump
+      // itself succeeded, so it must not count as a failed step.
+      expect(
+          AgentPlan.looksFailed(
+              'Screen:\nDownload failed\nSettings'),
+          isFalse);
+      expect(
+          AgentPlan.looksFailed(
+              'guestShell failed: command not found\nmore output'),
+          isTrue);
+    });
+  });
+
+  group('AgentPlan.summarizeResult', () {
+    test('keeps the first non-empty line', () {
+      expect(AgentPlan.summarizeResult('first line\nsecond line'),
+          'first line');
+      expect(AgentPlan.summarizeResult('\n\n  spaced  line  \nmore'),
+          'spaced line');
+    });
+
+    test('truncates long results', () {
+      final summary = AgentPlan.summarizeResult('x' * 500);
+      expect(summary.length, AgentPlan.maxSummaryChars + 1);
+      expect(summary.endsWith('…'), isTrue);
+    });
+
+    test('collapses whitespace', () {
+      expect(AgentPlan.summarizeResult('a   b\t\tc'), 'a b c');
+    });
+
+    test('empty result gives an empty summary', () {
+      expect(AgentPlan.summarizeResult('   \n  '), '');
+    });
+  });
+}

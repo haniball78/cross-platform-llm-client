@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 
 import '../core/constants.dart';
 import 'agent_memory_service.dart';
+import 'agent_plan.dart';
 import 'app_log_service.dart';
 import 'background_task_service.dart';
 import 'cloud_service.dart';
@@ -85,6 +86,11 @@ class AgentService extends GetxService {
   /// Extra guest tools (guestDownload, guestSearch). Default on.
   final extraGuestToolsEnabled = true.obs;
 
+  /// Smart planning (plan-first + visible checklist). Default on.
+  /// When off, the loop behaves exactly as before: no plan, the model
+  /// calls tools freely until it answers in plain text.
+  final smartPlanningEnabled = true.obs;
+
   AgentMemoryService? get _memory => Get.isRegistered<AgentMemoryService>()
       ? Get.find<AgentMemoryService>()
       : null;
@@ -142,6 +148,11 @@ class AgentService extends GetxService {
           defaultValue: true,
         ) ??
         true;
+    smartPlanningEnabled.value = hive.getSetting<bool>(
+          AppConstants.keySmartPlanningEnabled,
+          defaultValue: true,
+        ) ??
+        true;
     guestSetupState.value = hive.getSetting<String>(
           AppConstants.keyGuestSetupState,
           defaultValue: 'not_started',
@@ -184,6 +195,12 @@ class AgentService extends GetxService {
         .setSetting(AppConstants.keyExtraGuestToolsEnabled, value);
   }
 
+  Future<void> setSmartPlanningEnabled(bool value) async {
+    smartPlanningEnabled.value = value;
+    await Get.find<HiveService>()
+        .setSetting(AppConstants.keySmartPlanningEnabled, value);
+  }
+
   void toggleTools() => unawaited(setToolsEnabled(!toolsEnabled.value));
 
   // ── Tool loop ─────────────────────────────────────────────────────
@@ -196,6 +213,18 @@ class AgentService extends GetxService {
   /// next message. Stops after [maxToolRounds] rounds, when the model
   /// answers in plain text, or when [shouldStop] turns true. Tool uses
   /// are reported through [onToolUse] as visible 'used tool …' lines.
+  ///
+  /// Smart planning (on by default, off in Settings → Smart planning):
+  /// on the first round the model is asked for a short plan when the
+  /// request needs more than one action. With a plan, the loop works
+  /// through the steps one at a time, shows a '📋 Plan:' line plus a
+  /// '✓/✗ Step N' line per step, allows one corrective retry per step,
+  /// and keeps only a one-line summary of each finished step in the
+  /// loop's message context: the raw output of the previous step is
+  /// replaced by its summary once the next step runs, so at most one
+  /// raw result is ever in context — the next step often needs the
+  /// last result (e.g. a screen dump before a tap). Without a usable
+  /// plan the loop falls back to the free-form path, unchanged.
   Future<ToolLoopResult> runToolLoop({
     required List<Map<String, String>> history,
     required String lastUserText,
@@ -218,13 +247,29 @@ class AgentService extends GetxService {
             ? '$systemPrompt\n\n${AgentMemoryStore.memorySection(memory.facts.toList())}'
             : systemPrompt;
 
+    // Plan state. Null until the first round yields a usable plan.
+    AgentPlan? plan;
+    // Index in [messages] of the latest raw tool-result message, and
+    // the one-line summary it collapses to once the next step runs.
+    int? rawResultIndex;
+    String? rawResultSummary;
+
     for (var round = 1; round <= maxToolRounds; round++) {
       if (shouldStop?.call() == true) {
         stopped = true;
         break;
       }
+      // Prompt for this round: a plan probe on round 1, the current
+      // step's goal in plan mode, the tool result otherwise.
+      var prompt = lastUserTurn;
+      if (round == 1 && smartPlanningEnabled.value && plan == null) {
+        prompt = '$lastUserText\n\n$_planProbeInstruction';
+      } else if (plan != null) {
+        prompt =
+            plan.isComplete ? _planDonePrompt(plan) : _planStepPrompt(plan);
+      }
       final reply = await askModel(
-        prompt: lastUserTurn,
+        prompt: prompt,
         systemPrompt: _toolsSystemPrompt(effectiveSystemPrompt),
         history: messages,
       );
@@ -242,6 +287,22 @@ class AgentService extends GetxService {
         finalText = reply.text;
         break;
       }
+      // Plan probe answer: a usable plan switches the loop to plan
+      // mode; anything else falls through to the free-form handling.
+      if (round == 1 && plan == null && smartPlanningEnabled.value) {
+        final parsed = AgentPlan.parse(reply.text);
+        if (parsed != null) {
+          plan = parsed;
+          final planText = plan.planLine();
+          toolUses.add(planText);
+          onToolUse?.call(planText);
+          messages.add({'role': 'assistant', 'content': reply.text});
+          lastUserTurn = _planStepPrompt(plan);
+          // Let the screen settle before the next step.
+          await Future.delayed(const Duration(milliseconds: 700));
+          continue;
+        }
+      }
       final call = _parseToolCall(reply.text);
       if (call == null) {
         finalText = reply.text;
@@ -253,11 +314,76 @@ class AgentService extends GetxService {
           '🔧 used tool [${reply.brain}${reply.brain == 'cloud' ? '/${_cloudLabel(_lastCloudProvider)}' : ''}]: ${_describeTool(call)} → $result';
       toolUses.add(line);
       onToolUse?.call(line);
-      messages.add({'role': 'assistant', 'content': reply.text});
-      lastUserTurn = 'Tool $name result:\n$result\n'
-          'Continue with the instruction. When done, reply with your '
-          'final answer as plain text.';
-      messages.add({'role': 'user', 'content': lastUserTurn});
+
+      final step = plan?.current;
+      if (plan != null && step != null) {
+        // ── Plan mode: one tool call is one attempt at the step. ──
+        final stepIndex = plan.currentIndex;
+        final failed = AgentPlan.looksFailed(result);
+        if (!failed) {
+          step.status = AgentPlanStepStatus.done;
+          step.summary = AgentPlan.summarizeResult(result);
+          final done = plan.doneLine(stepIndex);
+          toolUses.add(done);
+          onToolUse?.call(done);
+        } else if (!step.retried) {
+          // One corrective retry, then the step is failed for good.
+          // Mark it 'doing' so the next round sends the retry prompt
+          // with the failure summary (and the summary line below reads
+          // 'failed, retrying', not 'failed').
+          step.status = AgentPlanStepStatus.doing;
+          step.retried = true;
+          final retryLine =
+              '↻ Step ${stepIndex + 1} failed — retrying once: ${step.text}';
+          toolUses.add(retryLine);
+          onToolUse?.call(retryLine);
+        } else {
+          step.status = AgentPlanStepStatus.failed;
+          step.summary = AgentPlan.summarizeResult(result);
+          final failedLine = plan.failedLine(stepIndex);
+          toolUses.add(failedLine);
+          onToolUse?.call(failedLine);
+        }
+        // The previous step's raw output collapses to its summary;
+        // the new raw result stays for one round (the next step may
+        // need it), then collapses the same way.
+        if (rawResultIndex != null && rawResultSummary != null) {
+          messages[rawResultIndex] = {
+            'role': 'user',
+            'content': rawResultSummary,
+          };
+        }
+        messages.add({'role': 'assistant', 'content': reply.text});
+        messages.add({
+          'role': 'user',
+          'content': 'Tool $name result:\n$result',
+        });
+        rawResultIndex = messages.length - 1;
+        final state = !failed
+            ? 'done'
+            : (step.status == AgentPlanStepStatus.doing
+                ? 'failed, retrying'
+                : 'failed');
+        rawResultSummary =
+            'Step ${stepIndex + 1} $state: ${AgentPlan.summarizeResult(result)}';
+        // Next round's prompt: retry the step, move to the next one,
+        // or ask for the final answer when the plan is over.
+        if (failed && step.status == AgentPlanStepStatus.doing) {
+          lastUserTurn = _planStepPrompt(
+            plan,
+            failedSummary: AgentPlan.summarizeResult(result),
+          );
+        } else {
+          lastUserTurn =
+              plan.isComplete ? _planDonePrompt(plan) : _planStepPrompt(plan);
+        }
+      } else {
+        messages.add({'role': 'assistant', 'content': reply.text});
+        lastUserTurn = 'Tool $name result:\n$result\n'
+            'Continue with the instruction. When done, reply with your '
+            'final answer as plain text.';
+        messages.add({'role': 'user', 'content': lastUserTurn});
+      }
       // Let the screen settle before the next dump.
       await Future.delayed(const Duration(milliseconds: 700));
       if (round == maxToolRounds) {
@@ -272,6 +398,39 @@ class AgentService extends GetxService {
       stopped: stopped,
       hitLimit: hitLimit,
     );
+  }
+
+  /// Asks the model for a short plan on the first round, or for a
+  /// direct tool call when the request needs just one action. The plan
+  /// goes through the normal brain (local first, cloud on failure), so
+  /// a complex plan can escalate to the cloud like any other round.
+  static const _planProbeInstruction =
+      'If this request needs more than one action, reply with ONLY a '
+      'short plan — at most 5 steps, one action each — in this exact '
+      'format:\nPLAN:\n1. <first action>\n2. <second action>\n'
+      'If it needs just one action, reply with the tool call directly '
+      'as usual. If it needs no action at all, just answer in plain text.';
+
+  /// Prompt for the current step: the step's goal, or a retry after a
+  /// failed attempt (one retry max — the loop enforces the cap).
+  String _planStepPrompt(AgentPlan plan, {String? failedSummary}) {
+    final step = plan.current!;
+    final n = plan.currentIndex + 1;
+    if (failedSummary != null) {
+      return 'Step $n of ${plan.steps.length} ("${step.text}") — the last '
+          'attempt failed: $failedSummary. Try once more with a corrected '
+          'tool call.';
+    }
+    return 'Step $n of ${plan.steps.length}: "${step.text}". Reply with '
+        'exactly one JSON tool call for this step, no other text.';
+  }
+
+  /// Prompt once every step is done or failed: ask for the final answer.
+  String _planDonePrompt(AgentPlan plan) {
+    final done =
+        plan.steps.where((s) => s.status == AgentPlanStepStatus.done).length;
+    return 'All ${plan.steps.length} plan steps are done ($done '
+        'succeeded). Reply with your final answer as plain text.';
   }
 
   // ── Brain: local first, cloud on failure ──────────────────────────
@@ -417,6 +576,9 @@ class AgentService extends GetxService {
       'screen, wirelessShell for phone system commands, guest tools for '
       'files and Linux commands, backgroundShell for long commands that '
       'should keep running in the background — you decide per step.\n'
+      'Work one step at a time: finish the current step before starting '
+      'the next. If a remembered fact already answers the request, use '
+      'it instead of acting.\n'
       'Tap only on coordinates from the dump. After a tool result, '
       'continue until done, then reply with your final answer as plain text.';
 

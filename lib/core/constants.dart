@@ -18,6 +18,7 @@ class AppConstants {
       'extra_guest_tools_enabled';
   static const String keyBackgroundTasksEnabled =
       'background_tasks_enabled';
+  static const String keySmartPlanningEnabled = 'smart_planning_enabled';
   static const String keyBackgroundJobs = 'background_jobs';
   static const String keyWirelessPairPort = 'wireless_pair_port';
   static const String keyWirelessPairCode = 'wireless_pair_code';
