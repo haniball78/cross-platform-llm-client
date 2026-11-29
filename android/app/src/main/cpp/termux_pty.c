@@ -7,9 +7,11 @@
 //   aarch64-linux-android33-clang -shared -fPIC -O2 //     -Wl,-z,max-page-size=16384 -o libtermux.so termux_pty.c
 //
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,7 +34,7 @@ static int throw_runtime_exception(JNIEnv* env, char const* message)
 
 static int create_subprocess(JNIEnv* env,
         char const* cmd,
-        char const* cwd,
+        char const* TERMUX_UNUSED(cwd),
         char* const argv[],
         char** envp,
         int* pProcessId,
@@ -70,57 +72,56 @@ static int create_subprocess(JNIEnv* env,
     struct winsize sz = { .ws_row = (unsigned short) rows, .ws_col = (unsigned short) columns, .ws_xpixel = (unsigned short) (columns * cell_width), .ws_ypixel = (unsigned short) (rows * cell_height)};
     ioctl(ptm, TIOCSWINSZ, &sz);
 
-    pid_t pid = fork();
-    if (pid < 0) {
-        return throw_runtime_exception(env, "Fork failed");
-    } else if (pid > 0) {
-        *pProcessId = (int) pid;
-        return ptm;
-    } else {
-        // Clear signals which the Android java process may have blocked:
-        sigset_t signals_to_unblock;
-        sigfillset(&signals_to_unblock);
-        sigprocmask(SIG_UNBLOCK, &signals_to_unblock, 0);
-
-        close(ptm);
-        setsid();
-
-        int pts = open(devname, O_RDWR);
-        if (pts < 0) exit(-1);
-
-        dup2(pts, 0);
-        dup2(pts, 1);
-        dup2(pts, 2);
-
-        DIR* self_dir = opendir("/proc/self/fd");
-        if (self_dir != NULL) {
-            int self_dir_fd = dirfd(self_dir);
-            struct dirent* entry;
-            while ((entry = readdir(self_dir)) != NULL) {
-                int fd = atoi(entry->d_name);
-                if (fd > 2 && fd != self_dir_fd) close(fd);
-            }
-            closedir(self_dir);
-        }
-
-        clearenv();
-        if (envp) for (; *envp; ++envp) putenv(*envp);
-
-        if (chdir(cwd) != 0) {
-            char* error_message;
-            // No need to free asprintf()-allocated memory since doing execvp() or exit() below.
-            if (asprintf(&error_message, "chdir(\"%s\")", cwd) == -1) error_message = "chdir()";
-            perror(error_message);
-            fflush(stderr);
-        }
-        execvp(cmd, argv);
-        // Show terminal output about failing exec() call:
-        char* error_message;
-        if (asprintf(&error_message, "exec(\"%s\")", cmd) == -1) error_message = "exec()";
-        perror(error_message);
-        _exit(1);
+    // Spawn with posix_spawn, NOT fork(). fork() from the Flutter/Dart
+    // process is unreliable (proven on-device 2026-11-29: the guest
+    // session dies silently right after proot's bind setup, and a
+    // ProcessBuilder fork can hang forever in builder.start(); the
+    // same proot/guest/argv/env works fine from a plain C process).
+    // posix_spawn is the spawn path Android documents for
+    // multithreaded apps: it creates the child without running the
+    // parent's atfork handlers in a forked copy.
+    // The child gets: a new session (setsid), all signals unblocked,
+    // the pts slave as stdin/stdout/stderr, and exactly envp as its
+    // environment. The old chdir(cwd) is dropped — cwd is a guest
+    // path (/home/agent) that does not exist on the host, so it
+    // always failed and only printed a confusing perror line.
+    // The ptm was opened O_CLOEXEC, so posix_spawn closes it in the
+    // child automatically (the old code closed it by hand).
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_t actions;
+    if (posix_spawnattr_init(&attr) != 0 ||
+        posix_spawn_file_actions_init(&actions) != 0) {
+        return throw_runtime_exception(env, "posix_spawn init failed");
     }
-}
+    sigset_t empty_mask;
+    sigemptyset(&empty_mask);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK);
+    posix_spawnattr_setsigmask(&attr, &empty_mask);
+    // Open the pts slave as fd 10 in the child, then wire it to
+    // 0/1/2 and close the spare. (addopen dup2's over fd 10 if the
+    // parent happened to have it open; the child is about to exec,
+    // so losing one inherited fd is harmless.)
+    if (posix_spawn_file_actions_addopen(&actions, 10, devname, O_RDWR, 0) != 0 ||
+        posix_spawn_file_actions_adddup2(&actions, 10, 0) != 0 ||
+        posix_spawn_file_actions_adddup2(&actions, 10, 1) != 0 ||
+        posix_spawn_file_actions_adddup2(&actions, 10, 2) != 0 ||
+        posix_spawn_file_actions_addclose(&actions, 10) != 0) {
+        posix_spawnattr_destroy(&attr);
+        posix_spawn_file_actions_destroy(&actions);
+        return throw_runtime_exception(env, "posix_spawn file actions failed");
+    }
+    pid_t pid = 0;
+    int spawn_err = posix_spawn(&pid, cmd, &actions, &attr, argv, envp);
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&actions);
+    if (spawn_err != 0) {
+        char* error_message;
+        if (asprintf(&error_message, "posix_spawn(\"%s\"): %s", cmd, strerror(spawn_err)) == -1)
+            error_message = "posix_spawn()";
+        return throw_runtime_exception(env, error_message);
+    }
+    *pProcessId = (int) pid;
+    return ptm;
 
 JNIEXPORT jint JNICALL Java_com_orailnoor_privatelm_GuestPty_createSubprocess(
         JNIEnv* env,
@@ -223,4 +224,148 @@ JNIEXPORT jint JNICALL Java_com_orailnoor_privatelm_GuestPty_waitFor(JNIEnv* TER
 JNIEXPORT void JNICALL Java_com_orailnoor_privatelm_GuestPty_close(JNIEnv* TERMUX_UNUSED(env), jclass TERMUX_UNUSED(clazz), jint fileDescriptor)
 {
     close(fileDescriptor);
+}
+
+// ── GuestSpawn: posix_spawn for the agent's pipe session ────────────
+// Same reason as createSubprocess above: fork() from the Flutter/Dart
+// process is unreliable (silent 255 death, builder.start() hang), so
+// the agent session is spawned with posix_spawn too. The two pipes
+// give the Kotlin side a stdin (write) and a merged stdout+stderr
+// (read), exactly like ProcessBuilder with redirectErrorStream(true).
+
+static char** guestspawn_strings(JNIEnv* env, jobjectArray array, jsize* out_len)
+{
+    jsize size = array ? (*env)->GetArrayLength(env, array) : 0;
+    char** out = (char**) malloc((size + 1) * sizeof(char*));
+    if (!out) return NULL;
+    for (int i = 0; i < size; ++i) {
+        jstring s = (jstring) (*env)->GetObjectArrayElement(env, array, i);
+        char const* utf8 = (*env)->GetStringUTFChars(env, s, NULL);
+        if (!utf8) {
+            for (int j = 0; j < i; ++j) free(out[j]);
+            free(out);
+            return NULL;
+        }
+        out[i] = strdup(utf8);
+        (*env)->ReleaseStringUTFChars(env, s, utf8);
+    }
+    out[size] = NULL;
+    if (out_len) *out_len = size;
+    return out;
+}
+
+static void guestspawn_free_strings(char** strings)
+{
+    if (!strings) return;
+    for (char** tmp = strings; *tmp; ++tmp) free(*tmp);
+    free(strings);
+}
+
+static void guestspawn_set_outfds(JNIEnv* env, jintArray outFds, int a, int b)
+{
+    jint* p = (jint*) (*env)->GetPrimitiveArrayCritical(env, outFds, NULL);
+    if (!p) return;
+    p[0] = a;
+    p[1] = b;
+    (*env)->ReleasePrimitiveArrayCritical(env, outFds, p, 0);
+}
+
+// Spawns argv with env, wiring a stdin pipe (parent writes) and a
+// stdout pipe (parent reads, stderr merged into it). Returns the pid,
+// or -1 on failure; outFds gets [stdinWriteFd, stdoutReadFd] on
+// success, [-1, -1] on failure. The returned fds are owned by the
+// caller (adopt them into ParcelFileDescriptors, close exactly once).
+JNIEXPORT jint JNICALL Java_com_orailnoor_privatelm_GuestSpawn_spawnPipes(
+        JNIEnv* env,
+        jclass TERMUX_UNUSED(clazz),
+        jobjectArray args,
+        jobjectArray envVars,
+        jintArray outFds)
+{
+    char** argv = guestspawn_strings(env, args, NULL);
+    char** envp = guestspawn_strings(env, envVars, NULL);
+    if (!argv || !envp) {
+        guestspawn_free_strings(argv);
+        guestspawn_free_strings(envp);
+        guestspawn_set_outfds(env, outFds, -1, -1);
+        return -1;
+    }
+    if (!argv[0]) {
+        guestspawn_free_strings(argv);
+        guestspawn_free_strings(envp);
+        guestspawn_set_outfds(env, outFds, -1, -1);
+        return -1;
+    }
+    int stdinPipe[2] = { -1, -1 };
+    int stdoutPipe[2] = { -1, -1 };
+    pid_t pid = 0;
+    int spawn_err = -1;
+    if (pipe(stdinPipe) == 0 && pipe(stdoutPipe) == 0) {
+        // Close-on-exec on the parent ends so they never leak into a
+        // later spawned child; the child ends are wired by file actions.
+        fcntl(stdinPipe[1], F_SETFD, FD_CLOEXEC);
+        fcntl(stdoutPipe[0], F_SETFD, FD_CLOEXEC);
+        posix_spawnattr_t attr;
+        posix_spawn_file_actions_t actions;
+        if (posix_spawnattr_init(&attr) == 0 &&
+            posix_spawn_file_actions_init(&actions) == 0) {
+            sigset_t empty_mask;
+            sigemptyset(&empty_mask);
+            posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK);
+            posix_spawnattr_setsigmask(&attr, &empty_mask);
+            int ok = 0;
+            ok |= posix_spawn_file_actions_adddup2(&actions, stdinPipe[0], 0);
+            ok |= posix_spawn_file_actions_adddup2(&actions, stdoutPipe[1], 1);
+            ok |= posix_spawn_file_actions_adddup2(&actions, stdoutPipe[1], 2);
+            ok |= posix_spawn_file_actions_addclose(&actions, stdinPipe[0]);
+            ok |= posix_spawn_file_actions_addclose(&actions, stdinPipe[1]);
+            ok |= posix_spawn_file_actions_addclose(&actions, stdoutPipe[0]);
+            ok |= posix_spawn_file_actions_addclose(&actions, stdoutPipe[1]);
+            spawn_err = ok ? -1 : posix_spawn(&pid, argv[0], &actions, &attr, argv, envp);
+            posix_spawnattr_destroy(&attr);
+            posix_spawn_file_actions_destroy(&actions);
+        }
+    }
+    guestspawn_free_strings(argv);
+    guestspawn_free_strings(envp);
+    if (spawn_err != 0 || pid <= 0) {
+        if (stdinPipe[0] >= 0) close(stdinPipe[0]);
+        if (stdinPipe[1] >= 0) close(stdinPipe[1]);
+        if (stdoutPipe[0] >= 0) close(stdoutPipe[0]);
+        if (stdoutPipe[1] >= 0) close(stdoutPipe[1]);
+        guestspawn_set_outfds(env, outFds, -1, -1);
+        return -1;
+    }
+    // Parent keeps only the ends it uses; closing the child ends
+    // here is what makes EOF work when the child exits.
+    close(stdinPipe[0]);
+    close(stdoutPipe[1]);
+    guestspawn_set_outfds(env, outFds, stdinPipe[1], stdoutPipe[0]);
+    return (jint) pid;
+}
+
+// Non-blocking waitpid: -2 while the child is still running, -1 on
+// error (e.g. already reaped), otherwise the exit code, or
+// -signal when the child was killed by a signal.
+JNIEXPORT jint JNICALL Java_com_orailnoor_privatelm_GuestSpawn_waitPid(
+        JNIEnv* TERMUX_UNUSED(env),
+        jclass TERMUX_UNUSED(clazz),
+        jint pid)
+{
+    int status = 0;
+    pid_t r = waitpid((pid_t) pid, &status, WNOHANG);
+    if (r == 0) return -2;
+    if (r < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return -WTERMSIG(status);
+    return 0;
+}
+
+JNIEXPORT jint JNICALL Java_com_orailnoor_privatelm_GuestSpawn_killPid(
+        JNIEnv* TERMUX_UNUSED(env),
+        jclass TERMUX_UNUSED(clazz),
+        jint pid,
+        jint sig)
+{
+    return kill((pid_t) pid, (int) sig) == 0 ? 0 : -1;
 }

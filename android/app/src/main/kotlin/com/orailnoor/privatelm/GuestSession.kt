@@ -1,13 +1,15 @@
 package com.orailnoor.privatelm
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.system.Os
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.TimeUnit
 
 /**
  * The Ubuntu guest: one persistent proot session running /bin/bash,
@@ -85,10 +87,12 @@ object GuestSession {
         bind("/proc")
         bind("/sys")
         bind("/dev/urandom:/dev/random")
-        bind("/proc/self/fd:/dev/fd")
-        bind("/proc/self/fd/0:/dev/stdin")
-        bind("/proc/self/fd/1:/dev/stdout")
-        bind("/proc/self/fd/2:/dev/stderr")
+        // No /proc/self/fd binds (/dev/fd, /dev/stdin, /dev/stdout,
+        // /dev/stderr): they are the only thing proot ever complains
+        // about ("can't sanitize binding /proc/self/fd/N: No such
+        // file or directory" is the only output before the silent
+        // death on-device 2026-11-29), and the guest does not need
+        // them for bash or apt. Dropping them removes the complaint.
         bind("${emptyDir(context).path}:/sys/fs/selinux")
         // Android system binds — REQUIRED for the guest program to
         // start at all. Found 2026-11-29 by bisecting proot's argv
@@ -191,7 +195,16 @@ object GuestSession {
     // ── Persistent bash session (pipes, no PTY) ──────────────────────
 
     private val sessionLock = Object()
-    private var process: Process? = null
+    // The session is spawned with posix_spawn (GuestSpawn), not
+    // ProcessBuilder — fork() from the Flutter/Dart process is
+    // unreliable (see GuestSpawn). The pid and the two pipe fds are
+    // owned here: each fd lives in exactly one ParcelFileDescriptor
+    // and is closed exactly once, by stopLocked (the fdsan rule from
+    // GuestPty — never close the raw fd or a stream built on it).
+    private var guestPid: Int = -1
+    private var lastExitCode: Int? = null
+    private var stdinPfd: ParcelFileDescriptor? = null
+    private var stdoutPfd: ParcelFileDescriptor? = null
     private var writer: java.io.BufferedWriter? = null
     private val output = StringBuilder()
     private var readerThread: Thread? = null
@@ -227,7 +240,7 @@ object GuestSession {
      */
     fun ensureStarted(context: Context): Boolean {
         synchronized(sessionLock) {
-            if (sessionAlive && process?.isAlive == true) return true
+            if (sessionAlive && guestPid > 0) return true
             stopLocked()
             if (!isInstalled(context)) return false
             if (!prootBinary(context).isFile || !prootLoader(context).isFile) return false
@@ -236,23 +249,31 @@ object GuestSession {
             // check — see ensureGuestDns).
             ensureGuestDns(context)
             return try {
-                val builder = ProcessBuilder(guestArgv(context, listOf("/bin/bash")))
-                    .redirectErrorStream(true)
-                builder.environment().clear()
-                guestEnv(context).forEach {
-                    val split = it.indexOf('=')
-                    if (split > 0) builder.environment()[it.substring(0, split)] =
-                        it.substring(split + 1)
-                }
-                val proc = builder.start()
-                process = proc
-                writer = proc.outputStream.bufferedWriter(StandardCharsets.UTF_8)
+                // posix_spawn, not ProcessBuilder (fork). See
+                // GuestSpawn: fork() from this process kills the
+                // child or hangs the spawn itself.
+                val outFds = IntArray(2)
+                val pid = GuestSpawn.spawnPipes(
+                    guestArgv(context, listOf("/bin/bash")).toTypedArray(),
+                    guestEnv(context),
+                    outFds,
+                )
+                if (pid <= 0 || outFds[0] < 0 || outFds[1] < 0) return false
+                guestPid = pid
+                lastExitCode = null
+                stdinPfd = ParcelFileDescriptor.adoptFd(outFds[0])
+                stdoutPfd = ParcelFileDescriptor.adoptFd(outFds[1])
+                writer = FileOutputStream(stdinPfd!!.fileDescriptor)
+                    .bufferedWriter(StandardCharsets.UTF_8)
                 output.clear()
                 sessionAlive = true
                 val thread = Thread({
                     try {
                         val reader = BufferedReader(
-                            InputStreamReader(proc.inputStream, StandardCharsets.UTF_8)
+                            InputStreamReader(
+                                FileInputStream(stdoutPfd!!.fileDescriptor),
+                                StandardCharsets.UTF_8,
+                            )
                         )
                         val buffer = CharArray(8192)
                         var read: Int
@@ -295,8 +316,21 @@ object GuestSession {
         } catch (_: Exception) {
             ""
         }
+        // Ask the OS for the exit code (non-blocking waitpid). This
+        // reaps the child, so remember the code — a second waitpid
+        // would only report "already reaped".
         val code = try {
-            process?.exitValue()?.toString() ?: "?"
+            lastExitCode?.toString() ?: run {
+                if (guestPid <= 0) return@run "?"
+                when (val r = GuestSpawn.waitPid(guestPid)) {
+                    GuestSpawn.RUNNING -> "?"
+                    -1 -> "?"
+                    else -> {
+                        lastExitCode = r
+                        r.toString()
+                    }
+                }
+            }
         } catch (_: Exception) {
             "?"
         }
@@ -415,21 +449,57 @@ object GuestSession {
 
     private fun stopLocked() {
         sessionAlive = false
-        try {
-            writer?.close()
-        } catch (_: Exception) {
-        }
+        // Drop the writer without closing it: the stream is built on
+        // stdinPfd's fd, and closing the stream would close the fd a
+        // second time (fdsan abort — see GuestPty). The fds are
+        // closed exactly once, via their ParcelFileDescriptors below.
         writer = null
+        val pid = guestPid
+        if (pid > 0) {
+            // Graceful stop first, then forceful. Poll waitPid so a
+            // child that already exited is reaped, not left a zombie.
+            GuestSpawn.killPid(pid, GuestSpawn.SIGTERM)
+            var reaped = false
+            val deadline = System.currentTimeMillis() + 2000
+            while (System.currentTimeMillis() < deadline) {
+                when (val r = GuestSpawn.waitPid(pid)) {
+                    GuestSpawn.RUNNING -> {
+                        try {
+                            Thread.sleep(50)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                    -1 -> {
+                        reaped = true
+                        break
+                    }
+                    else -> {
+                        lastExitCode = r
+                        reaped = true
+                        break
+                    }
+                }
+            }
+            if (!reaped) {
+                GuestSpawn.killPid(pid, GuestSpawn.SIGKILL)
+                when (val r = GuestSpawn.waitPid(pid)) {
+                    GuestSpawn.RUNNING, -1 -> Unit
+                    else -> lastExitCode = r
+                }
+            }
+        }
         try {
-            process?.destroy()
-            process?.waitFor(2, TimeUnit.SECONDS)
+            stdinPfd?.close()
         } catch (_: Exception) {
         }
         try {
-            process?.destroyForcibly()
+            stdoutPfd?.close()
         } catch (_: Exception) {
         }
-        process = null
+        stdinPfd = null
+        stdoutPfd = null
+        guestPid = -1
         readerThread = null
         sessionLock.notifyAll()
     }
