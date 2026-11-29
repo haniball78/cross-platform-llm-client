@@ -161,6 +161,15 @@ object GuestSetup {
             File(root, "sdcard").mkdirs()
             File(root, "shared").mkdirs()
             log(context, "Guest DNS: ${GuestSession.ensureGuestDns(context)}")
+            // The ready marker must exist BEFORE installPackages runs:
+            // the agent session (GuestSession.execute) refuses to start
+            // until isInstalled() is true, and isInstalled() checks this
+            // marker. Without it the first-run apt step always fails
+            // with "Linux guest is not set up yet" (seen on-device
+            // 2026-11-29: setup logged exactly that error and the
+            // packages were never installed). installPackages
+            // overwrites the marker with ready / ready_no_packages.
+            File(root, GuestSession.READY_MARKER).writeText("installing\n")
             tarball.delete()
             installPackages(context)
         } catch (e: Exception) {
