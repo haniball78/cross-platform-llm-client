@@ -90,6 +90,28 @@ object GuestSession {
         bind("/proc/self/fd/1:/dev/stdout")
         bind("/proc/self/fd/2:/dev/stderr")
         bind("${emptyDir(context).path}:/sys/fs/selinux")
+        // Android system binds — REQUIRED for the guest program to
+        // start at all. Found 2026-11-29 by bisecting proot's argv
+        // against the phone's working Debian (proot-distro): our
+        // minimal argv (only /dev /proc /sys) made proot fail with
+        // `execve("/usr/bin/bash"): No such file or directory`
+        // (exit 1, both our proot AND Termux's own proot), while the
+        // same argv plus these system binds runs bash fine. The
+        // sysdata/proc binds did NOT fix it; the Android system
+        // binds did. Only bind a path when it exists on this device.
+        for (systemPath in listOf(
+            "/system", "/vendor", "/apex", "/odm", "/product",
+            "/system_ext",
+            "/linkerconfig/ld.config.txt",
+            "/linkerconfig/com.android.art/ld.config.txt",
+            "/data/app", "/data/dalvik-cache",
+            "/data/misc/apexdata/com.android.art/dalvik-cache",
+        )) {
+            if (File(systemPath).exists()) bind(systemPath)
+        }
+        // Shared memory as a plain directory (proot-distro binds a
+        // real shm dir; the guest only needs a writable /dev/shm).
+        bind("${emptyDir(context).path}:/dev/shm")
         // DNS: bind the host resolv.conf when it actually names a
         // nameserver; otherwise the guest gets public nameservers
         // written into its own resolv.conf by ensureGuestDns().
@@ -260,6 +282,29 @@ object GuestSession {
     }
 
     /**
+     * What the session printed before dying, plus the process exit
+     * code when known — so a silent proot death leaves a cause in
+     * the log instead of just "guest session died" (seen on-device
+     * 2026-11-29: the agent session died with no cause at all, and
+     * the PTY session exits 255 with no output). Call BEFORE
+     * stopLocked(), which destroys the process.
+     */
+    private fun deathDetails(startLen: Int): String {
+        val tail = try {
+            output.substring(startLen).trim().takeLast(1500)
+        } catch (_: Exception) {
+            ""
+        }
+        val code = try {
+            process?.exitValue()?.toString() ?: "?"
+        } catch (_: Exception) {
+            "?"
+        }
+        return if (tail.isEmpty()) "error: guest session died (exit=$code)"
+        else "error: guest session died (exit=$code)\n$tail"
+    }
+
+    /**
      * Runs one command in the persistent bash session and returns
      * "exit=<code>\n<output>" (output truncated). A real shell: pipes,
      * redirects and && work; the working directory persists across
@@ -273,16 +318,16 @@ object GuestSession {
             if (!ensureStarted(context)) {
                 return "error: Linux guest is not set up yet — open the Terminal tab to set it up."
             }
-            val startLen: Int
+            val startLen = output.length
             try {
-                startLen = output.length
                 writer?.write(command)
                 writer?.write("\n")
                 writer?.write("echo $SENTINEL:$?\n")
                 writer?.flush()
             } catch (_: Exception) {
+                val details = deathDetails(startLen)
                 stopLocked()
-                return "error: guest session died while sending the command"
+                return details
             }
             val deadline = System.currentTimeMillis() + timeout * 1000
             var sentinelAt = -1
@@ -304,8 +349,9 @@ object GuestSession {
                 }
                 if (interruptRequested) break
                 if (!sessionAlive) {
+                    val details = deathDetails(startLen)
                     stopLocked()
-                    return "error: guest session died"
+                    return details
                 }
                 val remaining = deadline - System.currentTimeMillis()
                 if (remaining <= 0) break
