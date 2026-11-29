@@ -38,28 +38,20 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
   /// Whether the user granted "Draw over other apps" to PrivateLM.
   final canDrawOverlays = false.obs;
 
-  /// Whether the PrivateLM accessibility service is enabled in system
-  /// Settings. Read from the platform; false on web / without handler.
-  final isAccessibilityEnabled = false.obs;
-
   /// Whether the floating bubble is on screen right now.
   final isBubbleRunning = false.obs;
 
-  /// Reads all three flags from the platform. Safe to call when the
-  /// channel has no handler (e.g. web): everything defaults to false.
+  /// Reads both flags from the platform. Safe to call when the channel
+  /// has no handler (e.g. web): everything defaults to false.
   Future<bool> refreshStatus() async {
     try {
       canDrawOverlays.value =
           await _channel.invokeMethod<bool>('canDrawOverlays') ?? false;
       isBubbleRunning.value =
           await _channel.invokeMethod<bool>('isBubbleRunning') ?? false;
-      isAccessibilityEnabled.value =
-          await _channel.invokeMethod<bool>('isAccessibilityEnabled') ??
-              false;
     } catch (_) {
       canDrawOverlays.value = false;
       isBubbleRunning.value = false;
-      isAccessibilityEnabled.value = false;
     }
     return canDrawOverlays.value;
   }
