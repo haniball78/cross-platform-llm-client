@@ -46,7 +46,6 @@ object GuestPty {
 
     private external fun setPtyUTF8Mode(fd: Int)
     private external fun waitFor(pid: Int): Int
-    private external fun close(fd: Int)
 
     @Volatile private var fd = -1
     @Volatile private var pid = -1
@@ -179,22 +178,25 @@ object GuestPty {
 
     private fun stopLocked() {
         running = false
-        try {
-            output?.close()
-        } catch (_: Exception) {
-        }
+        // The PTY master fd is OWNED by the ParcelFileDescriptor
+        // (adoptFd). Closing it any other way — the raw JNI close(fd),
+        // or the FileOutputStream built on it — trips Android's fdsan
+        // and aborts the whole process with SIGABRT (2026-11-29
+        // tombstone: "attempted to close file descriptor 213,
+        // expected to be unowned, actually owned by
+        // ParcelFileDescriptor", in stopLocked called from the waiter).
+        // So close ONLY the ParcelFileDescriptor, exactly once. The
+        // output stream and the reader's input stream share this fd;
+        // after the close their reads/writes fail silently and the
+        // reader thread exits on its own.
         output = null
-        try {
-            if (fd >= 0) close(fd)
-        } catch (_: Exception) {
-        }
-        fd = -1
-        pid = -1
         try {
             pfd?.close()
         } catch (_: Exception) {
         }
         pfd = null
+        fd = -1
+        pid = -1
         readerThread = null
         waiterThread = null
     }
