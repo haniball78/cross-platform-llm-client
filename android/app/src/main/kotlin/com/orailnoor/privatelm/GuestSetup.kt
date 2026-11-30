@@ -257,18 +257,59 @@ object GuestSetup {
                 .writeText("ready_no_packages\n")
             return
         }
-        log(context, "apt-get update OK — installing $APT_PACKAGES…")
-        val install = GuestSession.execute(
-            context, "DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_PACKAGES", 300
+        log(context, "apt-get update OK — preparing $APT_PACKAGES…")
+        // Android's FUSE data partition denies link(2). dpkg needs a
+        // hardlink backup before upgrading any already installed
+        // package, so "apt-get install" always dies with
+        // "unable to make backup link ... Permission denied" — and
+        // even a plain dpkg run fails to create status-old. Pin apt
+        // to the jammy release so ONLY new packages are selected,
+        // drop stale archives from an earlier failed attempt, then
+        // download without invoking dpkg at all.
+        val prepare = GuestSession.execute(
+            context,
+            "rm -f /var/lib/dpkg/updates/* /var/cache/apt/archives/*.deb; " +
+                "printf 'Package: *\\nPin: release a=jammy\\nPin-Priority: 1001\\n' " +
+                "> /etc/apt/preferences",
+            30
         )
-        if (!install.startsWith("exit=0")) {
-            log(context, "apt-get install failed: ${install.lineSequence().firstOrNull()}")
-            log(context, install.takeLast(800))
-            state = "ready_no_packages"
-            progress = 1f
-            message = "Linux guest is ready, but installing $APT_PACKAGES failed — retry from the Terminal tab."
-            File(GuestSession.guestRoot(context), GuestSession.READY_MARKER)
-                .writeText("ready_no_packages\n")
+        if (!prepare.startsWith("exit=0")) {
+            log(context, "apt prepare failed: ${prepare.lineSequence().firstOrNull()}")
+            noPackages(context, "prepare")
+            return
+        }
+        val download = GuestSession.execute(
+            context,
+            "DEBIAN_FRONTEND=noninteractive apt-get install --download-only -y $APT_PACKAGES",
+            300
+        )
+        if (!download.startsWith("exit=0")) {
+            log(context, "apt download failed: ${download.lineSequence().firstOrNull()}")
+            log(context, download.takeLast(800))
+            noPackages(context, "download")
+            return
+        }
+        // dpkg-deb -x only writes files; it needs no link(2) and no
+        // dpkg status transaction. usrmerged debs can turn /lib,
+        // /bin or /sbin from symlinks into real dirs; repair those
+        // before running ldconfig so ELF interpreters still resolve.
+        log(context, "Unpacking $APT_PACKAGES without dpkg…")
+        val unpack = GuestSession.execute(
+            context,
+            "fixlink(){ if [ ! -L /\"\$1\" ] && [ -d /\"\$1\" ]; then " +
+                "cp -a /\"\$1\"/. /\"\$2\"/ 2>/dev/null; rm -rf /\"\$1\"; " +
+                "ln -s \"\$2\" /\"\$1\"; fi; }; " +
+                "for f in /var/cache/apt/archives/*.deb; do " +
+                "dpkg-deb -x \"\$f\" / || exit 1; done; " +
+                "fixlink lib usr/lib; fixlink bin usr/bin; fixlink sbin usr/sbin; " +
+                "ldconfig 2>/dev/null; " +
+                "python3 --version && git --version && node --version",
+            300
+        )
+        if (!unpack.startsWith("exit=0")) {
+            log(context, "unpack failed: ${unpack.lineSequence().firstOrNull()}")
+            log(context, unpack.takeLast(800))
+            noPackages(context, "unpack")
             return
         }
         File(GuestSession.guestRoot(context), GuestSession.PACKAGES_MARKER)
@@ -279,6 +320,14 @@ object GuestSetup {
         progress = 1f
         message = "Linux guest is ready."
         log(context, "Setup ready — packages installed")
+    }
+
+    private fun noPackages(context: Context, stage: String) {
+        state = "ready_no_packages"
+        progress = 1f
+        message = "Linux guest is ready, but $stage of $APT_PACKAGES failed — retry from the Terminal tab."
+        File(GuestSession.guestRoot(context), GuestSession.READY_MARKER)
+            .writeText("ready_no_packages\n")
     }
 
     private fun fail(context: Context, text: String) {
