@@ -289,19 +289,23 @@ object GuestSetup {
             noPackages(context, "download")
             return
         }
-        // dpkg-deb -x only writes files; it needs no link(2) and no
-        // dpkg status transaction. usrmerged debs can turn /lib,
-        // /bin or /sbin from symlinks into real dirs; repair those
-        // before running ldconfig so ELF interpreters still resolve.
+        // dpkg-deb -x needs no link(2) and no dpkg status writes,
+        // but some debs (libexpat1) ship a /lib/aarch64-linux-gnu
+        // tree that REPLACES the directory holding the loader
+        // symlink — after that even bash cannot start. Extract into
+        // a staging dir and copy with --no-preserve=links so the
+        // live /lib tree is never deleted. A single optional deb
+        // (perl) can still fail on Android's link() ban; skip it and
+        // verify the packages we actually need instead.
         log(context, "Unpacking $APT_PACKAGES without dpkg…")
         val unpack = GuestSession.execute(
             context,
-            "fixlink(){ if [ ! -L /\"\$1\" ] && [ -d /\"\$1\" ]; then " +
-                "cp -a /\"\$1\"/. /\"\$2\"/ 2>/dev/null; rm -rf /\"\$1\"; " +
-                "ln -s \"\$2\" /\"\$1\"; fi; }; " +
+            "rm -rf /tmp/deb-stage; mkdir -p /tmp/deb-stage; " +
                 "for f in /var/cache/apt/archives/*.deb; do " +
-                "dpkg-deb -x \"\$f\" / || exit 1; done; " +
-                "fixlink lib usr/lib; fixlink bin usr/bin; fixlink sbin usr/sbin; " +
+                "rm -rf /tmp/deb-stage; mkdir -p /tmp/deb-stage; " +
+                "dpkg-deb -x \"\$f\" /tmp/deb-stage 2>/dev/null || echo skip \"\$f\"; " +
+                "cp -a --no-preserve=links /tmp/deb-stage/. / 2>/dev/null || " +
+                "echo copy-failed \"\$f\"; done; " +
                 "ldconfig 2>/dev/null; " +
                 "python3 --version && git --version && node --version",
             300

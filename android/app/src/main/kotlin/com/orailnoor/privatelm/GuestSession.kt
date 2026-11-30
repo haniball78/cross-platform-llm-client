@@ -10,6 +10,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 
 /**
  * The Ubuntu guest: one persistent proot session running /bin/bash,
@@ -173,6 +174,31 @@ object GuestSession {
     }
 
     /**
+     * Ubuntu's ELF interpreter is /lib/ld-linux-aarch64.so.1. Some
+     * .debs extract their own /lib/aarch64-linux-gnu tree and delete
+     that symlink; after that proot cannot start ANY guest command
+     ("execve /usr/bin/bash: No such file or directory" — the
+     interpreter, not bash, is missing), so even a retry from the
+     Terminal tab dies. Recreate the symlink on the host filesystem
+     BEFORE spawning proot: a broken guest cannot repair itself
+     from inside, because every external command needs the loader.
+     */
+    fun ensureGuestLoader(context: Context) {
+        val libDir = File(guestRoot(context), "lib")
+        val link = File(libDir, "ld-linux-aarch64.so.1")
+        if (Files.isSymbolicLink(link.toPath()) || link.isFile) return
+        runCatching {
+            link.parentFile?.mkdirs()
+            val target = if (Files.isSymbolicLink(libDir.toPath())) {
+                "aarch64-linux-gnu/ld-linux-aarch64.so.1"
+            } else {
+                "../usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"
+            }
+            Os.symlink(target, link.path)
+        }
+    }
+
+    /**
      * Makes sure the guest can resolve names. Returns a short note
      * for the setup/start log: "bind" when the host resolv.conf is
      * usable (it is bind-mounted by guestArgv), "already" when the
@@ -247,9 +273,11 @@ object GuestSession {
             if (!isInstalled(context)) return false
             if (!prootBinary(context).isFile || !prootLoader(context).isFile) return false
             // Already-installed guests never re-run setup, so make
-            // sure DNS is in place here too (idempotent, tiny file
-            // check — see ensureGuestDns).
+            // sure DNS and the ELF loader symlink are in place here
+            // too (idempotent, tiny checks — see ensureGuestDns and
+            // ensureGuestLoader).
             ensureGuestDns(context)
+            ensureGuestLoader(context)
             return try {
                 // posix_spawn, not ProcessBuilder (fork). See
                 // GuestSpawn: fork() from this process kills the
