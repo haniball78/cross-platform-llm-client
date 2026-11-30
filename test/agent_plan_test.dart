@@ -128,6 +128,17 @@ void main() {
       expect(AgentPlan.looksFailed('guestShell failed: no output'), isTrue);
     });
 
+    test('native error: results count as failed', () {
+      // GuestSession reports dead/timed-out guests with this prefix.
+      expect(AgentPlan.looksFailed('error: guest session died (exit=255)'),
+          isTrue);
+      expect(
+          AgentPlan.looksFailed('error: Linux guest is not set up yet'),
+          isTrue);
+      expect(AgentPlan.looksFailed('error: command timed out after 300s — session restarted'),
+          isTrue);
+    });
+
     test('success strings do not count as failed', () {
       expect(AgentPlan.looksFailed('tapped (120, 300)'), isFalse);
       expect(AgentPlan.looksFailed('clicked "Settings"'), isFalse);

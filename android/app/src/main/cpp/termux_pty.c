@@ -3,9 +3,15 @@
 //   https://github.com/termux/termux-app
 // Only change: the JNI class is renamed com.termux.terminal.JNI ->
 // com.orailnoor.privatelm.GuestPty (see GuestPty.kt).
-// Build (NDK 28, aarch64, 16 KB pages):
-//   aarch64-linux-android33-clang -shared -fPIC -O2 //     -Wl,-z,max-page-size=16384 -o libtermux.so termux_pty.c
+// Build (NDK 28, aarch64, 16 KB pages) — scripts/build-termux.sh does this:
+//   aarch64-linux-android33-clang -shared -fPIC -O2 -D_GNU_SOURCE \
+//     -Wl,-z,max-page-size=16384 -o libtermux.so termux_pty.c
 //
+// Bionic exposes POSIX_SPAWN_SETSID (used below) only under __USE_GNU,
+// which _GNU_SOURCE enables. Without it the source does not compile.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -122,6 +128,7 @@ static int create_subprocess(JNIEnv* env,
     }
     *pProcessId = (int) pid;
     return ptm;
+}
 
 JNIEXPORT jint JNICALL Java_com_orailnoor_privatelm_GuestPty_createSubprocess(
         JNIEnv* env,

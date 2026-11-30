@@ -130,6 +130,9 @@ class AgentPlan {
   /// dump showing 'Download failed').
   static bool looksFailed(String result) {
     if (result.startsWith('ERROR')) return true;
+    // Native failures come back as "error: …" (dead guest, timeout,
+    // not set up). Without this the plan marks a dead guest as done.
+    if (result.startsWith('error:')) return true;
     final first = result.split('\n').first.trim().toLowerCase();
     return first.contains('failed') ||
         first.contains('could not') ||

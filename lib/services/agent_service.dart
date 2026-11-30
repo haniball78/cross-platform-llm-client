@@ -542,11 +542,21 @@ class AgentService extends GetxService {
           'provider key) in Settings → Cloud.';
     }
     _lastCloudProvider = provider;
+    final prior = history ?? [];
+    // _askLocal passes [prompt] directly to the model. The cloud path
+    // must do the same: plan-mode prompts are not stored in [history],
+    // so dropping them made cloud planning impossible. Free-form mode
+    // already adds the same turn to [history] — don't duplicate it.
+    final last = prior.isEmpty ? null : prior.last;
+    final needsPrompt = last == null ||
+        last['role'] != 'user' ||
+        last['content'] != prompt;
     return cloud.sendMessageAs(
       provider,
       messages: [
         {'role': 'system', 'content': systemPrompt},
-        ...(history ?? []),
+        ...prior,
+        if (needsPrompt) {'role': 'user', 'content': prompt},
       ],
       maxTokens: 320,
     );

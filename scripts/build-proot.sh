@@ -7,10 +7,15 @@
 # What it builds (all pinned, all hash-checked where an upstream hash exists):
 #   talloc 2.4.2  (proot's only library dependency) — cross-compiled with
 #                   the NDK and linked statically into proot.
-#   proot 5.5.0   (commit 25dc6a31) — built as a PIE executable (named
-#                   libproot.so so the APK puts it in the native-lib dir,
-#                   which stays executable under targetSdk 35) plus its
-#                   static loader (libproot-loader.so, PROOT_LOADER).
+#   proot v5.1.107.102 from termux/proot — built as a PIE executable
+#                   (named libproot.so so the APK puts it in the native-lib
+#                   dir, which stays executable under targetSdk 35) plus
+#                   its static loader (libproot-loader.so, PROOT_LOADER).
+#                   The Termux fork is required: stock proot 5.5.0 has NO
+#                   src/tracee/seccomp.c, so an Android SIGSYS from the
+#                   outer seccomp policy is unhandled and the guest dies
+#                   silently with exit 255. Termux's fork handles SIGSYS
+#                   and restarts the translated syscall.
 # Both are linked with -Wl,-z,max-page-size=16384 so they run on 16 KB
 # page-size devices (e.g. Galaxy S24 Ultra). Alignment is verified here
 # with readelf; the build fails if any LOAD segment is not 0x4000.
@@ -21,8 +26,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="$REPO_ROOT/android/app/src/main/jniLibs/arm64-v8a"
-PROOT_COMMIT="25dc6a31"          # proot v5.5.0 release-prep commit
-PROOT_VERSION="v5.5.0-25dc6a31"
+PROOT_COMMIT="v5.1.107.102"      # termux/proot tag — has SIGSYS/seccomp handling
+PROOT_VERSION="v5.1.107.102"
 TALLOC_VERSION="2.4.2"
 TALLOC_SHA256="85ecf9e465e20f98f9950a52e9a411e14320bc555fa257d87697b7e7a9b1d8a6"
 TALLOC_URL="https://www.samba.org/ftp/talloc/talloc-${TALLOC_VERSION}.tar.gz"
@@ -121,7 +126,7 @@ echo "build-proot: talloc built: $(ls -la "$TALLOC_INSTALL/lib/libtalloc.a" | aw
 
 # --- proot + loader --------------------------------------------------------
 echo "build-proot: cloning proot $PROOT_COMMIT"
-git clone -q https://github.com/proot-me/proot.git "$WORK/proot"
+git clone -q https://github.com/termux/proot.git "$WORK/proot"
 git -C "$WORK/proot" checkout -q "$PROOT_COMMIT"
 (
     cd "$WORK/proot/src"
@@ -129,7 +134,13 @@ git -C "$WORK/proot" checkout -q "$PROOT_COMMIT"
     # NOTE: LDFLAGS must come from the environment, not the make command
     # line — a command-line LDFLAGS replaces the Makefile's own additions
     # (including -ltalloc) instead of appending to them.
-    export LDFLAGS="-Wl,-z,max-page-size=16384"
+    # The Termux fork's GNUmakefile does NOT run pkg-config: it only has
+    # `LDFLAGS += -ltalloc`, so the talloc include dir and library dir
+    # must be supplied here. -Wno-implicit-function-declaration is needed
+    # because NDK 28 clang treats C99 implicit declarations as errors in
+    # the fork's ashmem_memfd.c.
+    export CPPFLAGS="-I$TALLOC_INSTALL/include -Wno-implicit-function-declaration"
+    export LDFLAGS="-L$TALLOC_INSTALL/lib -Wl,-z,max-page-size=16384"
     # The loader is linked with LOADER_LDFLAGS only (GNUmakefile:301) and
     # never sees the global LDFLAGS above, so the same flag must be passed
     # through that channel too. Without it the loader links at the

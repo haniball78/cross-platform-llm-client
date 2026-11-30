@@ -42,12 +42,19 @@ jobs:
           submodules: recursive
       # proot (the Ubuntu guest's runner) is built from source on every
       # run — never from a committed binary. scripts/build-proot.sh
-      # cross-compiles talloc 2.4.2 + proot 5.5.0 with the runner's
+      # cross-compiles talloc 2.4.2 + termux/proot v5.1.107.102 (the fork
+      # with Android SIGSYS/seccomp handling) with the runner's
       # preinstalled NDK 28.x (ANDROID_HOME is set on ubuntu-latest),
       # links with -Wl,-z,max-page-size=16384, and verifies the
       # alignment itself. Fails the run if the NDK is missing.
       - name: Build proot from source (16 KB aligned)
         run: bash scripts/build-proot.sh
+      # libtermux.so must be compiled from termux_pty.c every run. The
+      # old branch shipped a stale prebuilt with only GuestPty_* symbols,
+      # so the agent's Retry crashed with UnsatisfiedLinkError. This
+      # step rebuilds it and asserts all eight JNI entry points exist.
+      - name: Build libtermux.so from source (JNI symbols)
+        run: bash scripts/build-termux.sh
       # Fail fast if a guest binary lost its 16 KB alignment, or if
       # the Ubuntu tarball the app downloads on first run is not the
       # pinned one (URL and hash are read from GuestSetup.kt, the
@@ -61,7 +68,15 @@ jobs:
             test -z "$bad" || { echo "$so is NOT 16 KB aligned:"; echo "$bad"; exit 1; }
             echo "$so: 16 KB aligned OK"
           done
-          test "$(strings android/app/src/main/jniLibs/arm64-v8a/libproot.so | grep -cF v5.5.0-25dc6a31)" -ge 1 || { echo "proot version string not found"; exit 1; }
+          test "$(strings android/app/src/main/jniLibs/arm64-v8a/libproot.so | grep -cF v5.1.107.102)" -ge 1 || { echo "proot version string (termux fork, SIGSYS handling) not found"; exit 1; }
+          echo "proot: termux fork v5.1.107.102 (SIGSYS handling) OK"
+          # The guest and the agent both call into libtermux.so. A stale
+          # prebuilt missing GuestSpawn_* kills the app on Retry, so fail
+          # the build here — not on the phone.
+          for sym in GuestPty_close GuestPty_createSubprocess GuestPty_setPtyUTF8Mode GuestPty_setPtyWindowSize GuestPty_waitFor GuestSpawn_spawnPipes GuestSpawn_waitPid GuestSpawn_killPid; do
+            nm -D android/app/src/main/jniLibs/arm64-v8a/libtermux.so | grep -qF "Java_com_orailnoor_privatelm_$sym" || { echo "libtermux.so missing JNI symbol: $sym"; exit 1; }
+          done
+          echo "libtermux.so: all 8 JNI symbols present"
           PINNED=$(grep -oE '[0-9a-f]{64}' android/app/src/main/kotlin/com/orailnoor/privatelm/GuestSetup.kt | head -1)
           URL=$(grep -oE 'https://[^"]*ubuntu-base[^"]*\.tar\.gz' android/app/src/main/kotlin/com/orailnoor/privatelm/GuestSetup.kt | head -1)
           curl -fsSL "$URL" -o /tmp/ubuntu-base.tar.gz

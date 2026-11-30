@@ -35,7 +35,9 @@ object GuestSession {
     const val MAX_WRITE_BYTES = 100 * 1024
     private const val SENTINEL = "__PRIVATELM_GUEST_DONE__"
     private const val DEFAULT_TIMEOUT_SECONDS = 30L
-    private const val MAX_TIMEOUT_SECONDS = 120L
+    // installPackages() asks for 300s for apt-get install; the cap must
+    // not silently cut it to 120s (that produced ready_no_packages).
+    private const val MAX_TIMEOUT_SECONDS = 300L
 
     fun guestRoot(context: Context): File = File(context.filesDir, GUEST_DIR)
     fun sharedDir(context: Context): File =
@@ -252,7 +254,10 @@ object GuestSession {
                 // posix_spawn, not ProcessBuilder (fork). See
                 // GuestSpawn: fork() from this process kills the
                 // child or hangs the spawn itself.
-                val outFds = IntArray(2)
+                // Start at -1: if the JNI out-parameter write ever fails,
+                // the guard below rejects the fds instead of adopting
+                // stdin/stdout (IntArray(2) defaults to [0, 0]).
+                val outFds = intArrayOf(-1, -1)
                 val pid = GuestSpawn.spawnPipes(
                     guestArgv(context, listOf("/bin/bash")).toTypedArray(),
                     guestEnv(context),
