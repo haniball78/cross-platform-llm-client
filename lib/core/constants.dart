@@ -111,6 +111,20 @@ class AppConstants {
   static const double defaultFontScale =
       0.95; // 4th slider stop, "Small" default
 
+  // Agent event log (Phase 0): cap for the in-memory Inspector log.
+  // The Inspector shows one run's events; older runs are replaced.
+  static const int agentEventMaxEvents = 200;
+
+  // Context budget (Phase 1): how much history the model sees.
+  // The model gets the last N turns, at most 7 selected memory facts,
+  // and only the last tool result (capped) — never the full history.
+  static const int contextRecentTurns = 8;
+  static const int contextMaxMemoryFacts = 7;
+  static const int contextMaxToolResultChars = 4000;
+
+  /// Rough chars-per-token estimate for the context meter.
+  static const int contextCharsPerToken = 4;
+
   // System Prompt (compact for small context models)
   static const String systemPrompt =
       '''You are AI Chat, a helpful and friendly assistant. Be concise, accurate, and conversational. Answer questions directly without unnecessary preamble.''';

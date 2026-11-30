@@ -1,4 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:privatelm/core/constants.dart';
+import 'package:privatelm/models/task_run.dart';
+import 'package:privatelm/services/agent_events.dart';
 import 'package:privatelm/services/agent_memory_service.dart';
 import 'package:privatelm/services/background_job.dart';
 import 'package:privatelm/services/guest_tools.dart';
@@ -321,6 +324,211 @@ void main() {
                   id: '1', command: 'c', status: BackgroundJob.failed)
               .statusLabel,
           'Failed');
+    });
+  });
+
+  group('AgentEventLog', () {
+    test('records events in order', () {
+      final log = AgentEventLog();
+      log.add(AgentEvent(kind: AgentEventKind.note, text: 'first'));
+      log.add(AgentEvent(
+          kind: AgentEventKind.tool, text: 'tap 1,2', tool: 'tap'));
+      expect(log.length, 2);
+      expect(log.events.first.text, 'first');
+      expect(log.events.last.text, 'tap 1,2');
+    });
+
+    test('caps at the constant, oldest drops off', () {
+      final log = AgentEventLog();
+      for (var i = 0; i < 205; i++) {
+        log.add(AgentEvent(kind: AgentEventKind.note, text: 'event $i'));
+      }
+      expect(log.length, AppConstants.agentEventMaxEvents);
+      expect(log.events.first.text, 'event 5');
+      expect(log.events.last.text, 'event 204');
+    });
+
+    test('clear empties the log', () {
+      final log = AgentEventLog();
+      log.add(AgentEvent(kind: AgentEventKind.note, text: 'x'));
+      log.clear();
+      expect(log.isEmpty, isTrue);
+      expect(log.length, 0);
+    });
+
+    test('counters: calls, results, failures, duration', () {
+      final log = AgentEventLog();
+      log.add(AgentEvent(
+          kind: AgentEventKind.tool,
+          text: 'tap 1,2',
+          tool: 'tap',
+          round: 1));
+      log.add(AgentEvent(
+          kind: AgentEventKind.tool,
+          text: 'tap: tapped (1.0, 2.0)',
+          tool: 'tap',
+          round: 1,
+          durationMs: 120,
+          failed: false));
+      log.add(AgentEvent(
+          kind: AgentEventKind.tool,
+          text: 'guestShell "ls"',
+          tool: 'guestShell',
+          round: 2));
+      log.add(AgentEvent(
+          kind: AgentEventKind.tool,
+          text: 'guestShell: guestShell failed: no output',
+          tool: 'guestShell',
+          round: 2,
+          durationMs: 300,
+          failed: true));
+      expect(log.toolCallCount, 2);
+      expect(log.toolResultCount, 2);
+      expect(log.failureCount, 1);
+      expect(log.totalDurationMs, 420);
+    });
+
+    test('lastPlan returns the latest plan event, or null', () {
+      final log = AgentEventLog();
+      expect(log.lastPlan, isNull);
+      log.add(AgentEvent(
+        kind: AgentEventKind.plan,
+        text: 'Plan created: 2 steps',
+        details: '📋 Plan (2 steps):\n1. a\n2. b',
+      ));
+      log.add(AgentEvent(kind: AgentEventKind.note, text: 'x'));
+      expect(log.lastPlan?.text, 'Plan created: 2 steps');
+      expect(log.lastPlan?.details, contains('1. a'));
+    });
+  });
+
+  group('ResultNormalizer', () {
+    test('success results are ok with a first-line summary', () {
+      final r = ResultNormalizer.normalize('tapped (120, 300)');
+      expect(r.ok, isTrue);
+      expect(r.summary, 'tapped (120, 300)');
+      expect(r.evidence, 'tapped (120, 300)');
+    });
+
+    test('ERROR prefix is a failure', () {
+      final r = ResultNormalizer.normalize('ERROR: No local model loaded.');
+      expect(r.ok, isFalse);
+      expect(r.summary, startsWith('ERROR'));
+    });
+
+    test('native error: prefix is a failure', () {
+      final r =
+          ResultNormalizer.normalize('error: guest session died (exit=255)');
+      expect(r.ok, isFalse);
+      expect(r.evidence, 'error: guest session died (exit=255)');
+    });
+
+    test('failed first line is a failure', () {
+      final r = ResultNormalizer.normalize('guestShell failed: no output');
+      expect(r.ok, isFalse);
+      expect(r.summary, 'guestShell failed: no output');
+    });
+
+    test('exit= code is the evidence', () {
+      final r = ResultNormalizer.normalize('exit=0\nhello\nworld');
+      expect(r.ok, isTrue);
+      expect(r.evidence, 'exit=0');
+      expect(r.summary, 'exit=0');
+    });
+
+    test('long first lines are capped in the summary', () {
+      final r = ResultNormalizer.normalize('x' * 500);
+      expect(r.ok, isTrue);
+      expect(r.summary.length, lessThanOrEqualTo(201));
+      expect(r.summary, endsWith('…'));
+    });
+  });
+
+  group('TaskRun', () {
+    test('toMap/fromMap round-trip preserves everything', () {
+      final run = TaskRun(
+        id: 'tr_1',
+        sessionId: 's1',
+        goal: 'Set up notes',
+        status: TaskRunStatus.running,
+        mode: TaskRunMode.task,
+        steps: [
+          const StepTrace(
+            taskRunId: 'tr_1',
+            stepIndex: 0,
+            intent: 'Create notes.md',
+            tool: 'guestWrite',
+            argsSummary: 'guestWrite notes.md',
+            resultSummary: 'Wrote notes.md',
+            status: StepTraceStatus.done,
+            durationMs: 120,
+            retryCount: 0,
+          ),
+          const StepTrace(
+            taskRunId: 'tr_1',
+            stepIndex: 1,
+            intent: 'List the files',
+            tool: 'guestList',
+            status: StepTraceStatus.failed,
+            durationMs: 50,
+            retryCount: 1,
+          ),
+        ],
+      );
+      final back = TaskRun.fromMap(run.toMap());
+      expect(back.id, 'tr_1');
+      expect(back.sessionId, 's1');
+      expect(back.goal, 'Set up notes');
+      expect(back.status, TaskRunStatus.running);
+      expect(back.mode, TaskRunMode.task);
+      expect(back.steps.length, 2);
+      expect(back.steps[0].tool, 'guestWrite');
+      expect(back.steps[0].resultSummary, 'Wrote notes.md');
+      expect(back.steps[1].status, StepTraceStatus.failed);
+      expect(back.steps[1].retryCount, 1);
+    });
+
+    test('copyWith updates status and keeps the rest', () {
+      final run = TaskRun(
+        id: 'tr_2',
+        sessionId: 's1',
+        goal: 'Do the thing',
+      );
+      expect(run.status, TaskRunStatus.running);
+      final done = run.copyWith(status: TaskRunStatus.done);
+      expect(done.status, TaskRunStatus.done);
+      expect(done.id, run.id);
+      expect(done.goal, run.goal);
+      expect(done.mode, run.mode);
+    });
+
+    test('StepTrace defaults are pending with no tool yet', () {
+      const trace = StepTrace(
+        taskRunId: 'tr_3',
+        stepIndex: 0,
+        intent: 'First step',
+      );
+      expect(trace.status, StepTraceStatus.pending);
+      expect(trace.tool, '');
+      expect(trace.durationMs, 0);
+      expect(trace.retryCount, 0);
+      final updated = trace.copyWith(
+        tool: 'guestShell',
+        status: StepTraceStatus.done,
+        durationMs: 42,
+      );
+      expect(updated.tool, 'guestShell');
+      expect(updated.status, StepTraceStatus.done);
+      expect(updated.durationMs, 42);
+      expect(updated.intent, 'First step');
+    });
+
+    test('fromMap tolerates missing fields', () {
+      final run = TaskRun.fromMap({'id': 'tr_4'});
+      expect(run.sessionId, '');
+      expect(run.goal, '');
+      expect(run.status, TaskRunStatus.running);
+      expect(run.steps, isEmpty);
     });
   });
 }

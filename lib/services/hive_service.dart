@@ -94,4 +94,57 @@ class HiveService extends GetxService {
   Future<void> deleteTask(String id) async {
     await _tasksBox.delete(id);
   }
+
+  // ─── Agent: session summaries + task runs (Phase 2/3) ──────────
+  // Stored in the settings box as plain maps, keyed by id. Small
+  // (one entry per session / run), read once per agent run.
+
+  static const String _sessionSummaryPrefix = 'session_summary_';
+  static const String _taskRunPrefix = 'task_run_';
+
+  Map<String, dynamic>? getSessionSummary(String sessionId) {
+    final value = _settingsBox.get('$_sessionSummaryPrefix$sessionId');
+    if (value is Map) return Map<String, dynamic>.from(value);
+    return null;
+  }
+
+  Future<void> saveSessionSummary(
+    String sessionId,
+    Map<String, dynamic> data,
+  ) async {
+    await _settingsBox.put('$_sessionSummaryPrefix$sessionId', data);
+  }
+
+  Future<void> deleteSessionSummary(String sessionId) async {
+    await _settingsBox.delete('$_sessionSummaryPrefix$sessionId');
+  }
+
+  Map<String, dynamic>? getTaskRun(String id) {
+    final value = _settingsBox.get('$_taskRunPrefix$id');
+    if (value is Map) return Map<String, dynamic>.from(value);
+    return null;
+  }
+
+  Future<void> saveTaskRun(String id, Map<String, dynamic> data) async {
+    await _settingsBox.put('$_taskRunPrefix$id', data);
+  }
+
+  Future<void> deleteTaskRun(String id) async {
+    await _settingsBox.delete('$_taskRunPrefix$id');
+  }
+
+  /// Recent task runs, newest first (for history; the Inspector only
+  /// needs the active one, which lives in memory).
+  List<Map<String, dynamic>> getRecentTaskRuns({int limit = 20}) {
+    final runs = <Map<String, dynamic>>[];
+    for (final key in _settingsBox.keys) {
+      if (key is String && key.startsWith(_taskRunPrefix)) {
+        final value = _settingsBox.get(key);
+        if (value is Map) runs.add(Map<String, dynamic>.from(value));
+      }
+    }
+    runs.sort((a, b) =>
+        '${b['createdAt'] ?? ''}'.compareTo('${a['createdAt'] ?? ''}'));
+    return runs.length > limit ? runs.sublist(0, limit) : runs;
+  }
 }

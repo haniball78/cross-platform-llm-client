@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 /// A short plan the agent writes before acting on a multi-step request.
 ///
 /// Lightweight planner layer on top of the existing tool loop: the model
@@ -8,6 +10,9 @@
 enum AgentPlanStepStatus { pending, doing, done, failed }
 
 /// One step of a plan: a short goal in plain words plus its state.
+/// [doneWhen] (from a JSON plan) says how to know the step worked;
+/// [toolHint] suggests which tool to use. Both are optional hints —
+/// the loop never fails a step for lacking them.
 class AgentPlanStep {
   /// The step's goal, e.g. 'Create notes.md with the shopping list'.
   final String text;
@@ -20,11 +25,19 @@ class AgentPlanStep {
   /// One-line summary of the step's result, once finished.
   String? summary;
 
+  /// How to know this step worked (JSON plans only).
+  final String? doneWhen;
+
+  /// Suggested tool for this step (JSON plans only).
+  final String? toolHint;
+
   AgentPlanStep(
     this.text, {
     this.status = AgentPlanStepStatus.pending,
     this.retried = false,
     this.summary,
+    this.doneWhen,
+    this.toolHint,
   });
 }
 
@@ -38,9 +51,12 @@ class AgentPlan {
   /// Longest one-line summary kept for a finished step.
   static const maxSummaryChars = 200;
 
+  /// The plan's overall goal (JSON plans only).
+  final String? goal;
+
   final List<AgentPlanStep> steps;
 
-  AgentPlan(this.steps);
+  AgentPlan(this.steps, {this.goal});
 
   /// Index of the first step still to do, or -1 when the plan is over.
   int get currentIndex => steps.indexWhere(
@@ -123,6 +139,67 @@ class AgentPlan {
     return AgentPlan(steps);
   }
 
+  /// Parses a strict JSON plan, or null when the reply holds no usable
+  /// one. Accepted shape:
+  ///
+  ///   {"goal": "what to achieve",
+  ///    "steps": [{"id": 1, "title": "first action",
+  ///               "doneWhen": "how to know it worked",
+  ///               "toolHint": "guestShell"}]}
+  ///
+  /// Validation is strict: a missing/empty goal, a missing or
+  /// non-list `steps`, fewer than 2 steps, or any step without a
+  /// non-empty title rejects the whole plan (the caller falls back to
+  /// [parse], the text path). Extra steps past [maxSteps] are dropped,
+  /// like the text path. `id`, `doneWhen` and `toolHint` are optional.
+  /// Never throws.
+  static AgentPlan? tryParseJson(String reply) {
+    try {
+      var text = reply.trim();
+      if (text.startsWith('```')) {
+        final end = text.indexOf('```', 3);
+        if (end > 3) text = text.substring(3, end).trim();
+        if (text.startsWith('json')) text = text.substring(4).trim();
+      }
+      final start = text.indexOf('{');
+      if (start < 0) return null;
+      final end = text.lastIndexOf('}');
+      if (end <= start) return null;
+      final decoded = jsonDecode(text.substring(start, end + 1));
+      if (decoded is! Map<String, dynamic>) return null;
+      final goal = decoded['goal'];
+      if (goal is! String || goal.trim().isEmpty) return null;
+      final rawSteps = decoded['steps'];
+      if (rawSteps is! List || rawSteps.length < 2) return null;
+      final steps = <AgentPlanStep>[];
+      for (final raw in rawSteps) {
+        if (steps.length >= maxSteps) break;
+        if (raw is! Map) return null;
+        final title = raw['title'];
+        if (title is! String || title.trim().isEmpty) return null;
+        var stepText = title.trim();
+        if (stepText.length > maxStepChars) {
+          stepText = '${stepText.substring(0, maxStepChars)}…';
+        }
+        final doneWhen = raw['doneWhen'];
+        final toolHint = raw['toolHint'];
+        steps.add(AgentPlanStep(
+          stepText,
+          doneWhen: doneWhen is String && doneWhen.trim().isNotEmpty
+              ? doneWhen.trim()
+              : null,
+          toolHint: toolHint is String && toolHint.trim().isNotEmpty
+              ? toolHint.trim()
+              : null,
+        ));
+      }
+      if (steps.length < 2) return null;
+      return AgentPlan(steps, goal: goal.trim());
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Deterministic check: did this tool result fail? Every tool in
   /// [AgentService.executeTool] reports failure with 'failed' (or
   /// 'ERROR') in the first line, so only the first line is checked —
@@ -159,5 +236,192 @@ class AgentPlan {
       first = '${first.substring(0, maxChars)}…';
     }
     return first;
+  }
+}
+
+/// What kind of work a user message asks for (Phase 3).
+/// The router's verdict feeds TaskRun.mode: only task / background
+/// intents create a TaskRun; plain chat never does.
+enum AgentIntent { chat, task, tool, background }
+
+/// Rule-based intent router (Phase 3). No model call — keywords and
+/// shape only. It is deliberately conservative: anything it cannot
+/// classify as work falls through to chat, and the loop's own plan
+/// probe still runs, so a misclassification never loses planning.
+class IntentRouter {
+  static const _backgroundSignals = [
+    'background',
+    'in the background',
+    'keep running',
+    'long-running',
+    'long running',
+    'run in background',
+  ];
+
+  static const _taskSignals = [
+    'and then',
+    'after that',
+    'first ',
+    'multi-step',
+    'multiple steps',
+    'several steps',
+    'step 1',
+    'step by step',
+  ];
+
+  static const _actionVerbs = [
+    'create',
+    'write',
+    'read',
+    'run',
+    'install',
+    'download',
+    'open',
+    'check',
+    'list',
+    'search',
+    'move',
+    'copy',
+    'delete',
+    'build',
+    'test',
+    'send',
+    'save',
+    'find',
+    'show',
+    'set up',
+    'setup',
+  ];
+
+  static const _singleActionStarts = [
+    'tap',
+    'click',
+    'swipe',
+    'scroll',
+    'press',
+    'back',
+    'home',
+    'open',
+    'go to',
+    'take a screenshot',
+    'dump the screen',
+    'screenshot',
+  ];
+
+  static AgentIntent classify(String message) {
+    final text = message.trim().toLowerCase();
+    if (text.isEmpty) return AgentIntent.chat;
+
+    // Long work first: it outranks everything else.
+    for (final signal in _backgroundSignals) {
+      if (text.contains(signal)) return AgentIntent.background;
+    }
+
+    // The message itself lists steps.
+    if (RegExp(r'(^|\n)\s*\d+[.)]\s+\w').hasMatch(text)) {
+      return AgentIntent.task;
+    }
+    for (final signal in _taskSignals) {
+      if (text.contains(signal)) return AgentIntent.task;
+    }
+    // Two action verbs joined by "and" = more than one action.
+    if (text.contains(' and ')) {
+      var verbs = 0;
+      for (final verb in _actionVerbs) {
+        if (text.contains(verb)) verbs++;
+        if (verbs >= 2) return AgentIntent.task;
+      }
+    }
+
+    // One clear action, phrased as a command.
+    var first = text;
+    if (first.startsWith('please ')) first = first.substring(7);
+    for (final start in _singleActionStarts) {
+      if (first.startsWith(start)) return AgentIntent.tool;
+    }
+    // A short imperative with exactly one action verb.
+    if (!text.contains('?') && text.length < 120) {
+      var verbs = 0;
+      for (final verb in _actionVerbs) {
+        if (text.contains(verb)) verbs++;
+      }
+      if (verbs == 1) return AgentIntent.tool;
+    }
+
+    return AgentIntent.chat;
+  }
+}
+
+/// The verdict of one step's deterministic check (Phase 3).
+class StepVerification {
+  /// True when the step's tool call verifiably worked.
+  final bool verified;
+
+  /// One-line human reason, kept in the StepTrace and the event log.
+  final String reason;
+
+  const StepVerification(this.verified, this.reason);
+}
+
+/// Deterministic step verifier (Phase 3). The exit code is the check:
+/// [AgentPlan.looksFailed] decides failure, exactly like the loop
+/// already did — so wrapping a step in the verifier never changes
+/// the loop's outcome. A `doneWhen` from a JSON plan only adds
+/// confidence when the result visibly meets it; it never fails a step
+/// whose tool call succeeded, because a tool result need not echo the
+/// doneWhen text (e.g. `exit=0` after `touch notes.md`).
+///
+/// The deeper checks the plan names (file exists via guestRead, grep
+/// via guestSearch, screen text via dumpScreen) happen when the model
+/// itself chooses those tools — the prompt already tells it to verify
+/// — and their results flow through this same verifier.
+class StepVerifier {
+  static StepVerification verify({
+    required String toolResult,
+    String? doneWhen,
+    String? toolHint,
+  }) {
+    if (AgentPlan.looksFailed(toolResult)) {
+      return StepVerification(
+        false,
+        'tool failed: ${AgentPlan.summarizeResult(toolResult)}',
+      );
+    }
+    final done = doneWhen?.trim() ?? '';
+    if (done.isNotEmpty) {
+      final keywords = _doneWhenKeywords(done);
+      final lower = toolResult.toLowerCase();
+      if (keywords.any((k) => lower.contains(k))) {
+        return StepVerification(true, 'doneWhen met: $done');
+      }
+      return StepVerification(
+        true,
+        'exit ok — doneWhen not directly confirmed: $done',
+      );
+    }
+    return const StepVerification(true, 'exit ok');
+  }
+
+  /// Checkable tokens from a doneWhen: quoted strings, file-like
+  /// tokens (with / or a dot), and words of length ≥ 4 — minus
+  /// common stopwords that would match almost any output.
+  static List<String> _doneWhenKeywords(String doneWhen) {
+    final out = <String>{};
+    final quoted = RegExp(r'"([^"]+)"').allMatches(doneWhen);
+    for (final m in quoted) {
+      final q = m.group(1)!.trim().toLowerCase();
+      if (q.length >= 3) out.add(q);
+    }
+    const stopwords = {
+      'the', 'that', 'with', 'from', 'when', 'file', 'exists',
+      'should', 'shows', 'show', 'have', 'been', 'then', 'work',
+      'works', 'done', 'true', 'open', 'this',
+    };
+    for (final word in doneWhen.toLowerCase().split(RegExp(r'\s+'))) {
+      final clean = word.replaceAll(RegExp(r'[^a-z0-9./_-]'), '');
+      if (clean.length < 4 || stopwords.contains(clean)) continue;
+      out.add(clean);
+    }
+    return out.toList();
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:get/get.dart';
 import 'hive_service.dart';
 import '../core/constants.dart';
+import 'context_builder.dart';
 import 'device_info_service.dart';
 import 'app_log_service.dart';
 import 'cluster_service.dart';
@@ -259,6 +260,14 @@ class InferenceService extends GetxService {
       return 'ERROR: No model loaded. Go to Models tab to download and load one.';
     }
 
+    // Phase 1: the engine rebuilds its prompt from this history on
+    // every call (stateless), so budgeting it here is the choke point
+    // for all local generations — chat, agent and server alike. Only
+    // the last N turns and the last tool result reach the model.
+    final budgetedHistory = conversationHistory == null
+        ? null
+        : ContextBuilder.budgetTurns(conversationHistory).turns;
+
     if (isGenerating.value) {
       // Wait for previous generation
       for (int i = 0; i < 10; i++) {
@@ -315,7 +324,7 @@ class InferenceService extends GetxService {
 
       final result = await _engine!.generate(
         prompt: prompt,
-        conversationHistory: conversationHistory,
+        conversationHistory: budgetedHistory,
         systemPrompt: systemPrompt ?? AppConstants.systemPrompt,
         modelName: loadedModelName.value,
         maxTokens: effectiveMaxTokens,

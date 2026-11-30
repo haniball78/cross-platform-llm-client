@@ -5,12 +5,15 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../core/constants.dart';
+import '../models/task_run.dart';
+import 'agent_events.dart';
 import 'agent_memory_service.dart';
 import 'agent_plan.dart';
 import 'app_log_service.dart';
 import 'background_task_service.dart';
 import 'cloud_service.dart';
 import 'cluster_service.dart';
+import 'context_builder.dart';
 import 'guest_paths.dart';
 import 'guest_tools.dart';
 import 'hive_service.dart';
@@ -90,6 +93,23 @@ class AgentService extends GetxService {
   /// When off, the loop behaves exactly as before: no plan, the model
   /// calls tools freely until it answers in plain text.
   final smartPlanningEnabled = true.obs;
+
+  /// Phase 0 — the current agent run's event log, the Inspector's data
+  /// source. Kept in memory only (capped); the persisted error log
+  /// stays in AppLogService. A new run clears it.
+  final agentEvents = <AgentEvent>[].obs;
+  final _agentEventLog = AgentEventLog();
+
+  /// Phase 1 — context estimate of the last model call in this run,
+  /// for the Inspector header. Updated by [askModel] on every round.
+  final lastContextEstimateTokens = 0.obs;
+  final lastContextTurns = 0.obs;
+
+  /// Phase 3 — the active task run (only for task / background
+  /// intents; plain chat leaves it null) and its step traces, for
+  /// the Inspector. Kept in memory; persisted to Hive at run end.
+  final activeTaskRun = Rxn<TaskRun>();
+  final taskRunSteps = <StepTrace>[].obs;
 
   AgentMemoryService? get _memory => Get.isRegistered<AgentMemoryService>()
       ? Get.find<AgentMemoryService>()
@@ -218,12 +238,84 @@ class AgentService extends GetxService {
 
   void toggleTools() => unawaited(setToolsEnabled(!toolsEnabled.value));
 
+  /// Records one agent event in the run log and mirrors it to the
+  /// Inspector's observable list. Never throws: observability must
+  /// never break the run it observes.
+  void _recordAgentEvent(AgentEvent event) {
+    try {
+      _agentEventLog.add(event);
+      agentEvents.add(event);
+      if (agentEvents.length > AppConstants.agentEventMaxEvents) {
+        agentEvents.removeRange(
+            0, agentEvents.length - AppConstants.agentEventMaxEvents);
+      }
+    } catch (_) {}
+  }
+
+  void _clearAgentEvents() {
+    _agentEventLog.clear();
+    agentEvents.clear();
+  }
+
+  /// Clears the Inspector's event log (Clear button). The next run
+  /// refills it; the persisted app log is untouched.
+  void clearAgentEvents() => _clearAgentEvents();
+
+  /// Records (or updates, by step index) one step's trace for the
+  /// active task run, and mirrors it to the Inspector's list. A
+  /// retry replaces the first attempt's trace — one trace per step.
+  void _recordStepTrace({
+    required TaskRun taskRun,
+    required int stepIndex,
+    required AgentPlanStep step,
+    required String tool,
+    required String argsSummary,
+    required String resultSummary,
+    required StepTraceStatus status,
+    required int durationMs,
+    required int retryCount,
+  }) {
+    final trace = StepTrace(
+      taskRunId: taskRun.id,
+      stepIndex: stepIndex,
+      intent: step.text,
+      tool: tool,
+      argsSummary: argsSummary,
+      resultSummary: resultSummary,
+      status: status,
+      durationMs: durationMs,
+      retryCount: retryCount,
+    );
+    final steps = List<StepTrace>.from(taskRunSteps);
+    final at = steps.indexWhere((s) => s.stepIndex == stepIndex);
+    if (at >= 0) {
+      steps[at] = trace;
+    } else {
+      steps.add(trace);
+    }
+    steps.sort((a, b) => a.stepIndex.compareTo(b.stepIndex));
+    taskRunSteps.assignAll(steps);
+  }
+
+  /// Persists a task run (with its current step traces) to Hive.
+  /// Never throws: persistence must never break the run it records.
+  Future<void> _persistTaskRun(TaskRun run) async {
+    try {
+      if (!Get.isRegistered<HiveService>()) return;
+      final withSteps = run.copyWith(steps: taskRunSteps.toList());
+      await Get.find<HiveService>()
+          .saveTaskRun(withSteps.id, withSteps.toMap());
+    } catch (_) {}
+  }
+
   // ── Tool loop ─────────────────────────────────────────────────────
 
   /// Runs one user message through the model with phone tools.
   ///
   /// [history] is the chat history INCLUDING the new user turn;
-  /// [lastUserText] is that turn's text. The model may answer directly
+  /// [lastUserText] is that turn's text. [sessionId] is the current
+  /// chat session (for the live session summary); null means no
+  /// summary is kept for this run. The model may answer directly
   /// or call one tool per round; each tool result is fed back as the
   /// next message. Stops after [maxToolRounds] rounds, when the model
   /// answers in plain text, or when [shouldStop] turns true. Tool uses
@@ -240,10 +332,17 @@ class AgentService extends GetxService {
   /// raw result is ever in context — the next step often needs the
   /// last result (e.g. a screen dump before a tap). Without a usable
   /// plan the loop falls back to the free-form path, unchanged.
+  ///
+  /// Phase 3: the message is first classified by [IntentRouter]. Only
+  /// task / background intents create a [TaskRun] (plain chat never
+  /// does); the run's steps are traced as [StepTrace]s and shown in
+  /// the Inspector. The plan probe accepts a strict JSON plan first
+  /// and falls back to the existing PLAN: text path.
   Future<ToolLoopResult> runToolLoop({
     required List<Map<String, String>> history,
     required String lastUserText,
     required String systemPrompt,
+    String? sessionId,
     void Function(String line)? onToolUse,
     bool Function()? shouldStop,
   }) async {
@@ -254,13 +353,61 @@ class AgentService extends GetxService {
     var stopped = false;
     var hitLimit = false;
 
-    // Agent memory: what the agent remembers goes into the prompt once
-    // per agent run, only when the memory toggle is on.
+    // Phase 0: a new run replaces the Inspector's event log.
+    _clearAgentEvents();
+    _recordAgentEvent(
+        AgentEvent(kind: AgentEventKind.note, text: 'Agent run started'));
+
+    // Phase 3: classify the request. Only task / background intents
+    // get a tracked run; plain chat and single tool calls do not.
+    final intent = IntentRouter.classify(lastUserText);
+    TaskRun? taskRun;
+    if (intent == AgentIntent.task ||
+        intent == AgentIntent.background) {
+      taskRun = TaskRun(
+        id: 'tr_${DateTime.now().microsecondsSinceEpoch}',
+        sessionId: sessionId ?? '',
+        goal: lastUserText.trim().length > 200
+            ? '${lastUserText.trim().substring(0, 200)}…'
+            : lastUserText.trim(),
+        mode: intent == AgentIntent.background
+            ? TaskRunMode.background
+            : TaskRunMode.task,
+      );
+      activeTaskRun.value = taskRun;
+      taskRunSteps.clear();
+      _recordAgentEvent(AgentEvent(
+        kind: AgentEventKind.note,
+        text: 'Task started (${taskRun.mode.label}): ${taskRun.goal}',
+      ));
+      unawaited(_persistTaskRun(taskRun));
+    } else {
+      // No tracked run for this message: clear the stale one so the
+      // Inspector never shows a previous task as the current run.
+      activeTaskRun.value = null;
+      taskRunSteps.clear();
+    }
+
+    // Agent memory (Phase 2): selective retrieval — at most 7 facts
+    // ranked for this request — goes through ContextBuilder. When
+    // selective retrieval finds nothing, the old full-injection path
+    // runs instead (the fallback stays reachable, never deleted).
     final memory = _memory;
-    final effectiveSystemPrompt =
-        memory != null && memory.enabled.value && memory.facts.isNotEmpty
-            ? '$systemPrompt\n\n${AgentMemoryStore.memorySection(memory.facts.toList())}'
-            : systemPrompt;
+    var effectiveSystemPrompt = systemPrompt;
+    var selectedFacts = const <String>[];
+    String summaryText = '';
+    if (memory != null && memory.enabled.value) {
+      if (memory.facts.isNotEmpty) {
+        selectedFacts = await memory.selectForPrompt(lastUserText);
+        if (selectedFacts.isEmpty) {
+          effectiveSystemPrompt =
+              '$systemPrompt\n\n${AgentMemoryStore.memorySection(memory.facts.toList())}';
+        }
+      }
+      if (sessionId != null && sessionId.isNotEmpty) {
+        summaryText = memory.summaryTextFor(sessionId);
+      }
+    }
 
     // Plan state. Null until the first round yields a usable plan.
     AgentPlan? plan;
@@ -287,6 +434,8 @@ class AgentService extends GetxService {
         prompt: prompt,
         systemPrompt: _toolsSystemPrompt(effectiveSystemPrompt),
         history: messages,
+        selectedMemory: selectedFacts,
+        sessionSummary: summaryText,
       );
       if (shouldStop?.call() == true) {
         stopped = true;
@@ -297,21 +446,42 @@ class AgentService extends GetxService {
             'Brain: local model unavailable or unclear — using cloud (${_cloudLabel(_lastCloudProvider)}) instead.';
         toolUses.add(note);
         onToolUse?.call(note);
+        _recordAgentEvent(
+            AgentEvent(kind: AgentEventKind.note, text: note));
       }
       if (reply.text.startsWith('ERROR')) {
         _logToolFailure('Agent brain error', details: _tail(reply.text, 200));
+        _recordAgentEvent(AgentEvent(
+          kind: AgentEventKind.error,
+          text: 'Brain error',
+          details: _tail(reply.text, 200),
+        ));
         finalText = reply.text;
         break;
       }
       // Plan probe answer: a usable plan switches the loop to plan
       // mode; anything else falls through to the free-form handling.
+      // Strict JSON first, then the existing PLAN: text path — a
+      // malformed JSON plan never crashes the loop, it just falls
+      // back to text.
       if (round == 1 && plan == null && smartPlanningEnabled.value) {
-        final parsed = AgentPlan.parse(reply.text);
+        final parsed = AgentPlan.tryParseJson(reply.text) ??
+            AgentPlan.parse(reply.text);
         if (parsed != null) {
           plan = parsed;
+          // A JSON plan carries its goal: use it for the tracked run.
+          if (taskRun != null && plan.goal != null) {
+            taskRun = taskRun.copyWith(goal: plan.goal!);
+            activeTaskRun.value = taskRun;
+          }
           final planText = plan.planLine();
           toolUses.add(planText);
           onToolUse?.call(planText);
+          _recordAgentEvent(AgentEvent(
+            kind: AgentEventKind.plan,
+            text: 'Plan created: ${plan.steps.length} steps',
+            details: planText,
+          ));
           messages.add({'role': 'assistant', 'content': reply.text});
           lastUserTurn = _planStepPrompt(plan);
           // Let the screen settle before the next step.
@@ -324,8 +494,28 @@ class AgentService extends GetxService {
         finalText = reply.text;
         break;
       }
-      final result = await executeTool(call);
       final name = '${call['tool'] ?? call['action'] ?? ''}';
+      // Phase 0: the call itself, then its normalized result.
+      final toolStartedAt = DateTime.now();
+      _recordAgentEvent(AgentEvent(
+        kind: AgentEventKind.tool,
+        text: _describeTool(call),
+        tool: name,
+        round: round,
+      ));
+      final result = await executeTool(call);
+      final toolDurationMs =
+          DateTime.now().difference(toolStartedAt).inMilliseconds;
+      final normalized = ResultNormalizer.normalize(result);
+      _recordAgentEvent(AgentEvent(
+        kind: AgentEventKind.tool,
+        text: '$name: ${normalized.summary}',
+        details: normalized.evidence,
+        tool: name,
+        round: round,
+        durationMs: toolDurationMs,
+        failed: !normalized.ok,
+      ));
       // One log line per failed tool call. Tools that self-log their
       // own failures (guestShell/guestWrite/guestRead/guestList/
       // wirelessShell, and any native 'error:' result) are skipped
@@ -351,13 +541,45 @@ class AgentService extends GetxService {
       if (plan != null && step != null) {
         // ── Plan mode: one tool call is one attempt at the step. ──
         final stepIndex = plan.currentIndex;
-        final failed = AgentPlan.looksFailed(result);
+        // Phase 3: deterministic verification first (exit code, plus
+        // doneWhen awareness for JSON plans). The verdict is identical
+        // to looksFailed — the verifier never changes the outcome, it
+        // only adds the reason.
+        final verification = StepVerifier.verify(
+          toolResult: result,
+          doneWhen: step.doneWhen,
+          toolHint: step.toolHint,
+        );
+        final failed = !verification.verified;
+        // Phase 3: trace this step attempt for the Inspector.
+        if (taskRun != null) {
+          _recordStepTrace(
+            taskRun: taskRun,
+            stepIndex: stepIndex,
+            step: step,
+            tool: name,
+            argsSummary: _describeTool(call),
+            resultSummary: normalized.summary,
+            status: failed
+                ? (step.retried
+                    ? StepTraceStatus.failed
+                    : StepTraceStatus.doing)
+                : StepTraceStatus.done,
+            durationMs: toolDurationMs,
+            retryCount: step.retried ? 1 : 0,
+          );
+        }
         if (!failed) {
           step.status = AgentPlanStepStatus.done;
           step.summary = AgentPlan.summarizeResult(result);
           final done = plan.doneLine(stepIndex);
           toolUses.add(done);
           onToolUse?.call(done);
+          _recordAgentEvent(AgentEvent(
+            kind: AgentEventKind.verify,
+            text: 'Step ${stepIndex + 1} done: ${step.text}',
+            details: verification.reason,
+          ));
         } else if (!step.retried) {
           // One corrective retry, then the step is failed for good.
           // Mark it 'doing' so the next round sends the retry prompt
@@ -369,12 +591,22 @@ class AgentService extends GetxService {
               '↻ Step ${stepIndex + 1} failed — retrying once: ${step.text}';
           toolUses.add(retryLine);
           onToolUse?.call(retryLine);
+          _recordAgentEvent(AgentEvent(
+            kind: AgentEventKind.verify,
+            text: 'Step ${stepIndex + 1} failed — retrying: ${step.text}',
+            details: verification.reason,
+          ));
         } else {
           step.status = AgentPlanStepStatus.failed;
           step.summary = AgentPlan.summarizeResult(result);
           final failedLine = plan.failedLine(stepIndex);
           toolUses.add(failedLine);
           onToolUse?.call(failedLine);
+          _recordAgentEvent(AgentEvent(
+            kind: AgentEventKind.verify,
+            text: 'Step ${stepIndex + 1} failed: ${step.text}',
+            details: verification.reason,
+          ));
         }
         // The previous step's raw output collapses to its summary;
         // the new raw result stays for one round (the next step may
@@ -424,6 +656,61 @@ class AgentService extends GetxService {
       }
     }
 
+    if (hitLimit) {
+      _recordAgentEvent(AgentEvent(
+        kind: AgentEventKind.note,
+        text: 'Stopped after $maxToolRounds tool rounds',
+      ));
+    } else if (stopped) {
+      _recordAgentEvent(AgentEvent(
+        kind: AgentEventKind.note,
+        text: 'Stopped by the user',
+      ));
+    }
+
+    // Phase 3: finalize the tracked run (if any) and persist it.
+    // Phase 2: update the live session summary from this run's
+    // outcomes (delta — decisions from finished steps, open loops
+    // from failed ones). Both are best-effort and never change the
+    // answer the user sees.
+    if (taskRun != null) {
+      final finalStatus = stopped
+          ? TaskRunStatus.stopped
+          : (plan == null
+              ? TaskRunStatus.done
+              : (plan.allDone
+                  ? TaskRunStatus.done
+                  : TaskRunStatus.failed));
+      taskRun = taskRun.copyWith(status: finalStatus);
+      activeTaskRun.value = taskRun;
+      await _persistTaskRun(taskRun);
+    }
+    if (memory != null &&
+        memory.enabled.value &&
+        sessionId != null &&
+        sessionId.isNotEmpty) {
+      final completed = plan == null
+          ? const <String>[]
+          : plan.steps
+              .where((s) => s.status == AgentPlanStepStatus.done)
+              .map((s) => s.text)
+              .toList();
+      final failedSteps = plan == null
+          ? const <String>[]
+          : plan.steps
+              .where((s) => s.status == AgentPlanStepStatus.failed)
+              .map((s) => s.text)
+              .toList();
+      try {
+        await memory.updateSummary(
+          sessionId: sessionId,
+          recentTurns: messages,
+          completedSteps: completed,
+          failedSteps: failedSteps,
+        );
+      } catch (_) {}
+    }
+
     return ToolLoopResult(
       finalText: finalText,
       toolUses: toolUses,
@@ -436,25 +723,37 @@ class AgentService extends GetxService {
   /// direct tool call when the request needs just one action. The plan
   /// goes through the normal brain (local first, cloud on failure), so
   /// a complex plan can escalate to the cloud like any other round.
+  /// Phase 3: the plan is asked for as strict JSON first (goal +
+  /// steps with doneWhen + toolHint); the plain PLAN: text format
+  /// stays as the fallback the loop accepts when JSON is malformed.
   static const _planProbeInstruction =
       'If this request needs more than one action, reply with ONLY a '
-      'short plan — at most 5 steps, one action each — in this exact '
-      'format:\nPLAN:\n1. <first action>\n2. <second action>\n'
+      'short plan — at most 5 steps, one action each — as JSON:\n'
+      '{"goal": "<what to achieve>", "steps": [{"id": 1, "title": '
+      '"<first action>", "doneWhen": "<how to know it worked>", '
+      '"toolHint": "<tool name>"}]}\n'
+      'If you cannot write JSON, use this plain format instead:\nPLAN:\n'
+      '1. <first action>\n2. <second action>\n'
       'If it needs just one action, reply with the tool call directly '
       'as usual. If it needs no action at all, just answer in plain text.';
 
   /// Prompt for the current step: the step's goal, or a retry after a
   /// failed attempt (one retry max — the loop enforces the cap).
+  /// A JSON plan's toolHint is appended as a suggestion, never an
+  /// order — the model still picks the tool.
   String _planStepPrompt(AgentPlan plan, {String? failedSummary}) {
     final step = plan.current!;
     final n = plan.currentIndex + 1;
+    final hint = step.toolHint != null && step.toolHint!.isNotEmpty
+        ? ' Suggested tool: ${step.toolHint}.'
+        : '';
     if (failedSummary != null) {
       return 'Step $n of ${plan.steps.length} ("${step.text}") — the last '
           'attempt failed: $failedSummary. Try once more with a corrected '
-          'tool call.';
+          'tool call.$hint';
     }
     return 'Step $n of ${plan.steps.length}: "${step.text}". Reply with '
-        'exactly one JSON tool call for this step, no other text.';
+        'exactly one JSON tool call for this step, no other text.$hint';
   }
 
   /// Prompt once every step is done or failed: ask for the final answer.
@@ -471,26 +770,46 @@ class AgentService extends GetxService {
   /// Local-first in 'both': when the local model is missing, or its
   /// reply tries to call a tool but the JSON is broken after one retry,
   /// the round escalates to the cloud provider.
+  /// [selectedMemory] are the Phase 2 facts ranked for this run and
+  /// [sessionSummary] the live session summary — both flow into the
+  /// budgeted packet (ContextBuilder), never into the loop's own list.
   Future<_BrainReply> askModel({
     required String prompt,
     required String systemPrompt,
     List<Map<String, String>>? history,
+    List<String> selectedMemory = const [],
+    String sessionSummary = '',
   }) async {
     final mode = brainMode.value;
+    // Phase 1: the model sees the budgeted packet — last N turns plus
+    // only the last tool result — not the loop's full message list.
+    // The loop keeps its own working list untouched; only what is
+    // sent is budgeted.
+    final packet = ContextBuilder.build(
+      systemPrompt: systemPrompt,
+      history: history ?? const [],
+      selectedMemory: selectedMemory,
+      sessionSummary: sessionSummary,
+    );
+    lastContextEstimateTokens.value = packet.estimatedTokens;
+    lastContextTurns.value = packet.turnsKept;
+    final budgetedSystem = packet.systemPrompt;
+    final budgetedHistory = packet.turns;
     if (mode == 'cloud') {
-      return _BrainReply('cloud', await _askCloud(prompt, systemPrompt, history));
+      return _BrainReply(
+          'cloud', await _askCloud(prompt, budgetedSystem, budgetedHistory));
     }
     if (_hasLocalModel) {
-      final reply = await _askLocal(prompt, systemPrompt, history);
+      final reply = await _askLocal(prompt, budgetedSystem, budgetedHistory);
       if (mode == 'local') return _BrainReply('local', reply);
       if (_looksLikeToolCall(reply) && _parseToolCall(reply) == null) {
         final retry = await _askLocal(
           '$prompt\nReply with only the JSON tool call, no other text.',
-          systemPrompt,
-          history,
+          budgetedSystem,
+          budgetedHistory,
         );
         if (_parseToolCall(retry) != null) return _BrainReply('local', retry);
-        final cloud = await _askCloud(prompt, systemPrompt, history);
+        final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory);
         return _BrainReply('cloud', cloud, true);
       }
       return _BrainReply('local', reply);
@@ -501,7 +820,7 @@ class AgentService extends GetxService {
         'ERROR: No local model loaded. Load a GGUF or LiteRT-LM model first.',
       );
     }
-    final cloud = await _askCloud(prompt, systemPrompt, history);
+    final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory);
     return _BrainReply('cloud', cloud, true);
   }
 

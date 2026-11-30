@@ -9,6 +9,7 @@ import '../services/inference_service.dart';
 import '../services/hive_service.dart';
 import '../services/agent_service.dart';
 import '../services/agent_memory_service.dart';
+import '../services/memory_facts.dart';
 import '../services/background_job.dart';
 import '../services/background_task_service.dart';
 import '../services/local_image_service.dart';
@@ -1014,7 +1015,7 @@ class SettingsView extends GetView<SettingsController> {
 
   Widget _buildMemoryFactsPage(BuildContext context) {
     final memory = Get.find<AgentMemoryService>();
-    if (memory.facts.isEmpty) {
+    if (memory.factObjects.isEmpty) {
       return const Padding(
         padding: EdgeInsets.all(16),
         child: Text(
@@ -1026,10 +1027,14 @@ class SettingsView extends GetView<SettingsController> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AppGroup(dividerIndent: 60, children: [
-          for (var i = 0; i < memory.facts.length; i++)
+          // Phase 2: each fact shows its scope and type; the order
+          // matches the stored list, so delete-by-index stays aligned.
+          for (var i = 0; i < memory.factObjects.length; i++)
             AppRow(
               icon: Icons.lightbulb_outline_rounded,
-              title: memory.facts[i],
+              title: memory.factObjects[i].text,
+              subtitle:
+                  '${memory.factObjects[i].scope.label} · ${memory.factObjects[i].type.label}',
               trailing: IconButton(
                 icon: const Icon(Icons.delete_outline_rounded),
                 onPressed: () => memory.removeAt(i),

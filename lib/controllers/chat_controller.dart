@@ -21,6 +21,7 @@ import '../ffi/sd_ffi_bindings.dart';
 import '../services/hive_service.dart';
 import '../services/inference_service.dart';
 import '../services/cloud_service.dart';
+import '../services/context_builder.dart';
 import '../services/local_image_service.dart';
 import '../services/agent_service.dart';
 import '../services/app_log_service.dart';
@@ -703,6 +704,15 @@ class ChatController extends GetxController {
               })
           .toList();
 
+      // Phase 1: the model sees the budgeted packet, not the full
+      // session history. The saved messages and the loop's working
+      // list are untouched — only what is sent is budgeted.
+      final packet = ContextBuilder.build(
+        systemPrompt: _effectiveSystemPrompt,
+        history: history,
+      );
+      final budgetedHistory = packet.turns;
+
       // Phone tools: when enabled, and there is no image/audio attachment
       // and no local image generation, let the chat model drive the phone
       // (accessibility + wireless debugging) for up to 20 rounds. Each
@@ -716,9 +726,14 @@ class ChatController extends GetxController {
               Get.find<LocalImageService>().isModelLoaded.value);
       if (toolsAvailable) {
         final loop = await Get.find<AgentService>().runToolLoop(
-          history: history,
+          history: budgetedHistory,
           lastUserText: effectiveText,
           systemPrompt: _effectiveSystemPrompt,
+          // Phase 2/3: the session id lets the loop keep the live
+          // session summary and track task runs for this chat.
+          sessionId: currentSessionId.value.isEmpty
+              ? null
+              : currentSessionId.value,
           onToolUse: (line) {
             if (generationId != _generationSerial) return;
             _saveAssistantMessage(content: line);
@@ -830,7 +845,7 @@ class ChatController extends GetxController {
           rawResponse = await inference.generate(
             prompt: effectiveText,
             systemPrompt: _effectiveSystemPrompt,
-            conversationHistory: history,
+            conversationHistory: budgetedHistory,
             source: 'chat',
             imagePath: imagePath,
             audioPath: fileType == 'audio' ? filePath : null,
@@ -847,10 +862,7 @@ class ChatController extends GetxController {
         }
       } else {
         final cloud = Get.find<CloudService>();
-        final apiMessages = [
-          {'role': 'system', 'content': _effectiveSystemPrompt},
-          ...history,
-        ];
+        final apiMessages = packet.messages;
         rawResponse = await cloud.sendMessage(
           messages: apiMessages,
           imageBase64: imgBase64, // already encoded before clearImage()

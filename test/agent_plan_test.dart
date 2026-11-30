@@ -183,4 +183,181 @@ void main() {
       expect(AgentPlan.summarizeResult('   \n  '), '');
     });
   });
+
+  group('AgentPlan.tryParseJson', () {
+    test('parses a valid JSON plan with goal and hints', () {
+      const reply = '{"goal": "Set up notes", "steps": ['
+          '{"id": 1, "title": "Create notes.md", '
+          '"doneWhen": "notes.md exists", "toolHint": "guestWrite"}, '
+          '{"id": 2, "title": "List the files", "toolHint": "guestList"}]}';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.goal, 'Set up notes');
+      expect(plan.steps.length, 2);
+      expect(plan.steps[0].text, 'Create notes.md');
+      expect(plan.steps[0].doneWhen, 'notes.md exists');
+      expect(plan.steps[0].toolHint, 'guestWrite');
+      expect(plan.steps[1].toolHint, 'guestList');
+    });
+
+    test('unwraps a fenced json block', () {
+      const reply = '```json\n{"goal": "g", "steps": ['
+          '{"title": "one"}, {"title": "two"}]}\n```';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps.length, 2);
+    });
+
+    test('missing goal rejects the plan', () {
+      expect(
+          AgentPlan.tryParseJson(
+              '{"steps": [{"title": "a"}, {"title": "b"}]}'),
+          isNull);
+      expect(
+          AgentPlan.tryParseJson(
+              '{"goal": "  ", "steps": [{"title": "a"}, {"title": "b"}]}'),
+          isNull);
+    });
+
+    test('fewer than 2 steps rejects the plan', () {
+      expect(
+          AgentPlan.tryParseJson(
+              '{"goal": "g", "steps": [{"title": "only"}]}'),
+          isNull);
+      expect(
+          AgentPlan.tryParseJson('{"goal": "g", "steps": []}'),
+          isNull);
+    });
+
+    test('a step without a title rejects the whole plan', () {
+      expect(
+          AgentPlan.tryParseJson('{"goal": "g", "steps": ['
+              '{"title": "ok"}, {"doneWhen": "nothing"}]}'),
+          isNull);
+    });
+
+    test('malformed JSON and non-JSON text return null, never throw',
+        () {
+      expect(AgentPlan.tryParseJson('{"goal": "g", "steps": ['),
+          isNull);
+      expect(AgentPlan.tryParseJson('just some words'), isNull);
+      expect(AgentPlan.tryParseJson(''), isNull);
+      expect(AgentPlan.tryParseJson('PLAN:\n1. One\n2. Two'), isNull);
+    });
+
+    test('caps at 5 steps like the text path', () {
+      final steps = List.generate(
+          7, (i) => '{"title": "step $i"}').join(',');
+      final plan =
+          AgentPlan.tryParseJson('{"goal": "g", "steps": [$steps]}');
+      expect(plan, isNotNull);
+      expect(plan!.steps.length, AgentPlan.maxSteps);
+    });
+
+    test('steps default doneWhen and toolHint to null', () {
+      final plan = AgentPlan.tryParseJson(
+          '{"goal": "g", "steps": [{"title": "a"}, {"title": "b"}]}');
+      expect(plan!.steps[0].doneWhen, isNull);
+      expect(plan.steps[0].toolHint, isNull);
+      expect(plan.goal, 'g');
+    });
+  });
+
+  group('AgentPlanStep', () {
+    test('doneWhen and toolHint default to null', () {
+      final step = AgentPlanStep('Do the thing');
+      expect(step.doneWhen, isNull);
+      expect(step.toolHint, isNull);
+      expect(step.status, AgentPlanStepStatus.pending);
+    });
+  });
+
+  group('IntentRouter.classify', () {
+    test('questions and greetings are chat', () {
+      expect(IntentRouter.classify('What is proot?'),
+          AgentIntent.chat);
+      expect(IntentRouter.classify('Hello, how are you?'),
+          AgentIntent.chat);
+      expect(IntentRouter.classify('Explain how apt works'),
+          AgentIntent.chat);
+      expect(IntentRouter.classify(''), AgentIntent.chat);
+    });
+
+    test('multi-step requests are tasks', () {
+      expect(
+          IntentRouter.classify(
+              'Create notes.md and then list the files'),
+          AgentIntent.task);
+      expect(
+          IntentRouter.classify(
+              'First install python3, then run the script'),
+          AgentIntent.task);
+      expect(
+          IntentRouter.classify(
+              'Do this:\n1. Open Settings\n2. Tap About'),
+          AgentIntent.task);
+    });
+
+    test('single clear actions are tools', () {
+      expect(IntentRouter.classify('Tap the Settings button'),
+          AgentIntent.tool);
+      expect(IntentRouter.classify('Run ls in the guest'),
+          AgentIntent.tool);
+      expect(IntentRouter.classify('Take a screenshot'),
+          AgentIntent.tool);
+    });
+
+    test('long work is background', () {
+      expect(
+          IntentRouter.classify(
+              'Run apt-get update in the background'),
+          AgentIntent.background);
+      expect(
+          IntentRouter.classify(
+              'Download the big file and keep running'),
+          AgentIntent.background);
+    });
+  });
+
+  group('StepVerifier.verify', () {
+    test('a failed tool result is not verified, with a reason', () {
+      final v = StepVerifier.verify(
+          toolResult: 'guestShell failed: no output');
+      expect(v.verified, isFalse);
+      expect(v.reason, contains('tool failed'));
+    });
+
+    test('exit ok verifies, with an exit reason', () {
+      final v =
+          StepVerifier.verify(toolResult: 'exit=0\nWrote notes.md');
+      expect(v.verified, isTrue);
+      expect(v.reason, 'exit ok');
+    });
+
+    test('a met doneWhen is reported as met', () {
+      final v = StepVerifier.verify(
+        toolResult: 'exit=0\nWrote notes.md (123 bytes)',
+        doneWhen: 'notes.md exists',
+      );
+      expect(v.verified, isTrue);
+      expect(v.reason, contains('doneWhen met'));
+    });
+
+    test('an unconfirmed doneWhen never fails a good exit', () {
+      final v = StepVerifier.verify(
+        toolResult: 'exit=0',
+        doneWhen: 'notes.md exists',
+      );
+      expect(v.verified, isTrue);
+      expect(v.reason, contains('not directly confirmed'));
+    });
+
+    test('a failed tool never verifies even with a doneWhen', () {
+      final v = StepVerifier.verify(
+        toolResult: 'error: guest session died',
+        doneWhen: 'notes.md exists',
+      );
+      expect(v.verified, isFalse);
+    });
+  });
 }

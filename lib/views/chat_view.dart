@@ -17,6 +17,7 @@ import '../services/local_image_service.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import '../utils/thought_parser.dart';
 import '../widgets/attachment_preview.dart';
+import '../widgets/agent_inspector.dart';
 import '../widgets/chat_bubble.dart';
 import '../widgets/chat_drawer.dart';
 import '../widgets/home_empty_state.dart';
@@ -181,6 +182,17 @@ class ChatView extends GetView<ChatController> {
         );
       }),
       actions: [
+        // Phase 0: the Agent Inspector is hidden by default; this small
+        // button opens it. The chat itself is unchanged.
+        Obx(() {
+          if (controller.messages.isEmpty) return const SizedBox.shrink();
+          return IconButton(
+            tooltip: 'Agent activity',
+            icon: Icon(Icons.smart_toy_outlined,
+                size: 20, color: isDark ? Colors.white : Colors.black),
+            onPressed: () => showAgentInspector(context),
+          );
+        }),
         Obx(() {
           if (controller.messages.isEmpty) return const SizedBox.shrink();
           final usage = _contextUsage();

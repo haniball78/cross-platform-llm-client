@@ -11,6 +11,7 @@ import 'package:get/get.dart';
 import '../core/constants.dart';
 import '../core/redact.dart';
 import 'hive_service.dart';
+import 'memory_facts.dart';
 
 class AgentMemoryStore {
   /// Max facts kept; the oldest drops off when the cap is reached.
@@ -55,11 +56,22 @@ class AgentMemoryStore {
 
 /// Hive-backed agent memory: facts the agent remembers across chats.
 ///
-/// The toggle gates everything: when off, nothing is injected into the
-/// prompt and the `remember` tool is rejected. Stored facts are kept
-/// when the toggle is off, so turning it back on restores them.
+/// Phase 2: facts are structured ([MemoryFact] — type, scope,
+/// importance, lastUsedAt) and stored as a list of maps under the
+/// same Hive key. Old installs stored plain strings; [onInit]
+/// migrates them losslessly (every stored string survives, with
+/// defaults). The plain-text [facts] list is kept in sync for the
+/// Settings UI and for the full-injection fallback.
+///
+/// The toggle gates everything: when off, nothing is injected into
+/// the prompt and the `remember` tool is rejected. Stored facts are
+/// kept when the toggle is off, so turning it back on restores them.
 class AgentMemoryService extends GetxService {
   final facts = <String>[].obs;
+
+  /// Structured facts, same order as [facts].
+  final factObjects = <MemoryFact>[].obs;
+
   final enabled = true.obs;
 
   @override
@@ -74,9 +86,10 @@ class AgentMemoryService extends GetxService {
     final stored = hive.getSetting<List<dynamic>>(
       AppConstants.keyAgentMemoryFacts,
     );
-    if (stored != null) {
-      facts.assignAll(stored.whereType<String>());
-    }
+    // Lossless migration: legacy List<String> and new List<Map> both
+    // land as structured facts; nothing stored is ever dropped here.
+    factObjects.assignAll(MemoryFactStore.migrate(stored));
+    facts.assignAll(MemoryFactStore.toStringList(factObjects));
   }
 
   Future<void> setEnabled(bool value) async {
@@ -87,31 +100,108 @@ class AgentMemoryService extends GetxService {
 
   /// Saves [fact]; returns true when it was stored, false when it was
   /// empty, too long, or already remembered.
-  Future<bool> remember(String fact) async {
-    final next = AgentMemoryStore.addFact(facts.toList(), fact);
-    if (next.length == facts.length) return false;
-    facts.assignAll(next);
+  Future<bool> remember(
+    String fact, {
+    MemoryFactType type = MemoryFactType.preference,
+    MemoryFactScope scope = MemoryFactScope.global,
+    MemoryFactImportance importance = MemoryFactImportance.medium,
+  }) async {
+    final next = MemoryFactStore.addFact(
+      factObjects.toList(),
+      fact,
+      type: type,
+      scope: scope,
+      importance: importance,
+    );
+    if (next.length == factObjects.length) return false;
+    factObjects.assignAll(next);
+    facts.assignAll(MemoryFactStore.toStringList(next));
     await _persist();
     return true;
   }
 
   Future<void> removeAt(int index) async {
-    final next = AgentMemoryStore.removeAt(facts.toList(), index);
-    if (next.length == facts.length) return;
-    facts.assignAll(next);
+    final next = MemoryFactStore.removeAt(factObjects.toList(), index);
+    if (next.length == factObjects.length) return;
+    factObjects.assignAll(next);
+    facts.assignAll(MemoryFactStore.toStringList(next));
     await _persist();
   }
 
   Future<void> clearAll() async {
-    if (facts.isEmpty) return;
+    if (factObjects.isEmpty) return;
+    factObjects.clear();
     facts.clear();
     await _persist();
+  }
+
+  /// Selective retrieval (Phase 2): at most 7 facts, ranked by scope
+  /// + recency + importance + keyword match against [query]. The
+  /// selected facts are marked as used (lastUsedAt refreshed) and
+  /// persisted. Returns their texts, in rank order — or [] when there
+  /// is nothing to remember (the caller then falls back to the full
+  /// injection path).
+  Future<List<String>> selectForPrompt(String query) async {
+    if (!enabled.value || factObjects.isEmpty) return [];
+    final selected = MemoryFactStore.selectFacts(
+      factObjects.toList(),
+      query,
+    );
+    if (selected.isEmpty) return [];
+    final touched = MemoryFactStore.touch(
+      factObjects.toList(),
+      selected.map((f) => f.id).toSet(),
+    );
+    factObjects.assignAll(touched);
+    await _persist();
+    return selected.map((f) => f.text).toList();
+  }
+
+  // ── Session summaries (Phase 2) ─────────────────────────────────
+  // Live per-session summaries, stored in Hive per session id and
+  // updated incrementally (delta) at the end of an agent run — never
+  // rebuilt from the full history, never by a model call.
+
+  /// The stored summary for [sessionId], or null when none exists.
+  SessionSummary? loadSummary(String sessionId) {
+    if (!Get.isRegistered<HiveService>()) return null;
+    final raw = Get.find<HiveService>().getSessionSummary(sessionId);
+    if (raw == null) return null;
+    return SessionSummary.fromMap(raw);
+  }
+
+  /// One-paragraph summary text for the prompt, or '' when the
+  /// session has no summary yet.
+  String summaryTextFor(String sessionId) {
+    return loadSummary(sessionId)?.render() ?? '';
+  }
+
+  /// Applies the delta from the run that just ended and persists it.
+  /// [recentTurns] are the loop's working messages; [completedSteps]
+  /// / [failedSteps] are the plan step texts that finished / failed.
+  /// Returns the new summary.
+  Future<SessionSummary> updateSummary({
+    required String sessionId,
+    required List<Map<String, String>> recentTurns,
+    List<String> completedSteps = const [],
+    List<String> failedSteps = const [],
+  }) async {
+    final next = SessionSummaryBuilder.update(
+      loadSummary(sessionId),
+      sessionId: sessionId,
+      recentTurns: recentTurns,
+      completedSteps: completedSteps,
+      failedSteps: failedSteps,
+    );
+    await Get.find<HiveService>()
+        .saveSessionSummary(sessionId, next.toMap());
+    return next;
   }
 
   Future<void> _persist() async {
     await Get.find<HiveService>().setSetting(
       AppConstants.keyAgentMemoryFacts,
-      facts.toList(),
+      factObjects.map((f) => f.toMap()).toList(),
     );
   }
 }
