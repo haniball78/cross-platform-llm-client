@@ -72,3 +72,34 @@ proot -l ... /bin/sh -c 'dpkg -i /var/cache/apt/archives/libexpat1_2.4.7-1_arm64
 - اختبار `ln` و `dpkg -i` داخل نفس `libproot.so` المثبّت (اليوم).
 - `REWORK-SYNTHESIS-NOTES.md` / `REWORK-PLAN.md` (تحليل 2026-11-29): argv الخاص بـ proot-distro، وفجوة `-l`.
 - `.github/workflows/build-apk.yml`: بروت Termux v5.1.107.102 يُبنى من المصدر كل تشغيل.
+
+## 6. فحص التطبيق نفسه (2026-11-30، بعد APK `5907a96`)
+
+### كيف يشغّل الضيف فعلياً
+1. عملية Flutter واحدة (targetSdk 36) تملك كل شيء: الإعداد، جلسة الوكيل، والترمينال.
+2. `GuestSetup`: تنزيل ubuntu-base (27MB) + قارئ tar مكتوب يدوياً + `apt` عبر `GuestSession.execute`.
+3. `GuestSession`: bash دائم على **أنابيب**، يُولَّد بـ JNI مخصص (`GuestSpawn.spawnPipes` / posix_spawn) وبروتوكول sentinel؛ يستخدمه الوكيل **و** الإعداد.
+4. `GuestPty`: bash **ثانٍ** على PTY، يُولَّد بـ JNI **آخر** (`GuestPty.createSubprocess`: ptmx + setsid + posix_spawn)، يبث البايتات إلى xterm2 عبر EventChannel.
+5. كلاهما يستدعي `GuestSession.guestArgv()` (الآن مع `-l`) و`guestEnv()`.
+6. إصلاحات المحمّل/DNS تتم من المضيف، وقراءة/كتابة ملفات الضيف تتم من المضيف أيضاً (`resolveGuestPath`).
+
+### لماذا يبقى هشّاً
+- **مسارا إقلاع منفصلان**: أي إصلاح يجب تطبيقه مرتين؛ سبق أن فات `ensureGuestLoader()` مسار الـ PTY، فظهر `execve(...): No such file or directory`.
+- JNI مكتوب يدوياً يُستدعى من عملية Dart متعددة الخيوط: `posix_spawn` على bionic ما زال fork+exec، وليس حاجزاً لـ seccomp/atfork.
+- مسار الـ PTY يفتح `/dev/ptmx` ويستخدم `setsid`؛ مسار الأنابيب لا يفعل — أي فرق في SELinux/seccomp يضرب أحدهما فقط.
+- عمر الجلسة مرتبط بالنشاط؛ لا خدمة أمامية تملك الضيف.
+- `apt` يعمل وقت التشغيل، بينما كل المشاريع الناجحة تُثبّت الحزم **خارج الجهاز** في rootfs جاهز.
+- لا يوجد اختبار دخاني يُقلع الضيف داخل عملية التطبيق قبل الدفع.
+
+### ما أثبته الجهاز بعد `5907a96`
+- الحزم مثبّتة فعلاً (`guest-ready=ready`, `guest-packages-installed=installed`)، و`bash/python3/git/node` تعمل داخل proot `-l` من `run-as`.
+- سجل التطبيق يُظهر `PTY start` مرتين دون `Terminal session exited` — أي أن جلسة الترمينال لم تُغلق؛ فالتشخيص لا يزال ناقصاً دون نص الشاشة الذي يراه Bibars.
+
+### المقارنة الحاسمة
+| مشروع | الإقلاع | rootfs | الحزم | العمر |
+|---|---|---|---|---|
+| proot-distro | سكربت واحد (`util.sh`) بـ `-l --sysvipc -L` وstubs | جاهز | مخبوزة مسبقاً | خدمة Termux |
+| UserLAnd / Andronix | proot + خدمة أمامية (وSSH للوصول) | جاهز | مخبوزة مسبقاً | خدمة أمامية |
+| Keva / dsh-go / DroidDeck | ProcessBuilder من خدمة أمامية + TerminalSession الأصلي | جاهز | مخبوزة مسبقاً | خدمة أمامية |
+
+**التبسيط الجذري المقترح:** إلغاء مسار الـ PTY المخصص واستخدام مسار الأنابيب نفسه الذي أثبت عمله في الإعداد (`GuestSpawn`) لتشغيل الترمينال، مع تشغيل `script -q -c /bin/bash /dev/null` داخل الضيف للحصول على PTY حقيقي (echo + job control) يُبث عبر الـ EventChannel نفسه. نتيجة: مسار إقلاع واحد، إصلاح واحد، لا `ptmx`/`setsid` مخصص، ولا ازدواج جلسات. يليه — عند الحاجة — استبدال `apt` وقت التشغيل بـ rootfs جاهز من الـ CI.

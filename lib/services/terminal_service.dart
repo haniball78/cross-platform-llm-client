@@ -83,7 +83,8 @@ class TerminalService extends GetxService {
       running.value = true;
       terminal.write(
         'Ubuntu guest — /home/agent is the workspace; '
-        '/phone, /sdcard and /shared reach the phone.\r\n',
+        '/phone, /sdcard and /shared reach the phone.\r\n'
+        'You are already root inside proot — no sudo needed.\r\n',
       );
     } on PlatformException catch (e) {
       error.value = e.message ?? '$e';

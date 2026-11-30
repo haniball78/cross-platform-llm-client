@@ -91,6 +91,7 @@ object GuestPty {
         // 2026-11-30: execve("/usr/bin/bash"): No such file or
         // directory because the interpreter was gone).
         GuestSession.ensureGuestLoader(context)
+        GuestSession.ensureSudoShim(context)
         val pidArray = IntArray(1)
         return try {
             val masterFd = createSubprocess(

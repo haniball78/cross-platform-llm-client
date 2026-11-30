@@ -214,6 +214,25 @@ object GuestSession {
     }
 
     /**
+     * The guest already runs as fake root (-0), and Debian's `sudo`
+     * is not in our package set. Without a shim, the natural command
+     * `sudo apt update` fails with "sudo: command not found" — which
+     * looks exactly like a broken guest (seen on-device 2026-11-30).
+     * A one-line passthrough makes those commands work; it runs the
+     * command directly, which is already root inside proot.
+     */
+    fun ensureSudoShim(context: Context) {
+        val script = "#!/bin/sh\nexec \"\$@\"\n"
+        val file = File(guestRoot(context), "usr/local/bin/sudo")
+        if (file.isFile && runCatching { file.readText() }.getOrNull() == script) return
+        runCatching {
+            file.parentFile?.mkdirs()
+            file.writeText(script)
+            Os.chmod(file.path, 493) // 0755 — Os.chmod takes decimal mode bits
+        }
+    }
+
+    /**
      * Makes sure the guest can resolve names. Returns a short note
      * for the setup/start log: "bind" when the host resolv.conf is
      * usable (it is bind-mounted by guestArgv), "already" when the
@@ -293,6 +312,7 @@ object GuestSession {
             // ensureGuestLoader).
             ensureGuestDns(context)
             ensureGuestLoader(context)
+            ensureSudoShim(context)
             return try {
                 // posix_spawn, not ProcessBuilder (fork). See
                 // GuestSpawn: fork() from this process kills the
