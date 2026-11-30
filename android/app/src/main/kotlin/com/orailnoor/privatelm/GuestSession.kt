@@ -79,6 +79,17 @@ object GuestSession {
             "--kill-on-exit",
             "--kernel-release=5.15.0",
             "-0",
+            // Android FUSE denies link(2) in app data. proot's
+            // --link2symlink emulates hardlinks with symlinks, which is
+            // exactly what dpkg needs for its backup links and
+            // status-old (proot-distro passes this flag for the same
+            // reason). Proven on-device 2026-11-30 with the SHIPPED
+            // libproot.so: `ln` fails Permission denied without -l,
+            // succeeds with it; `dpkg -i libexpat1.deb` then installs
+            // cleanly and python3/git/node/bash all run. Add the flag
+            // to BOTH sessions (agent pipes and terminal PTY share
+            // this argv), so a normal apt-get install works again.
+            "-l",
             "-r", root.path,
             "-w", AGENT_HOME,
         )
@@ -186,9 +197,13 @@ object GuestSession {
     fun ensureGuestLoader(context: Context) {
         val libDir = File(guestRoot(context), "lib")
         val link = File(libDir, "ld-linux-aarch64.so.1")
-        if (Files.isSymbolicLink(link.toPath()) || link.isFile) return
+        // Files.exists() follows the link: a dangling symlink must be
+        // replaced, not accepted as "already there" (a partial install
+        // can leave the link pointing at a library that never landed).
+        if (Files.exists(link.toPath())) return
         runCatching {
             link.parentFile?.mkdirs()
+            Files.deleteIfExists(link.toPath())
             val target = if (Files.isSymbolicLink(libDir.toPath())) {
                 "aarch64-linux-gnu/ld-linux-aarch64.so.1"
             } else {

@@ -257,15 +257,18 @@ object GuestSetup {
                 .writeText("ready_no_packages\n")
             return
         }
-        log(context, "apt-get update OK — preparing $APT_PACKAGES…")
-        // Android's FUSE data partition denies link(2). dpkg needs a
-        // hardlink backup before upgrading any already installed
-        // package, so "apt-get install" always dies with
-        // "unable to make backup link ... Permission denied" — and
-        // even a plain dpkg run fails to create status-old. Pin apt
-        // to the jammy release so ONLY new packages are selected,
-        // drop stale archives from an earlier failed attempt, then
-        // download without invoking dpkg at all.
+        log(context, "apt-get update OK — installing $APT_PACKAGES with dpkg…")
+        // Android FUSE denies link(2), but proot now starts with
+        // --link2symlink (see GuestSession.guestArgv): it emulates
+        // hardlinks as symlinks, so dpkg's backup links and status-old
+        // work. Proven on-device 2026-11-30 with the shipped proot:
+        // `ln` fails without -l and succeeds with it, and
+        // `dpkg -i libexpat1.deb` then installs cleanly. Stop
+        // hand-extracting debs (which broke on /lib -> usr/lib and
+        // left libexpat.so.1 missing) and let apt install normally.
+        // Clear interrupted-dpkg state and stale archives from the
+        // earlier failed attempts; keep the jammy pin so only new
+        // packages are selected.
         val prepare = GuestSession.execute(
             context,
             "rm -f /var/lib/dpkg/updates/* /var/cache/apt/archives/*.deb; " +
@@ -278,42 +281,30 @@ object GuestSetup {
             noPackages(context, "prepare")
             return
         }
-        val download = GuestSession.execute(
+        val install = GuestSession.execute(
             context,
-            "DEBIAN_FRONTEND=noninteractive apt-get install --download-only -y $APT_PACKAGES",
+            "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $APT_PACKAGES",
             300
         )
-        if (!download.startsWith("exit=0")) {
-            log(context, "apt download failed: ${download.lineSequence().firstOrNull()}")
-            log(context, download.takeLast(800))
-            noPackages(context, "download")
+        if (!install.startsWith("exit=0")) {
+            log(context, "apt install failed: ${install.lineSequence().firstOrNull()}")
+            log(context, install.takeLast(800))
+            noPackages(context, "install")
             return
         }
-        // dpkg-deb -x needs no link(2) and no dpkg status writes,
-        // but some debs (libexpat1) ship a /lib/aarch64-linux-gnu
-        // tree that REPLACES the directory holding the loader
-        // symlink — after that even bash cannot start. Extract into
-        // a staging dir and copy with --no-preserve=links so the
-        // live /lib tree is never deleted. A single optional deb
-        // (perl) can still fail on Android's link() ban; skip it and
-        // verify the packages we actually need instead.
-        log(context, "Unpacking $APT_PACKAGES without dpkg…")
-        val unpack = GuestSession.execute(
+        // Never mark the guest ready on "apt exited 0" alone: an
+        // earlier unpack returned 127 only because the final version
+        // check failed, so verify the actual binaries here too.
+        val verify = GuestSession.execute(
             context,
-            "rm -rf /tmp/deb-stage; mkdir -p /tmp/deb-stage; " +
-                "for f in /var/cache/apt/archives/*.deb; do " +
-                "rm -rf /tmp/deb-stage; mkdir -p /tmp/deb-stage; " +
-                "dpkg-deb -x \"\$f\" /tmp/deb-stage 2>/dev/null || echo skip \"\$f\"; " +
-                "cp -a --no-preserve=links /tmp/deb-stage/. / 2>/dev/null || " +
-                "echo copy-failed \"\$f\"; done; " +
-                "ldconfig 2>/dev/null; " +
-                "python3 --version && git --version && node --version",
-            300
+            "ldconfig; python3 --version && git --version && node --version && " +
+                "bash --version | head -1",
+            30
         )
-        if (!unpack.startsWith("exit=0")) {
-            log(context, "unpack failed: ${unpack.lineSequence().firstOrNull()}")
-            log(context, unpack.takeLast(800))
-            noPackages(context, "unpack")
+        if (!verify.startsWith("exit=0")) {
+            log(context, "package verification failed: ${verify.lineSequence().firstOrNull()}")
+            log(context, verify.takeLast(800))
+            noPackages(context, "verify")
             return
         }
         File(GuestSession.guestRoot(context), GuestSession.PACKAGES_MARKER)

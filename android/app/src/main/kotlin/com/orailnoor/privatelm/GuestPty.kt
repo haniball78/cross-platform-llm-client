@@ -84,6 +84,13 @@ object GuestPty {
         // Already-installed guests never re-run setup: make sure DNS
         // is in place before launch (idempotent — see ensureGuestDns).
         val dns = GuestSession.ensureGuestDns(context)
+        // The ELF loader link lives on the host filesystem: once it is
+        // missing or dangling, proot cannot even start bash to repair
+        // it from inside. The agent's pipe session already calls this;
+        // the terminal tab must self-heal too (seen on-device
+        // 2026-11-30: execve("/usr/bin/bash"): No such file or
+        // directory because the interpreter was gone).
+        GuestSession.ensureGuestLoader(context)
         val pidArray = IntArray(1)
         return try {
             val masterFd = createSubprocess(
