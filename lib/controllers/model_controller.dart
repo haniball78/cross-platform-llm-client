@@ -19,6 +19,39 @@ import 'settings_controller.dart';
 
 enum _ModelLoadAction { cancel, unloadAndContinue, continueLoad }
 
+/// Result of measuring whether a model fits in free memory. The load
+/// sheet and the quick path share it: the sheet shows the numbers, the
+/// quick path only needs [fits] and [isCriticallyLow].
+class _LoadSafety {
+  const _LoadSafety({
+    required this.availableBytes,
+    required this.estimatedBytes,
+    required this.fits,
+    required this.isCriticallyLow,
+    required this.fittingContext,
+    required this.gguf,
+    required this.contextTokens,
+    required this.hasLoadedModel,
+    required this.loadedName,
+    required this.isSameModelLoaded,
+    required this.modelLabel,
+    required this.ramLabel,
+  });
+
+  final int availableBytes;
+  final int? estimatedBytes;
+  final bool fits;
+  final bool isCriticallyLow;
+  final int? fittingContext;
+  final GgufInfo? gguf;
+  final int contextTokens;
+  final bool hasLoadedModel;
+  final String loadedName;
+  final bool isSameModelLoaded;
+  final String modelLabel;
+  final String ramLabel;
+}
+
 /// A model file found by scanning a folder the user picked.
 class FolderModelFile {
   final String uri;
@@ -311,6 +344,79 @@ class ModelController extends GetxController {
   bool get canLoadLastModel =>
       lastLoadedModelName.isNotEmpty && isDownloaded(lastLoadedModelName);
 
+  /// Pure decision for auto-loading the last model: only when nothing is
+  /// loaded, nothing is loading, a last model exists on disk, and local
+  /// may actually be used for the next reply.
+  static bool shouldAutoLoad({
+    required bool isLoaded,
+    required bool isLoading,
+    required bool canLoadLast,
+    required bool localMayBeUsed,
+  }) =>
+      !isLoaded && !isLoading && canLoadLast && localMayBeUsed;
+
+  /// The quick path may skip the safety sheet only when the model fits
+  /// and memory is not critically low. Anything else still shows it.
+  static bool shouldLoadSilently({
+    required bool fits,
+    required bool isCriticallyLow,
+  }) =>
+      fits && !isCriticallyLow;
+
+  /// Downloaded text models a quick switcher may offer: GGUF and LiteRT
+  /// only. Image models (.safetensors/.coreml/…), vision projectors
+  /// (mmproj) and helper files are never loadable on their own.
+  static List<AiModel> switchableTextModels({
+    required List<AiModel> models,
+    required Set<String> downloadedFiles,
+  }) {
+    bool downloaded(String filename) {
+      if (filename.toLowerCase().endsWith('.zip')) {
+        return downloadedFiles
+            .contains(filename.substring(0, filename.length - 4));
+      }
+      return downloadedFiles.contains(filename);
+    }
+
+    return models.where((m) {
+      if (!downloaded(m.filename)) return false;
+      final lower = m.filename.toLowerCase();
+      if (lower.endsWith('.gguf') && lower.contains('mmproj')) return false;
+      return lower.endsWith('.gguf') || lower.endsWith('.litertlm');
+    }).toList();
+  }
+
+  /// The same list for this controller's current state.
+  List<AiModel> get quickSwitchModels => switchableTextModels(
+        models: availableModels,
+        downloadedFiles: downloadedFiles.toSet(),
+      );
+
+  /// Quick model switch: the same load as the Models tab, but the safety
+  /// sheet only appears when the model might not fit. The Models tab
+  /// keeps the sheet every time ([loadModel] without [quick]).
+  Future<void> switchModel(String filename) =>
+      loadModel(filename, quick: true);
+
+  /// Loads the last model when [shouldAutoLoad] says so. Returns true
+  /// only when a load was started; false is a silent no-op.
+  Future<bool> autoLoadLastModel({required bool localMayBeUsed}) async {
+    final isLoaded =
+        _inference.isModelLoaded.value || _localImage.isModelLoaded.value;
+    final isLoading =
+        _inference.isLoadingModel.value || _localImage.isLoadingModel.value;
+    if (!shouldAutoLoad(
+      isLoaded: isLoaded,
+      isLoading: isLoading,
+      canLoadLast: canLoadLastModel,
+      localMayBeUsed: localMayBeUsed,
+    )) {
+      return false;
+    }
+    await switchModel(lastLoadedModelName);
+    return true;
+  }
+
   DownloadProgress? getDownloadProgress(String filename) =>
       _download.activeDownloads[filename];
 
@@ -595,11 +701,33 @@ class ModelController extends GetxController {
     }
   }
 
-  Future<void> loadModel(String filename) async {
+  Future<void> loadModel(String filename, {bool quick = false}) async {
     if (_inference.isLoadingModel.value) {
       showToast('Model Loading', 'Another model is already loading.',
           tone: ToastTone.warning);
       return;
+    }
+    if (quick) {
+      if (_localImage.isLoadingModel.value) {
+        showToast('Model Loading', 'Another model is already loading.',
+            tone: ToastTone.warning);
+        return;
+      }
+      // Same model already loaded (text or image): nothing to do.
+      final loadedName = _inference.isModelLoaded.value
+          ? _inference.loadedModelName.value
+          : _localImage.isModelLoaded.value
+              ? _localImage.loadedModelName.value
+              : '';
+      if (loadedName == filename) return;
+      if (!isDownloaded(filename)) {
+        showToast(
+          'Model Not Downloaded',
+          '$filename is not on this phone. Download it from the Models tab first.',
+          tone: ToastTone.error,
+        );
+        return;
+      }
     }
     final path = await _download.modelPath(filename);
     final model =
@@ -666,12 +794,21 @@ class ModelController extends GetxController {
         !await Get.find<ClusterService>().confirmLiteRtRunsHere(filename)) {
       return;
     }
-    final loadAction = await _confirmModelLoadSafety(
-      filename: filename,
-      path: path,
-      fileBytes: fileBytes,
-      isLiteRt: isLiteRt,
-    );
+    // Quick path: the sheet only appears when the model might not fit.
+    // The Models tab always shows it.
+    final loadAction = quick
+        ? await _quickLoadAction(
+            filename: filename,
+            path: path,
+            fileBytes: fileBytes,
+            isLiteRt: isLiteRt,
+          )
+        : await _confirmModelLoadSafety(
+            filename: filename,
+            path: path,
+            fileBytes: fileBytes,
+            isLiteRt: isLiteRt,
+          );
     if (loadAction == _ModelLoadAction.cancel) return;
     if (loadAction == _ModelLoadAction.unloadAndContinue) {
       await unloadModel();
@@ -850,23 +987,30 @@ class ModelController extends GetxController {
     }
   }
 
-  Future<_ModelLoadAction> _confirmModelLoadSafety({
+  /// Phone cluster: a GGUF model is split across phones, so this phone's
+  /// free memory alone says little. ClusterService checks the whole
+  /// cluster's memory (and offers this-phone-only when it fits) right
+  /// before loading.
+  bool _isClusterSplitLoad({
+    required bool isLiteRt,
+    required String filename,
+  }) =>
+      !isLiteRt &&
+      filename.toLowerCase().endsWith('.gguf') &&
+      Get.isRegistered<ClusterService>() &&
+      Get.find<ClusterService>().role == ClusterRole.master &&
+      Get.find<ClusterService>().workers.isNotEmpty;
+
+  /// Measures whether [filename] fits in free memory: current free RAM
+  /// (plus whatever the loaded model will free), a GGUF header estimate
+  /// when the file is a GGUF, and whether memory is critically low.
+  /// Shared by the load sheet and the quick path.
+  Future<_LoadSafety> _measureLoadSafety({
     required String filename,
     required String path,
     required int fileBytes,
     required bool isLiteRt,
   }) async {
-    // Phone cluster: the model is split across phones, so this phone's free
-    // memory alone says little. ClusterService checks the whole cluster's
-    // memory (and offers this-phone-only when it fits) right before loading.
-    if (!isLiteRt &&
-        filename.toLowerCase().endsWith('.gguf') &&
-        Get.isRegistered<ClusterService>() &&
-        Get.find<ClusterService>().role == ClusterRole.master &&
-        Get.find<ClusterService>().workers.isNotEmpty) {
-      return _ModelLoadAction.continueLoad;
-    }
-
     final availableRamGb = await _refreshAvailableRamGb();
 
     // Whatever is loaded now (text or image) gets unloaded first, so count
@@ -910,6 +1054,82 @@ class ModelController extends GetxController {
             ? estimatedBytes > availableBytes
             : (availableBytes < fileBytes ||
                 _isLowMemoryBytes(availableBytes)));
+    return _LoadSafety(
+      availableBytes: availableBytes,
+      estimatedBytes: estimatedBytes,
+      fits: fits,
+      isCriticallyLow: isCriticallyLow,
+      fittingContext: fittingContext,
+      gguf: gguf,
+      contextTokens: contextTokens,
+      hasLoadedModel: hasLoadedModel,
+      loadedName: loadedName,
+      isSameModelLoaded: isSameModelLoaded,
+      modelLabel: modelLabel,
+      ramLabel: ramLabel,
+    );
+  }
+
+  /// Quick-path safety step: load silently when the model fits, otherwise
+  /// fall back to the full sheet — the dangerous case keeps its warning.
+  Future<_ModelLoadAction> _quickLoadAction({
+    required String filename,
+    required String path,
+    required int fileBytes,
+    required bool isLiteRt,
+  }) async {
+    if (_isClusterSplitLoad(isLiteRt: isLiteRt, filename: filename)) {
+      return _ModelLoadAction.continueLoad;
+    }
+    final safety = await _measureLoadSafety(
+      filename: filename,
+      path: path,
+      fileBytes: fileBytes,
+      isLiteRt: isLiteRt,
+    );
+    if (shouldLoadSilently(
+        fits: safety.fits, isCriticallyLow: safety.isCriticallyLow)) {
+      return safety.hasLoadedModel
+          ? _ModelLoadAction.unloadAndContinue
+          : _ModelLoadAction.continueLoad;
+    }
+    return _confirmModelLoadSafety(
+      filename: filename,
+      path: path,
+      fileBytes: fileBytes,
+      isLiteRt: isLiteRt,
+    );
+  }
+
+  Future<_ModelLoadAction> _confirmModelLoadSafety({
+    required String filename,
+    required String path,
+    required int fileBytes,
+    required bool isLiteRt,
+  }) async {
+    if (_isClusterSplitLoad(isLiteRt: isLiteRt, filename: filename)) {
+      return _ModelLoadAction.continueLoad;
+    }
+
+    final safety = await _measureLoadSafety(
+      filename: filename,
+      path: path,
+      fileBytes: fileBytes,
+      isLiteRt: isLiteRt,
+    );
+    final lower = filename.toLowerCase();
+    final gguf = safety.gguf;
+    final estimatedBytes = safety.estimatedBytes;
+    final fits = safety.fits;
+    final fittingContext = safety.fittingContext;
+    final contextTokens = safety.contextTokens;
+    final hasLoadedModel = safety.hasLoadedModel;
+    final loadedName = safety.loadedName;
+    final isSameModelLoaded = safety.isSameModelLoaded;
+    final ramLabel = safety.ramLabel;
+    final modelLabel = safety.modelLabel;
+    final availableBytes = safety.availableBytes;
+    final isCriticallyLow = safety.isCriticallyLow;
     final isLargeForRam =
         availableBytes > 0 && fileBytes > 0 && availableBytes < fileBytes * 2;
     final isLowRam = availableBytes > 0 && _isLowMemoryBytes(availableBytes);

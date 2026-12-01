@@ -13,6 +13,7 @@ import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:uuid/uuid.dart';
 import 'package:gal/gal.dart';
 import '../controllers/settings_controller.dart';
+import 'model_controller.dart';
 import '../core/constants.dart';
 import '../core/ui.dart';
 import '../models/chat_message.dart';
@@ -216,6 +217,29 @@ class ChatController extends GetxController {
     }
     _resetInferenceContext();
     _scrollToBottom(force: true);
+    // The last model loads itself when a chat starts — no Load press.
+    _autoLoadLastModel();
+  }
+
+  /// Local may be used for the next reply: plain chat runs local, or the
+  /// agent tools are on with a brain mode that can fall back to local.
+  bool get _localMayBeUsed {
+    final settings = Get.find<SettingsController>();
+    if (settings.inferenceMode.value == 'local') return true;
+    if (Get.isRegistered<AgentService>()) {
+      final agent = Get.find<AgentService>();
+      return agent.toolsEnabled.value && agent.brainMode.value != 'cloud';
+    }
+    return false;
+  }
+
+  /// Fire-and-forget: load the last model so the chat is ready to answer
+  /// locally. No-op when local can't be used or nothing is ready to load.
+  void _autoLoadLastModel() {
+    if (!_localMayBeUsed) return;
+    if (!Get.isRegistered<ModelController>()) return;
+    unawaited(Get.find<ModelController>()
+        .autoLoadLastModel(localMayBeUsed: true));
   }
 
   void deleteChat(String sessionId) {
@@ -657,6 +681,14 @@ class ChatController extends GetxController {
       _hive.saveSession(updated.id, updated.toMap());
       final idx = sessions.indexWhere((s) => s.id == updated.id);
       if (idx >= 0) sessions[idx] = updated;
+    }
+
+    // Safety net: local may be used but no model is loaded yet — try the
+    // last model before generating. Returns immediately when there is no
+    // last model, so cloud still works.
+    if (_localMayBeUsed && Get.isRegistered<ModelController>()) {
+      await Get.find<ModelController>()
+          .autoLoadLastModel(localMayBeUsed: true);
     }
 
     // Start generating

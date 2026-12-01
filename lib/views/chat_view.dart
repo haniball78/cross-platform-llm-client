@@ -38,6 +38,9 @@ Color _sep(BuildContext c) => Theme.of(c).brightness == Brightness.dark
     ? Colors.white.withValues(alpha: 0.08)
     : Colors.black.withValues(alpha: 0.08);
 
+String _prettyModelName(String n) => n.replaceAll(
+    RegExp(r'\.(gguf|litertlm|task|bin)$', caseSensitive: false), '');
+
 class ChatView extends GetView<ChatController> {
   const ChatView({super.key});
 
@@ -242,8 +245,6 @@ class ChatView extends GetView<ChatController> {
     final img = Get.find<LocalImageService>();
     const green = Color(0xFF34C759);
     const orange = Color(0xFFFF9500);
-    String pretty(String n) => n.replaceAll(
-        RegExp(r'\.(gguf|litertlm|task|bin)$', caseSensitive: false), '');
 
     if (settings.inferenceMode.value != 'local') {
       final m = settings.selectedCloudModelName;
@@ -255,16 +256,19 @@ class ChatView extends GetView<ChatController> {
       );
     }
     if (inf.isLoadingModel.value) {
+      final loadingName = inf.loadingModelName.value;
       return (
-        name: 'Loading model…',
-        meta: '${(inf.modelLoadProgress.value * 100).round()}%',
+        name: loadingName.isEmpty
+            ? 'Loading model…'
+            : 'Loading ${_prettyModelName(loadingName)}…',
+        meta: 'Loading model…',
         dot: orange,
         canUnload: false,
       );
     }
     if (inf.isModelLoaded.value) {
       return (
-        name: pretty(inf.loadedModelName.value),
+        name: _prettyModelName(inf.loadedModelName.value),
         meta: [
           'Ready',
           Get.isRegistered<ClusterService>()
@@ -280,7 +284,7 @@ class ChatView extends GetView<ChatController> {
     if (img.isModelLoaded.value) {
       final b = img.currentBackend.value;
       return (
-        name: pretty(img.loadedModelName.value),
+        name: _prettyModelName(img.loadedModelName.value),
         meta:
             'Ready · Image generation · ${b == Backend.cpu ? 'CPU' : b.displayName.split(' ').first}',
         dot: green,
@@ -337,6 +341,9 @@ class ChatView extends GetView<ChatController> {
             final agent = Get.isRegistered<AgentService>()
                 ? Get.find<AgentService>()
                 : null;
+            final models = Get.find<ModelController>();
+            final quickModels = models.quickSwitchModels;
+            final inf = Get.find<InferenceService>();
             return Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -414,10 +421,80 @@ class ChatView extends GetView<ChatController> {
                         style: GoogleFonts.inter(fontSize: 12.5, color: muted)),
                   ],
                 ],
+                if (quickModels.isNotEmpty) ...[
+                  const SizedBox(height: 22),
+                  Text('Downloaded models',
+                      style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: muted)),
+                  const SizedBox(height: 6),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 216),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: quickModels.length,
+                      itemBuilder: (context, index) {
+                        final m = quickModels[index];
+                        final isCurrent =
+                            m.filename == inf.loadedModelName.value;
+                        final isLoadingThis =
+                            m.filename == inf.loadingModelName.value;
+                        return InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: isCurrent || isLoadingThis
+                              ? null
+                              : () {
+                                  Navigator.pop(ctx);
+                                  models.switchModel(m.filename);
+                                },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                vertical: 9, horizontal: 4),
+                            child: Row(children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
+                                  children: [
+                                    Text(_prettyModelName(m.filename),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: GoogleFonts.inter(
+                                            fontSize: 14,
+                                            fontWeight: isCurrent
+                                                ? FontWeight.w600
+                                                : FontWeight.w400,
+                                            color: text)),
+                                    Text(models.modelSizeLabel(m),
+                                        style: GoogleFonts.inter(
+                                            fontSize: 12, color: muted)),
+                                  ],
+                                ),
+                              ),
+                              if (isLoadingThis)
+                                SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: _appleBlue(ctx),
+                                  ),
+                                )
+                              else if (isCurrent)
+                                Icon(Icons.check_rounded,
+                                    size: 18, color: _appleBlue(ctx)),
+                            ]),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 24),
                 Row(children: [
                   Expanded(
-                    child: TonalButton.neutral(ctx, label: 'Switch model',
+                    child: TonalButton.neutral(ctx, label: 'All models',
                         onTap: () {
                       Navigator.pop(ctx);
                       Get.find<HomeController>().changeTab(1);
