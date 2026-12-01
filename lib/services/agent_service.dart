@@ -521,8 +521,17 @@ class AgentService extends GetxService {
       if (round == 1 && smartPlanningEnabled.value && plan == null) {
         prompt = '$lastUserText\n\n$_planProbeInstruction';
       } else if (plan != null) {
-        prompt =
-            plan.isComplete ? _planDonePrompt(plan) : _planStepPrompt(plan);
+        // A step mid-retry keeps the retry prompt built after its
+        // failure (with the failure summary and the do-not-repeat
+        // instruction): rebuilding a plain step prompt here would
+        // silently drop it, and the model would repeat the exact
+        // failed call.
+        final retrying = plan.current != null &&
+            plan.current!.retried &&
+            plan.current!.status == AgentPlanStepStatus.doing;
+        prompt = plan.isComplete
+            ? _planDonePrompt(plan)
+            : (retrying ? lastUserTurn : _planStepPrompt(plan));
       }
       final reply = await askModel(
         prompt: prompt,
@@ -923,8 +932,9 @@ class AgentService extends GetxService {
         : '';
     if (failedSummary != null) {
       return 'Step $n of ${plan.steps.length} ("${step.text}") — the last '
-          'attempt failed: $failedSummary. Try once more with a corrected '
-          'tool call.$hint';
+          'attempt failed: $failedSummary. Do not repeat the exact failed '
+          'call — change the command or use a different tool, then try '
+          'once more.$hint';
     }
     return 'Step $n of ${plan.steps.length}: "${step.text}". Reply with '
         'exactly one JSON tool call for this step, no other text.$hint';
@@ -937,6 +947,20 @@ class AgentService extends GetxService {
   String _planDonePrompt(AgentPlan plan) {
     final done =
         plan.steps.where((s) => s.status == AgentPlanStepStatus.done).length;
+    if (done < plan.steps.length) {
+      // Some steps failed: the final answer must say so by name,
+      // never claim the whole request succeeded.
+      final failed = plan.steps
+          .where((s) => s.status == AgentPlanStepStatus.failed)
+          .map((s) => '"${s.text}"')
+          .join(', ');
+      return '${plan.steps.length} plan steps are done ($done succeeded, '
+          '${plan.steps.length - done} failed: $failed). If parts of the '
+          'request remain, reply with a new short plan (at most 5 steps) '
+          'as JSON like before. Otherwise reply with your final answer '
+          'as plain text, naming the steps that failed and what went '
+          'wrong with each.';
+    }
     return 'All ${plan.steps.length} plan steps are done ($done '
         'succeeded). If parts of the request remain, reply with a new '
         'short plan (at most 5 steps) as JSON like before. Otherwise '
@@ -1459,6 +1483,10 @@ class AgentService extends GetxService {
       'When a plan finishes and parts remain, make the next plan; '
       'when done, answer in plain text saying what was done.\n',
     );
+    buffer.write(
+      '- The tools are yours, never the user\'s — never tell the user '
+      'to call a tool; call it yourself.\n',
+    );
     return buffer.toString();
   }
 
@@ -1584,7 +1612,9 @@ class AgentService extends GetxService {
   }
 
   bool _looksLikeToolCall(String reply) =>
-      reply.contains('"tool"') || reply.contains('"action"');
+      reply.contains('"tool"') ||
+      reply.contains('"action"') ||
+      reply.contains('"tool_name"');
 
   /// Extracts the first JSON object from the model reply, or null when
   /// there is no balanced `{...}` block in it. Tolerates ```json fences.
@@ -1624,6 +1654,16 @@ class AgentService extends GetxService {
             if (decoded is Map<String, dynamic>) {
               final tool = decoded['tool'] ?? decoded['action'];
               if (tool is String && tool.isNotEmpty) return decoded;
+              // Some models emit {"tool_name": ..., "tool_args": {...}}:
+              // accept it and flatten the args, so executeTool sees
+              // top-level keys like 'path' exactly as with 'tool'.
+              final toolName = decoded['tool_name'];
+              if (toolName is String && toolName.isNotEmpty) {
+                final flat = <String, dynamic>{'tool': toolName};
+                final args = decoded['tool_args'];
+                if (args is Map<String, dynamic>) flat.addAll(args);
+                return flat;
+              }
             }
           } catch (_) {
             return null;
