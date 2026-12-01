@@ -5,19 +5,24 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../core/constants.dart';
+import '../core/redact.dart';
 import '../models/task_run.dart';
+import '../utils/file_marker.dart';
 import 'agent_events.dart';
 import 'agent_memory_service.dart';
 import 'agent_plan.dart';
 import 'app_log_service.dart';
 import 'background_task_service.dart';
+import 'cloud_escalation_policy.dart';
 import 'cloud_service.dart';
 import 'cluster_service.dart';
 import 'context_builder.dart';
+import 'guest_docx.dart';
 import 'guest_paths.dart';
 import 'guest_tools.dart';
 import 'hive_service.dart';
 import 'inference_service.dart';
+import 'tool_availability.dart';
 
 /// One answer from the brain, naming which model gave it.
 class _BrainReply {
@@ -94,6 +99,31 @@ class AgentService extends GetxService {
   /// calls tools freely until it answers in plain text.
   final smartPlanningEnabled = true.obs;
 
+  /// Working-method guidance in the prompt (Settings → Agent).
+  /// Default on. When off, the "How to work" section is not added to
+  /// the prompt at all — zero load on the model. The "What you can
+  /// do" line is not governed by this toggle: it only ever lists
+  /// tools this run actually has.
+  final methodGuideEnabled = true.obs;
+
+  /// Phase 6 — Strict privacy (Settings → Privacy). Default Normal
+  /// (off): cloud requests are sent exactly as built, as today.
+  /// Strict (on): API keys and tokens are masked by [redactSecrets]
+  /// in the prompt and the history before ANY cloud call — the
+  /// escalation policy never sends sensitive content unmasked.
+  final privacyStrict = false.obs;
+
+  /// Phase 6 — the last run's final answer, for the Inspector's
+  /// on-demand cloud check. Set at run end (null when the run had
+  /// no final text), cleared at run start so the Inspector never
+  /// offers to check a previous run's answer.
+  final lastRunFinalText = Rxn<String>();
+
+  /// Phase 6 — the on-demand cloud check's result note and busy
+  /// flag, shown in the Inspector. Never appended to the chat.
+  final cloudCheckResult = Rxn<String>();
+  final cloudCheckBusy = false.obs;
+
   /// Phase 0 — the current agent run's event log, the Inspector's data
   /// source. Kept in memory only (capped); the persisted error log
   /// stays in AppLogService. A new run clears it.
@@ -110,6 +140,16 @@ class AgentService extends GetxService {
   /// the Inspector. Kept in memory; persisted to Hive at run end.
   final activeTaskRun = Rxn<TaskRun>();
   final taskRunSteps = <StepTrace>[].obs;
+
+  /// Phase 5 — the plan the loop is currently working through, for
+  /// the Inspector's "Current plan" section. Set when a plan is
+  /// adopted, cleared when the run ends. Steps mutate in place, so
+  /// [activePlanVersion] bumps on every step change to refresh
+  /// observers (re-assigning the same instance would not notify).
+  final activePlan = Rxn<AgentPlan>();
+  final activePlanVersion = 0.obs;
+
+  void _publishPlan() => activePlanVersion.value++;
 
   AgentMemoryService? get _memory => Get.isRegistered<AgentMemoryService>()
       ? Get.find<AgentMemoryService>()
@@ -173,6 +213,16 @@ class AgentService extends GetxService {
           defaultValue: true,
         ) ??
         true;
+    methodGuideEnabled.value = hive.getSetting<bool>(
+          AppConstants.keyMethodGuideEnabled,
+          defaultValue: true,
+        ) ??
+        true;
+    privacyStrict.value = hive.getSetting<bool>(
+          AppConstants.keyPrivacyStrict,
+          defaultValue: false,
+        ) ??
+        false;
     guestSetupState.value = hive.getSetting<String>(
           AppConstants.keyGuestSetupState,
           defaultValue: 'not_started',
@@ -234,6 +284,18 @@ class AgentService extends GetxService {
     smartPlanningEnabled.value = value;
     await Get.find<HiveService>()
         .setSetting(AppConstants.keySmartPlanningEnabled, value);
+  }
+
+  Future<void> setMethodGuideEnabled(bool value) async {
+    methodGuideEnabled.value = value;
+    await Get.find<HiveService>()
+        .setSetting(AppConstants.keyMethodGuideEnabled, value);
+  }
+
+  Future<void> setPrivacyStrict(bool value) async {
+    privacyStrict.value = value;
+    await Get.find<HiveService>()
+        .setSetting(AppConstants.keyPrivacyStrict, value);
   }
 
   void toggleTools() => unawaited(setToolsEnabled(!toolsEnabled.value));
@@ -310,6 +372,20 @@ class AgentService extends GetxService {
 
   // ── Tool loop ─────────────────────────────────────────────────────
 
+  /// Original memory logic: ALL facts go into the system prompt,
+  /// unconditionally — no ranking, no selection, no filtering.
+  /// Returns [systemPrompt] unchanged when memory is off or empty.
+  /// Used by the agent loop and by plain chat, so both paths inject
+  /// exactly the same facts.
+  static String withMemory(String systemPrompt, AgentMemoryService? memory) {
+    if (memory == null ||
+        !memory.enabled.value ||
+        memory.facts.isEmpty) {
+      return systemPrompt;
+    }
+    return '$systemPrompt\n\n${AgentMemoryStore.memorySection(memory.facts.toList())}';
+  }
+
   /// Runs one user message through the model with phone tools.
   ///
   /// [history] is the chat history INCLUDING the new user turn;
@@ -326,7 +402,10 @@ class AgentService extends GetxService {
   /// request needs more than one action. With a plan, the loop works
   /// through the steps one at a time, shows a '📋 Plan:' line plus a
   /// '✓/✗ Step N' line per step, allows one corrective retry per step,
-  /// and keeps only a one-line summary of each finished step in the
+  /// and when a plan finishes and the model answers with another plan,
+  /// adopts that one the same way — a request with several parts runs
+  /// plan after plan until the model answers in plain text. It keeps
+  /// only a one-line summary of each finished step in the
   /// loop's message context: the raw output of the previous step is
   /// replaced by its summary once the next step runs, so at most one
   /// raw result is ever in context — the next step often needs the
@@ -355,6 +434,14 @@ class AgentService extends GetxService {
 
     // Phase 0: a new run replaces the Inspector's event log.
     _clearAgentEvents();
+    // Phase 5: a new run clears the previous run's plan too, so the
+    // Inspector never shows a stale plan as the current one.
+    activePlan.value = null;
+    // Phase 6: a new run clears the previous run's final answer and
+    // cloud-check note, so the Inspector never offers to check a
+    // previous run's answer.
+    lastRunFinalText.value = null;
+    cloudCheckResult.value = null;
     _recordAgentEvent(
         AgentEvent(kind: AgentEventKind.note, text: 'Agent run started'));
 
@@ -388,29 +475,36 @@ class AgentService extends GetxService {
       taskRunSteps.clear();
     }
 
-    // Agent memory (Phase 2): selective retrieval — at most 7 facts
-    // ranked for this request — goes through ContextBuilder. When
-    // selective retrieval finds nothing, the old full-injection path
-    // runs instead (the fallback stays reachable, never deleted).
+    // Agent memory (original logic): ALL facts go into the system
+    // prompt at the start of every agent run, unconditionally — no
+    // ranking, no selection, no filtering. Phase 2 selective
+    // retrieval is removed from this path: it made recall depend on
+    // the query matching, and its full-injection fallback was
+    // unreachable because selection never came back empty.
     final memory = _memory;
-    var effectiveSystemPrompt = systemPrompt;
-    var selectedFacts = const <String>[];
+    var effectiveSystemPrompt = withMemory(systemPrompt, memory);
     String summaryText = '';
-    if (memory != null && memory.enabled.value) {
-      if (memory.facts.isNotEmpty) {
-        selectedFacts = await memory.selectForPrompt(lastUserText);
-        if (selectedFacts.isEmpty) {
-          effectiveSystemPrompt =
-              '$systemPrompt\n\n${AgentMemoryStore.memorySection(memory.facts.toList())}';
-        }
-      }
-      if (sessionId != null && sessionId.isNotEmpty) {
-        summaryText = memory.summaryTextFor(sessionId);
-      }
+    if (memory != null &&
+        memory.enabled.value &&
+        sessionId != null &&
+        sessionId.isNotEmpty) {
+      summaryText = memory.summaryTextFor(sessionId);
     }
+
+    // Fresh availability snapshot for this run: the model is only
+    // told about tools that are actually usable right now, so it
+    // never calls a tool whose permission is off. Computed once per
+    // run, never cached across runs; executeTool re-checks it before
+    // running anything.
+    final availability = await toolAvailability();
 
     // Plan state. Null until the first round yields a usable plan.
     AgentPlan? plan;
+    // Steps finished by earlier plans in this run, so the session
+    // summary at the end still sees them after a second plan replaces
+    // the first (multi-plan chaining).
+    final completedStepsAll = <String>[];
+    final failedStepsAll = <String>[];
     // Index in [messages] of the latest raw tool-result message, and
     // the one-line summary it collapses to once the next step runs.
     int? rawResultIndex;
@@ -432,9 +526,8 @@ class AgentService extends GetxService {
       }
       final reply = await askModel(
         prompt: prompt,
-        systemPrompt: _toolsSystemPrompt(effectiveSystemPrompt),
+        systemPrompt: _toolsSystemPrompt(effectiveSystemPrompt, availability),
         history: messages,
-        selectedMemory: selectedFacts,
         sessionSummary: summaryText,
       );
       if (shouldStop?.call() == true) {
@@ -459,18 +552,75 @@ class AgentService extends GetxService {
         finalText = reply.text;
         break;
       }
-      // Plan probe answer: a usable plan switches the loop to plan
-      // mode; anything else falls through to the free-form handling.
-      // Strict JSON first, then the existing PLAN: text path — a
-      // malformed JSON plan never crashes the loop, it just falls
-      // back to text.
-      if (round == 1 && plan == null && smartPlanningEnabled.value) {
-        final parsed = AgentPlan.tryParseJson(reply.text) ??
-            AgentPlan.parse(reply.text);
+      // Phase 6 — complex-plan escalation, round 1 in task mode
+      // only: the local model tried to write a plan but produced
+      // nothing usable. One simpler local retry, then one cloud
+      // call for the plan probe; if the cloud also fails (or no
+      // provider exists) the loop falls through to the free-form
+      // handling below with the original reply — never a crash,
+      // never an extra round. The returned reply replaces the
+      // round-1 reply only when it is a usable plan, a tool call,
+      // or a plain-text answer.
+      var effectiveReply = reply;
+      if (round == 1 && smartPlanningEnabled.value && taskRun != null) {
+        effectiveReply = await _maybeEscalatePlanProbe(
+          reply: reply,
+          systemPrompt:
+              _toolsSystemPrompt(effectiveSystemPrompt, availability),
+          history: messages,
+          sessionSummary: summaryText,
+          lastUserText: lastUserText,
+        );
+        if (effectiveReply.escalated) {
+          final note =
+              'Brain: local plan was unclear — using cloud (${_cloudLabel(_lastCloudProvider)}) for the plan instead.';
+          toolUses.add(note);
+          onToolUse?.call(note);
+          _recordAgentEvent(
+              AgentEvent(kind: AgentEventKind.note, text: note));
+        }
+      }
+      final replyText = effectiveReply.text;
+      final replyBrain = effectiveReply.brain;
+      // Plan adoption: a usable plan switches the loop to plan mode;
+      // anything else falls through to the free-form handling. The
+      // round-1 probe asks for the plan, but a JSON plan in any later
+      // round is adopted too — a JSON plan must never reach the user
+      // as raw text. Strict JSON first, then the existing PLAN: text
+      // path on round 1 only (a numbered list in a later reply is a
+      // text answer, not a plan). A malformed JSON plan never crashes
+      // the loop, it just falls back to text.
+      // A finished plan does not block the next one: when the model
+      // answers the plan-done prompt with a new plan, it is adopted
+      // the same way, so a request with several parts runs plan after
+      // plan until the model answers in plain text. The 5-step cap
+      // stays: big requests are handled by successive plans, not
+      // longer ones.
+      if ((plan == null || plan.isComplete) &&
+          smartPlanningEnabled.value) {
+        final parsed = AgentPlan.tryParseJson(replyText) ??
+            (round == 1 ? AgentPlan.parse(replyText) : null);
         if (parsed != null) {
+          // Fold the finished plan's steps into the run totals
+          // before it is replaced, so the session summary at the end
+          // still sees them.
+          if (plan != null) {
+            completedStepsAll.addAll(plan.steps
+                .where((s) => s.status == AgentPlanStepStatus.done)
+                .map((s) => s.text));
+            failedStepsAll.addAll(plan.steps
+                .where((s) => s.status == AgentPlanStepStatus.failed)
+                .map((s) => s.text));
+          }
+          // A JSON plan carries its goal: use it for the tracked run —
+          // but only the first plan's goal names the whole request;
+          // later plans are parts of it.
+          final firstPlan = plan == null;
           plan = parsed;
-          // A JSON plan carries its goal: use it for the tracked run.
-          if (taskRun != null && plan.goal != null) {
+          // Phase 5: expose the adopted plan to the Inspector.
+          activePlan.value = plan;
+          _publishPlan();
+          if (taskRun != null && firstPlan && plan.goal != null) {
             taskRun = taskRun.copyWith(goal: plan.goal!);
             activeTaskRun.value = taskRun;
           }
@@ -482,16 +632,16 @@ class AgentService extends GetxService {
             text: 'Plan created: ${plan.steps.length} steps',
             details: planText,
           ));
-          messages.add({'role': 'assistant', 'content': reply.text});
+          messages.add({'role': 'assistant', 'content': replyText});
           lastUserTurn = _planStepPrompt(plan);
           // Let the screen settle before the next step.
           await Future.delayed(const Duration(milliseconds: 700));
           continue;
         }
       }
-      final call = _parseToolCall(reply.text);
+      final call = _parseToolCall(replyText);
       if (call == null) {
-        finalText = reply.text;
+        finalText = replyText;
         break;
       }
       final name = '${call['tool'] ?? call['action'] ?? ''}';
@@ -503,7 +653,7 @@ class AgentService extends GetxService {
         tool: name,
         round: round,
       ));
-      final result = await executeTool(call);
+      final result = await executeTool(call, availability: availability);
       final toolDurationMs =
           DateTime.now().difference(toolStartedAt).inMilliseconds;
       final normalized = ResultNormalizer.normalize(result);
@@ -525,6 +675,8 @@ class AgentService extends GetxService {
         'guestWrite',
         'guestRead',
         'guestList',
+        'guestShare',
+        'guestWriteDocx',
         'wirelessShell',
       };
       if (AgentPlan.looksFailed(result) &&
@@ -532,8 +684,18 @@ class AgentService extends GetxService {
           !result.startsWith('error:')) {
         _logToolFailure('Tool $name failed', details: _tail(result));
       }
-      final line =
-          '🔧 used tool [${reply.brain}${reply.brain == 'cloud' ? '/${_cloudLabel(_lastCloudProvider)}' : ''}]: ${_describeTool(call)} → $result';
+      // Phase 5 — the visible tool line carries ONLY the normalized
+      // one-line summary, never the full raw result. The raw result
+      // stays in the model's message history (added below) and in the
+      // Inspector event's evidence, and the model quotes what the user
+      // needs in its final answer.
+      final line = visibleToolLine(
+        brain: replyBrain,
+        cloudLabel:
+            replyBrain == 'cloud' ? _cloudLabel(_lastCloudProvider) : null,
+        toolDescription: _describeTool(call),
+        summary: normalized.summary,
+      );
       toolUses.add(line);
       onToolUse?.call(line);
 
@@ -608,6 +770,9 @@ class AgentService extends GetxService {
             details: verification.reason,
           ));
         }
+        // Phase 5: the step's status changed — refresh the
+        // Inspector's plan section.
+        _publishPlan();
         // The previous step's raw output collapses to its summary;
         // the new raw result stays for one round (the next step may
         // need it), then collapses the same way.
@@ -617,7 +782,7 @@ class AgentService extends GetxService {
             'content': rawResultSummary,
           };
         }
-        messages.add({'role': 'assistant', 'content': reply.text});
+        messages.add({'role': 'assistant', 'content': replyText});
         messages.add({
           'role': 'user',
           'content': 'Tool $name result:\n$result',
@@ -642,7 +807,7 @@ class AgentService extends GetxService {
               plan.isComplete ? _planDonePrompt(plan) : _planStepPrompt(plan);
         }
       } else {
-        messages.add({'role': 'assistant', 'content': reply.text});
+        messages.add({'role': 'assistant', 'content': replyText});
         lastUserTurn = 'Tool $name result:\n$result\n'
             'Continue with the instruction. When done, reply with your '
             'final answer as plain text.';
@@ -652,7 +817,7 @@ class AgentService extends GetxService {
       await Future.delayed(const Duration(milliseconds: 700));
       if (round == maxToolRounds) {
         hitLimit = true;
-        finalText = reply.text;
+        finalText = replyText;
       }
     }
 
@@ -689,18 +854,20 @@ class AgentService extends GetxService {
         memory.enabled.value &&
         sessionId != null &&
         sessionId.isNotEmpty) {
-      final completed = plan == null
-          ? const <String>[]
-          : plan.steps
+      final completed = [
+        ...completedStepsAll,
+        if (plan != null)
+          ...plan.steps
               .where((s) => s.status == AgentPlanStepStatus.done)
-              .map((s) => s.text)
-              .toList();
-      final failedSteps = plan == null
-          ? const <String>[]
-          : plan.steps
+              .map((s) => s.text),
+      ];
+      final failedSteps = [
+        ...failedStepsAll,
+        if (plan != null)
+          ...plan.steps
               .where((s) => s.status == AgentPlanStepStatus.failed)
-              .map((s) => s.text)
-              .toList();
+              .map((s) => s.text),
+      ];
       try {
         await memory.updateSummary(
           sessionId: sessionId,
@@ -710,6 +877,13 @@ class AgentService extends GetxService {
         );
       } catch (_) {}
     }
+
+    // Phase 5: the run is over — the plan is no longer current. The
+    // TaskRun section and the event timeline keep the record.
+    activePlan.value = null;
+    // Phase 6: keep the final answer for the Inspector's on-demand
+    // cloud check (null when the run had none).
+    lastRunFinalText.value = finalText;
 
     return ToolLoopResult(
       finalText: finalText,
@@ -756,28 +930,61 @@ class AgentService extends GetxService {
         'exactly one JSON tool call for this step, no other text.$hint';
   }
 
-  /// Prompt once every step is done or failed: ask for the final answer.
+  /// Prompt once every step is done or failed: a new plan when parts
+  /// of the request remain, otherwise the final answer. The loop
+  /// adopts a JSON plan in any round, so answering with a plan here
+  /// chains straight into the next plan instead of ending the run.
   String _planDonePrompt(AgentPlan plan) {
     final done =
         plan.steps.where((s) => s.status == AgentPlanStepStatus.done).length;
     return 'All ${plan.steps.length} plan steps are done ($done '
-        'succeeded). Reply with your final answer as plain text.';
+        'succeeded). If parts of the request remain, reply with a new '
+        'short plan (at most 5 steps) as JSON like before. Otherwise '
+        'reply with your final answer as plain text.';
   }
 
   // ── Brain: local first, cloud on failure ──────────────────────────
 
+  /// Whether a cloud provider key is saved (Groq preferred, else the
+  /// provider selected in Settings). The Inspector's cloud-check
+  /// button and the escalation policy read this — never the raw key.
+  bool get hasCloudProvider {
+    if (!Get.isRegistered<CloudService>()) return false;
+    try {
+      return Get.find<CloudService>().agentCloudProvider != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The loaded local model's context window in tokens, or null when
+  /// unknown: no model loaded, or the size was never reported. An
+  /// unknown window never escalates (fail-safe: local).
+  int? get _localContextSize {
+    if (!Get.isRegistered<InferenceService>()) return null;
+    final inference = Get.find<InferenceService>();
+    if (!inference.isModelLoaded.value) return null;
+    final size = inference.contextTokensTotal.value;
+    return size > 0 ? size : null;
+  }
+
   /// Answers one prompt with the brain selected by [brainMode].
-  /// Local-first in 'both': when the local model is missing, or its
-  /// reply tries to call a tool but the JSON is broken after one retry,
-  /// the round escalates to the cloud provider.
-  /// [selectedMemory] are the Phase 2 facts ranked for this run and
-  /// [sessionSummary] the live session summary — both flow into the
+  /// Local-first in 'both': the round escalates to the cloud
+  /// provider when the budgeted packet no longer fits the loaded
+  /// local model's context window (see [CloudEscalationPolicy]),
+  /// or when the local model is missing, or when its reply tries
+  /// to call a tool but the JSON is broken after one retry.
+  /// Brain mode 'cloud' is the explicit-request path: it always
+  /// goes to the cloud, no local call at all. 'local' never
+  /// escalates, for any reason.
+  /// [sessionSummary] the live session summary — flows into the
   /// budgeted packet (ContextBuilder), never into the loop's own list.
+  /// Memory facts reach the model through the system prompt already
+  /// (see [withMemory]), never through this call.
   Future<_BrainReply> askModel({
     required String prompt,
     required String systemPrompt,
     List<Map<String, String>>? history,
-    List<String> selectedMemory = const [],
     String sessionSummary = '',
   }) async {
     final mode = brainMode.value;
@@ -788,7 +995,6 @@ class AgentService extends GetxService {
     final packet = ContextBuilder.build(
       systemPrompt: systemPrompt,
       history: history ?? const [],
-      selectedMemory: selectedMemory,
       sessionSummary: sessionSummary,
     );
     lastContextEstimateTokens.value = packet.estimatedTokens;
@@ -800,6 +1006,22 @@ class AgentService extends GetxService {
           'cloud', await _askCloud(prompt, budgetedSystem, budgetedHistory));
     }
     if (_hasLocalModel) {
+      // Phase 6: a packet that no longer fits the local window goes
+      // to the cloud instead of truncating the local model into
+      // nonsense. Unknown window size never escalates (fail-safe).
+      final windowDecision = CloudEscalationPolicy.decide(
+        brainMode: mode,
+        hasLocalModel: true,
+        hasCloudProvider: hasCloudProvider,
+        localJsonFailedTwice: false,
+        planProbeFailed: false,
+        estimatedTokens: packet.estimatedTokens,
+        localContextSize: _localContextSize,
+      );
+      if (windowDecision.escalate) {
+        final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory);
+        return _BrainReply('cloud', cloud, true);
+      }
       final reply = await _askLocal(prompt, budgetedSystem, budgetedHistory);
       if (mode == 'local') return _BrainReply('local', reply);
       if (_looksLikeToolCall(reply) && _parseToolCall(reply) == null) {
@@ -809,6 +1031,20 @@ class AgentService extends GetxService {
           budgetedHistory,
         );
         if (_parseToolCall(retry) != null) return _BrainReply('local', retry);
+        // Phase 6: broken JSON twice — the policy's jsonFailure
+        // decision. The cloud call itself reports "no key saved"
+        // plainly when no provider exists, so this path is kept
+        // exactly as before.
+        final jsonDecision = CloudEscalationPolicy.decide(
+          brainMode: mode,
+          hasLocalModel: true,
+          hasCloudProvider: hasCloudProvider,
+          localJsonFailedTwice: true,
+          planProbeFailed: false,
+          estimatedTokens: packet.estimatedTokens,
+          localContextSize: _localContextSize,
+        );
+        if (!jsonDecision.escalate) return _BrainReply('local', retry);
         final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory);
         return _BrainReply('cloud', cloud, true);
       }
@@ -846,11 +1082,17 @@ class AgentService extends GetxService {
 
   /// The cloud provider: Groq when its key is saved, otherwise the
   /// provider selected in Settings. Reports plainly when no key exists.
+  /// Phase 6 — the single cloud boundary: in Strict privacy the
+  /// prompt AND every history turn are run through [redactSecrets]
+  /// first, so API keys and tokens never leave the phone even when
+  /// a round escalates. In Normal (default) the text is sent
+  /// byte-identical to before.
   Future<String> _askCloud(
     String prompt,
     String systemPrompt,
-    List<Map<String, String>>? history,
-  ) async {
+    List<Map<String, String>>? history, {
+    int maxTokens = 320,
+  }) async {
     if (!Get.isRegistered<CloudService>()) {
       return 'ERROR: Cloud service is not available on this build.';
     }
@@ -861,24 +1103,186 @@ class AgentService extends GetxService {
           'provider key) in Settings → Cloud.';
     }
     _lastCloudProvider = provider;
+    final strict = privacyStrict.value;
+    final safePrompt = strict ? redactSecrets(prompt) : prompt;
+    final safeSystem = strict ? redactSecrets(systemPrompt) : systemPrompt;
     final prior = history ?? [];
+    final safePrior = strict
+        ? [
+            for (final turn in prior)
+              {
+                'role': turn['role'] ?? 'user',
+                'content': redactSecrets(turn['content'] ?? ''),
+              }
+          ]
+        : prior;
     // _askLocal passes [prompt] directly to the model. The cloud path
     // must do the same: plan-mode prompts are not stored in [history],
     // so dropping them made cloud planning impossible. Free-form mode
     // already adds the same turn to [history] — don't duplicate it.
-    final last = prior.isEmpty ? null : prior.last;
+    final last = safePrior.isEmpty ? null : safePrior.last;
     final needsPrompt = last == null ||
         last['role'] != 'user' ||
-        last['content'] != prompt;
+        last['content'] != safePrompt;
     return cloud.sendMessageAs(
       provider,
       messages: [
-        {'role': 'system', 'content': systemPrompt},
-        ...prior,
-        if (needsPrompt) {'role': 'user', 'content': prompt},
+        {'role': 'system', 'content': safeSystem},
+        ...safePrior,
+        if (needsPrompt) {'role': 'user', 'content': safePrompt},
       ],
-      maxTokens: 320,
+      maxTokens: maxTokens,
     );
+  }
+
+  /// Phase 6 — complex-plan escalation for the round-1 plan probe,
+  /// task mode only. Returns the reply the loop should use.
+  ///
+  /// The local model "failed to produce a usable plan" when its
+  /// reply is neither a usable plan (strict JSON first, then the
+  /// PLAN: text path) nor anything else coherent — it visibly tried
+  /// to write a plan (a PLAN: block, a "steps" array, or a
+  /// {"goal": …} object) but the result does not parse. A plain-text
+  /// answer or a tool call is NOT a failure: the model decided no
+  /// plan was needed, and the loop uses that reply as-is.
+  ///
+  /// On a failed attempt: one local retry with a simpler prompt
+  /// (JSON only, no other text). If the retry is coherent — a usable
+  /// plan, a tool call, or plain text — it replaces the reply. If
+  /// it is another failed plan attempt, the policy decides: one
+  /// cloud call for the plan probe when a provider exists, else the
+  /// original reply stands and the loop falls through to free-form.
+  /// At most one cloud call, inside round 1 — never an extra round,
+  /// never a loop. A cloud reply that is not a usable plan is
+  /// discarded; the original reply stands.
+  Future<_BrainReply> _maybeEscalatePlanProbe({
+    required _BrainReply reply,
+    required String systemPrompt,
+    required List<Map<String, String>> history,
+    required String sessionSummary,
+    required String lastUserText,
+  }) async {
+    final parsed = AgentPlan.tryParseJson(reply.text) ??
+        AgentPlan.parse(reply.text);
+    if (parsed != null || !_looksLikePlanAttempt(reply.text)) {
+      return reply;
+    }
+    final retry = await askModel(
+      prompt: '$lastUserText\n\nReply with ONLY a short plan as JSON, '
+          'at most 5 steps, no other text.',
+      systemPrompt: systemPrompt,
+      history: history,
+      sessionSummary: sessionSummary,
+    );
+    final retryParsed =
+        AgentPlan.tryParseJson(retry.text) ?? AgentPlan.parse(retry.text);
+    if (retryParsed != null ||
+        !_looksLikePlanAttempt(retry.text) ||
+        retry.brain == 'cloud') {
+      // The retry is coherent (a plan, a tool call, or plain text),
+      // or the cloud already answered inside askModel (its own
+      // JSON-failure / context-window escalation) — either way this
+      // reply supersedes the broken first one, and round 1 has
+      // already spent its one cloud call.
+      return retry;
+    }
+    final decision = CloudEscalationPolicy.decide(
+      brainMode: brainMode.value,
+      hasLocalModel: _hasLocalModel,
+      hasCloudProvider: hasCloudProvider,
+      localJsonFailedTwice: false,
+      planProbeFailed: true,
+      estimatedTokens: lastContextEstimateTokens.value,
+      localContextSize: _localContextSize,
+    );
+    if (!decision.escalate) return reply;
+    final cloudText = await _askCloud(
+      '$lastUserText\n\n$_planProbeInstruction',
+      systemPrompt,
+      history,
+    );
+    final cloudParsed =
+        AgentPlan.tryParseJson(cloudText) ?? AgentPlan.parse(cloudText);
+    if (cloudParsed == null) return reply;
+    return _BrainReply('cloud', cloudText, true);
+  }
+
+  /// True when the reply visibly tried to be a plan but may be
+  /// malformed: a PLAN: block, a "steps" array, or a {"goal": …}
+  /// object. Plain text and tool calls are not plan attempts.
+  bool _looksLikePlanAttempt(String text) {
+    final t = text.trim();
+    return t.contains('PLAN:') ||
+        t.contains('"steps"') ||
+        (t.startsWith('{') && t.contains('"goal"'));
+  }
+
+  // ── Phase 6 — cloud verify / summarise on demand ────────────────
+
+  /// Short bounded cloud calls (256 tokens), on demand only — never
+  /// auto-run after a task, never appended to the chat. Both return
+  /// '' when no cloud provider key is saved, and apply Strict
+  /// redaction through [_askCloud]. The Inspector is the only call
+  /// site; it shows the returned text as a note.
+  Future<String> verifyWithCloud({
+    required String claim,
+    required String evidence,
+  }) async {
+    if (!hasCloudProvider) return '';
+    final result = await _askCloud(
+      'Check this claim against the evidence. Reply with one line: '
+      'CONFIRMED, CONTRADICTED, or UNCLEAR, then one short sentence '
+      'why.\nClaim: $claim\nEvidence:\n$evidence',
+      'You verify short claims against short evidence. Be concise.',
+      const [],
+      maxTokens: 256,
+    );
+    return result.startsWith('ERROR') ? '' : result.trim();
+  }
+
+  /// Summarises [text] in a few short lines via the cloud.
+  /// Returns '' when no cloud provider key is saved or the call fails.
+  Future<String> summarizeWithCloud(String text) async {
+    if (!hasCloudProvider) return '';
+    final result = await _askCloud(
+      'Summarise this in at most 3 short lines, keeping what was '
+      'done and what failed:\n$text',
+      'You summarise short agent-run reports. Be concise.',
+      const [],
+      maxTokens: 256,
+    );
+    return result.startsWith('ERROR') ? '' : result.trim();
+  }
+
+  /// Runs the Inspector's on-demand cloud check: 'verify' checks the
+  /// last run's final answer against the run's tool/verify events,
+  /// 'summarise' condenses the same record. The result lands in
+  /// [cloudCheckResult] as a note; [cloudCheckBusy] guards the
+  /// buttons while it runs. No-op when there is no final answer.
+  Future<void> runCloudCheck(String kind) async {
+    final finalText = lastRunFinalText.value;
+    if (finalText == null || finalText.isEmpty || cloudCheckBusy.value) {
+      return;
+    }
+    cloudCheckBusy.value = true;
+    try {
+      final evidence = agentEvents
+          .where((e) =>
+              e.kind == AgentEventKind.tool ||
+              e.kind == AgentEventKind.verify)
+          .map((e) => e.text)
+          .take(20)
+          .join('\n');
+      final result = kind == 'summarise'
+          ? await summarizeWithCloud(
+              'Final answer: $finalText\nSteps and checks:\n$evidence')
+          : await verifyWithCloud(claim: finalText, evidence: evidence);
+      cloudCheckResult.value = result.isEmpty
+          ? 'Cloud check unavailable — no cloud provider key is saved.'
+          : '${kind == 'summarise' ? 'Summary' : 'Cloud check'}: $result';
+    } finally {
+      cloudCheckBusy.value = false;
+    }
   }
 
   static const _cloudLabels = {
@@ -900,61 +1304,76 @@ class AgentService extends GetxService {
 
   // ── Tool calls ────────────────────────────────────────────────────
 
-  static const _toolsBaseSuffix = '\n\nPhone tools — you can '
-      'control this phone. To use one, reply with exactly one JSON '
-      'object and no other text:\n'
-      '{"tool":"tap","x":120,"y":300} — tap at dp coordinates;\n'
-      '{"tool":"clickText","text":"Settings"} — tap the item with this text;\n'
-      '{"tool":"swipe","x1":200,"y1":600,"x2":200,"y2":200};\n'
-      '{"tool":"back"}; {"tool":"home"}; {"tool":"recents"};\n'
-      '{"tool":"dumpScreen"} — lists visible texts with dp bounds '
-      '(* = clickable); use it first when you need to see the screen;\n'
-      '{"tool":"wirelessStatus"} — wireless debugging status: on/off, '
-      'Wi-Fi IP, port, pairing;\n'
-      '{"tool":"wirelessShell","command":"getprop ro.build.version.sdk"} — '
-      'runs one command on this phone. When paired it runs as the shell '
-      'user (getprop, settings get/put, pm list/grant/revoke, dumpsys, '
-      'logcat, ip, ps, input, svc, cmd, am start, uiautomator dump, '
-      'screencap); when not paired it runs a read-only app shell and '
-      'says so. If you need shell-user power and the status says not '
-      'paired, tell the user to pair from the Server view.\n'
-      'Linux guest tools — an Ubuntu system inside this app, as fake '
-      'root (python3, git, nodejs when installed):\n'
-      '{"tool":"guestShell","command":"ls -la","timeout":30} — runs one '
-      'command in the guest bash; pipes, redirects and && work; the '
-      'working directory persists across calls;\n'
-      '{"tool":"guestWrite","path":"notes.md","content":"..."} — writes '
-      'a file (max 100 KB per call, creates parent dirs); relative '
-      'paths live under /home/agent;\n'
-      '{"tool":"guestRead","path":"notes.md"} — reads a file;\n'
-      '{"tool":"guestList","path":"/home/agent"} — lists a directory.\n'
-      'Shared with the phone: /phone (this app\u2019s files), /sdcard '
-      '(shared files), /shared (/sdcard/PrivateLM) — the guest file '
-      'tools can read and write real phone files there.\n';
-
-  static const _toolsClosingSuffix = 'Choose the tool for the job: '
-      'accessibility (tap, clickText, dumpScreen) for anything on the '
-      'screen, wirelessShell for phone system commands, guest tools for '
-      'files and Linux commands, backgroundShell for long commands that '
-      'should keep running in the background — you decide per step.\n'
-      'Work one step at a time: finish the current step before starting '
-      'the next. If a remembered fact already answers the request, use '
-      'it instead of acting.\n'
-      'Tap only on coordinates from the dump. After a tool result, '
-      'continue until done, then reply with your final answer as plain text.';
-
-  /// The tool list the model sees. Tools whose toggle is off are not
-  /// listed here, and executeTool rejects their calls too.
-  String _buildToolsSuffix() {
-    final buffer = StringBuffer(_toolsBaseSuffix);
-    final memory = _memory;
-    if (memory != null && memory.enabled.value) {
+  /// The tool list the model sees. Only tools that are usable right
+  /// now are listed — a tool whose permission is off, whose pairing
+  /// is missing, or whose guest is not ready is not mentioned at all,
+  /// so the model never calls a tool that does not exist. The closing
+  /// "Choose the tool for the job" line only names groups that are
+  /// actually available. [ToolAvailability] is computed fresh at the
+  /// start of every run; executeTool rejects hidden tools too.
+  static String buildToolsSuffix(
+    ToolAvailability availability, {
+    bool memoryEnabled = false,
+    bool extraGuestTools = false,
+    bool backgroundTasks = false,
+    bool methodGuide = true,
+  }) {
+    final buffer = StringBuffer(
+      '\n\nPhone tools — you can control this phone. To use one, reply '
+      'with exactly one JSON object and no other text:\n',
+    );
+    if (availability.accessibility) {
       buffer.write(
-        '{"tool":"remember","fact":"the user prefers dark mode"} — '
-        'remember one short fact about the user for later chats;\n',
+        '{"tool":"tap","x":120,"y":300} — tap at dp coordinates;\n'
+        '{"tool":"clickText","text":"Settings"} — tap the item with this text;\n'
+        '{"tool":"swipe","x1":200,"y1":600,"x2":200,"y2":200};\n'
+        '{"tool":"back"}; {"tool":"home"}; {"tool":"recents"};\n'
+        '{"tool":"dumpScreen"} — lists visible texts with dp bounds '
+        '(* = clickable); use it first when you need to see the screen;\n',
       );
     }
-    if (extraGuestToolsEnabled.value) {
+    buffer.write(
+      '{"tool":"wirelessStatus"} — wireless debugging status: on/off, '
+      'Wi-Fi IP, port, pairing;\n',
+    );
+    if (availability.wirelessPaired) {
+      buffer.write(
+        '{"tool":"wirelessShell","command":"getprop ro.build.version.sdk"} — '
+        'runs one command on this phone as the shell user '
+        '(getprop, settings get/put, pm list/grant/revoke, dumpsys, '
+        'logcat, ip, ps, input, svc, cmd, am start, uiautomator dump, '
+        'screencap);\n',
+      );
+    }
+    if (availability.guestReady) {
+      buffer.write(
+        'Linux guest tools — an Ubuntu system inside this app, as fake '
+        'root (python3, git, nodejs when installed):\n'
+        '{"tool":"guestShell","command":"ls -la","timeout":30} — runs one '
+        'command in the guest bash; pipes, redirects and && work; the '
+        'working directory persists across calls;\n'
+        '{"tool":"guestWrite","path":"notes.md","content":"..."} — writes '
+        'a file (max 100 KB per call, creates parent dirs); relative '
+        'paths live under /home/agent;\n'
+        '{"tool":"guestRead","path":"notes.md"} — reads a file;\n'
+        '{"tool":"guestList","path":"/home/agent"} — lists a directory.\n'
+        '{"tool":"guestShare","path":"notes.md"} — copies a guest file '
+        'to the phone\'s Downloads/PrivateLM folder and shows it as a '
+        'file card in the chat; use it when the user asks to see, '
+        'bring, open or send a file — the card appears automatically, '
+        'just tell the user the file name and where it is, never paste '
+        'the [FILE …] marker back into your answer;\n'
+        '{"tool":"guestWriteDocx","path":"report.docx","title":"...","paragraphs":["...","..."]} — writes a real Word (.docx) file '
+        'into the guest; use this for Word files, guestWrite for '
+        'md/txt — and to give any file to the user, follow with '
+        'guestShare;\n'
+        'Shared with the phone: /phone (this app\u2019s files), /sdcard '
+        '(shared files), /shared (/sdcard/PrivateLM) — the guest file '
+        'tools can read and write real phone files there.\n',
+      );
+    }
+    buffer.write(rememberToolLine(memoryEnabled));
+    if (availability.guestReady && extraGuestTools) {
       buffer.write(
         '{"tool":"guestDownload","url":"https://example.com/file.zip",'
         '"path":"file.zip"} — downloads a file into the guest '
@@ -965,19 +1384,204 @@ class AgentService extends GetxService {
         'searches file contents in the guest (max 20 matching lines);\n',
       );
     }
-    final bg = _bgTasks;
-    if (bg != null && bg.enabled.value) {
+    if (availability.guestReady && backgroundTasks) {
       buffer.write(
         '{"tool":"backgroundShell","command":"apt-get update"} — runs a '
         'long command in the background and returns its job id at once; '
         'check it in Settings → Background tasks;\n',
       );
     }
-    buffer.write(_toolsClosingSuffix);
+    buffer.write(_capabilitiesLine(
+      availability,
+      memoryEnabled: memoryEnabled,
+      backgroundTasks: backgroundTasks,
+    ));
+    if (methodGuide) buffer.write(_methodSection(availability));
+    buffer.write(_closingSuffix(availability));
     return buffer.toString();
   }
 
-  String _toolsSystemPrompt(String base) => base + _buildToolsSuffix();
+  /// One line saying what the agent can do right now — only the
+  /// groups the snapshot says are available, in plain words (the tool
+  /// lines above already carry the syntax). Empty when nothing but
+  /// the read-only status is there; the closing suffix already says
+  /// what to turn on in that case.
+  static String _capabilitiesLine(
+    ToolAvailability availability, {
+    bool memoryEnabled = false,
+    bool backgroundTasks = false,
+  }) {
+    final can = <String>[
+      if (availability.accessibility) 'control the phone screen',
+      if (availability.wirelessPaired) 'run phone shell commands',
+      if (availability.guestReady)
+        'use a full Linux system (files, shell, downloads, python, '
+            'git, node)',
+      if (availability.guestReady && backgroundTasks)
+        'run long work in the background',
+      if (memoryEnabled) 'remember facts for later chats',
+    ];
+    if (can.isEmpty) return '';
+    return 'What you can do: ${can.join('; ')}.\n';
+  }
+
+  /// How to work — a few short lines, not a manual. The model is
+  /// small and the context budget is fixed, so this stays tight: the
+  /// method only, never tool syntax (the tool lines above already say
+  /// that). Governed by the Settings → Agent toggle
+  /// [methodGuideEnabled]: when off, nothing here reaches the prompt
+  /// at all. The explore line only names tools this run actually
+  /// has — never a hidden one.
+  static String _methodSection(ToolAvailability availability) {
+    final buffer = StringBuffer('How to work:\n');
+    buffer.write(
+      '- Picture what "done" looks like first, then split the request '
+      'into steps; several tasks: do them in order.\n',
+    );
+    buffer.write(
+      '- One tool per step; check the result before the next. A step '
+      'that fails gets one different try, then ask the user — never '
+      'say a step is done when its tool failed.\n',
+    );
+    final explore = <String>[
+      if (availability.accessibility) 'dumpScreen for the screen',
+      if (availability.guestReady)
+        'guestList/guestShell/guestRead for files',
+    ];
+    if (explore.isNotEmpty) {
+      buffer.write(
+        '- If you don\'t know how, LOOK first — ${explore.join(', ')} '
+        '— never invent coordinates, paths, or content.\n',
+      );
+    }
+    buffer.write(
+      '- Ask when information is missing instead of inventing it. '
+      'When a plan finishes and parts remain, make the next plan; '
+      'when done, answer in plain text saying what was done.\n',
+    );
+    return buffer.toString();
+  }
+
+  /// The closing guidance, naming only tool groups that are actually
+  /// available. When nothing but the read-only wirelessStatus is
+  /// there, it says what to turn on instead of naming tools that do
+  /// not exist.
+  static String _closingSuffix(ToolAvailability availability) {
+    final groups = <String>[
+      if (availability.accessibility)
+        'accessibility (tap, clickText, dumpScreen) for anything on '
+            'the screen',
+      'wirelessStatus to check wireless debugging',
+      if (availability.wirelessPaired)
+        'wirelessShell for phone system commands',
+      if (availability.guestReady) 'guest tools for files and Linux commands',
+      if (availability.guestReady && availability.backgroundTasks)
+        'backgroundShell for long commands that should keep running '
+            'in the background',
+    ];
+    final buffer = StringBuffer(
+      'Choose the tool for the job: ${groups.join(', ')} — you decide '
+      'per step.\n',
+    );
+    buffer.write(
+      'Work one step at a time: finish the current step before starting '
+      'the next. If a remembered fact already answers the request, use '
+      'it instead of acting.\n',
+    );
+    if (availability.accessibility) {
+      buffer.write('Tap only on coordinates from the dump. ');
+    }
+    buffer.write(
+      'After a tool result, continue until done, then reply with your '
+      'final answer as plain text.',
+    );
+    if (!availability.anyActionTool) {
+      buffer.write(
+        '\nNo other tools are available right now — if the user asks '
+        'for something that needs one, say which one to turn on '
+        '(accessibility in Settings → Accessibility, wireless pairing '
+        'in the Server view, the Linux guest in the Terminal tab) '
+        'instead of calling a tool that is not there.',
+      );
+    }
+    return buffer.toString();
+  }
+
+  /// The tool list the model sees. Tools whose toggle is off are not
+  /// listed here, and executeTool rejects their calls too.
+  String _buildToolsSuffix(ToolAvailability availability) {
+    final memory = _memory;
+    final bg = _bgTasks;
+    return buildToolsSuffix(
+      availability,
+      memoryEnabled: memory != null && memory.enabled.value,
+      extraGuestTools: extraGuestToolsEnabled.value,
+      backgroundTasks: bg != null && bg.enabled.value,
+      methodGuide: methodGuideEnabled.value,
+    );
+  }
+
+  String _toolsSystemPrompt(String base, ToolAvailability availability) =>
+      base + _buildToolsSuffix(availability);
+
+  /// Computes a fresh availability snapshot for one agent run: the
+  /// accessibility service state from the system settings, the
+  /// wireless pairing state, and the guest setup state (refreshed
+  /// first, so the snapshot never reads a stale value). Any channel
+  /// failure reads as "not available" — fail-closed, never assumed on.
+  Future<ToolAvailability> toolAvailability() async {
+    await refreshGuestSetup();
+    final memory = _memory;
+    final bg = _bgTasks;
+    return ToolAvailability(
+      accessibility: await _accessibilityEnabled(),
+      wirelessPaired: await _wirelessPaired(),
+      guestReady: guestReady,
+      memoryEnabled: memory != null && memory.enabled.value,
+      extraGuestTools: extraGuestToolsEnabled.value,
+      backgroundTasks: bg != null && bg.enabled.value,
+    );
+  }
+
+  /// True when our accessibility service is enabled in the system
+  /// settings. The native side reads Settings.Secure; any error
+  /// means not enabled.
+  Future<bool> _accessibilityEnabled() async {
+    try {
+      return await _channel.invokeMethod<bool>('agentAccessibilityEnabled') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// True when the phone is paired for wireless debugging (the same
+  /// status wirelessStatus() reports). Any error means not paired.
+  Future<bool> _wirelessPaired() async {
+    try {
+      final status = await _channel.invokeMethod<Map>('agentWirelessStatus');
+      return status?['paired'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The `remember` tool line for the tools suffix, or '' when memory
+  /// is off — the tool must never be listed when it cannot run. Kept
+  /// in the original tool's short voice: one line. It names the
+  /// general scope (any fact worth remembering — about the user, a
+  /// project, a decision, a preference, a constraint) and tells the
+  /// model to call the tool instead of only replying to it. Nothing
+  /// is ever saved automatically — the model still decides whether
+  /// to call the tool; this line only tells it to.
+  static String rememberToolLine(bool memoryEnabled) {
+    if (!memoryEnabled) return '';
+    return '{"tool":"remember","fact":"the user prefers dark mode"} — '
+        'remember one short fact for later chats; when the user tells '
+        'you a fact worth remembering — about themselves, a project, '
+        'a decision, a preference, a constraint — call this tool with '
+        'it instead of only replying to it.\n';
+  }
 
   bool _looksLikeToolCall(String reply) =>
       reply.contains('"tool"') || reply.contains('"action"');
@@ -1031,10 +1635,85 @@ class AgentService extends GetxService {
     return null;
   }
 
+  /// Why [name] cannot run under [availability], or null when it
+  /// can. The central gate: the prompt never lists a hidden tool,
+  /// and a call that reaches here anyway (a stale plan hint, a
+  /// hand-written JSON) is rejected with the same "not enabled /
+  /// not available" wording looksFailed treats as a failed step —
+  /// never with a silent success, never by running a weaker fallback
+  /// the model was not told about.
+  String? _unavailableReason(ToolAvailability availability, String name) {
+    switch (name) {
+      case 'tap':
+      case 'swipe':
+      case 'clickText':
+      case 'back':
+      case 'home':
+      case 'recents':
+      case 'dumpScreen':
+        if (!availability.accessibility) {
+          return 'Accessibility service is not enabled. Enable '
+              'PrivateLM in Settings → Accessibility first.';
+        }
+      case 'wirelessShell':
+        if (!availability.wirelessPaired) {
+          return 'wirelessShell is not available — the phone is not '
+              'paired. Ask the user to pair from the Server view '
+              '(wirelessStatus shows how).';
+        }
+      case 'guestShell':
+      case 'guestWrite':
+      case 'guestRead':
+      case 'guestList':
+      case 'guestShare':
+      case 'guestWriteDocx':
+        if (!availability.guestReady) {
+          return '$name is not available — the Linux guest is not set '
+              'up yet. Open the Terminal tab to set it up.';
+        }
+      case 'guestDownload':
+      case 'guestSearch':
+        if (!availability.guestReady) {
+          return '$name is not available — the Linux guest is not set '
+              'up yet. Open the Terminal tab to set it up.';
+        }
+        if (!availability.extraGuestTools) {
+          return 'Extra guest tools are off — turn them on in '
+              'Settings → Agent.';
+        }
+      case 'backgroundShell':
+        if (!availability.guestReady) {
+          return 'backgroundShell is not available — the Linux guest '
+              'is not set up yet. Open the Terminal tab to set it up.';
+        }
+        if (!availability.backgroundTasks) {
+          return 'Background tasks are off — turn them on in '
+              'Settings → Background tasks.';
+        }
+      case 'remember':
+        if (!availability.memoryEnabled) {
+          return 'Agent memory is off — turn it on in Settings → Agent '
+              'memory.';
+        }
+    }
+    return null;
+  }
+
   /// Executes one parsed tool call and returns a short result string
   /// for the model. Never throws: failures are reported as text.
-  Future<String> executeTool(Map<String, dynamic> call) async {
+  /// When [availability] is null a fresh snapshot is computed; the
+  /// run loop passes its own snapshot so listing and execution can
+  /// never disagree. A call to a tool that is not available is
+  /// rejected here with a "not enabled / not available" message —
+  /// the same wording looksFailed recognises as a failed step.
+  Future<String> executeTool(
+    Map<String, dynamic> call, {
+    ToolAvailability? availability,
+  }) async {
     final name = '${call['tool'] ?? call['action'] ?? ''}';
+    final avail = availability ?? await toolAvailability();
+    final blocked = _unavailableReason(avail, name);
+    if (blocked != null) return blocked;
     try {
       switch (name) {
         case 'tap':
@@ -1102,9 +1781,28 @@ class AgentService extends GetxService {
         case 'guestList':
           final path = '${call['path'] ?? ''}';
           return await guestList(path.isEmpty ? '/home/agent' : path);
+        case 'guestShare':
+          final sharePath = '${call['path'] ?? ''}';
+          if (sharePath.isEmpty) {
+            return 'guestShare failed: path is required';
+          }
+          return await guestShare(sharePath);
+        case 'guestWriteDocx':
+          final docxPath = '${call['path'] ?? ''}';
+          final title = '${call['title'] ?? ''}';
+          final rawParagraphs = call['paragraphs'];
+          final paragraphs = rawParagraphs is List
+              ? rawParagraphs.map((e) => '$e').toList()
+              : <String>[];
+          if (docxPath.isEmpty) {
+            return 'guestWriteDocx failed: path is required';
+          }
+          return await guestWriteDocx(docxPath, title, paragraphs);
         case 'remember':
           final memory = _memory;
-          if (memory == null || !memory.enabled.value) {
+          if (memory == null) {
+            // Unreachable when the availability gate ran (it checks
+            // the same toggle), kept so the call stays null-safe.
             return 'Agent memory is off — turn it on in Settings → Agent '
                 'memory.';
           }
@@ -1118,10 +1816,6 @@ class AgentService extends GetxService {
               : 'remember failed: fact is empty, too long, or already '
                   'remembered';
         case 'guestDownload':
-          if (!extraGuestToolsEnabled.value) {
-            return 'Extra guest tools are off — turn them on in '
-                'Settings → Agent.';
-          }
           final url = '${call['url'] ?? ''}';
           final dlPath = '${call['path'] ?? ''}';
           if (url.isEmpty || dlPath.isEmpty) {
@@ -1129,10 +1823,6 @@ class AgentService extends GetxService {
           }
           return await guestDownload(url, dlPath);
         case 'guestSearch':
-          if (!extraGuestToolsEnabled.value) {
-            return 'Extra guest tools are off — turn them on in '
-                'Settings → Agent.';
-          }
           final query = '${call['query'] ?? ''}';
           final searchPath = '${call['path'] ?? ''}';
           if (query.isEmpty) {
@@ -1144,7 +1834,9 @@ class AgentService extends GetxService {
           );
         case 'backgroundShell':
           final bg = _bgTasks;
-          if (bg == null || !bg.enabled.value) {
+          if (bg == null) {
+            // Unreachable when the availability gate ran (it checks
+            // the same toggle), kept so the call stays null-safe.
             return 'Background tasks are off — turn them on in '
                 'Settings → Background tasks.';
           }
@@ -1161,10 +1853,8 @@ class AgentService extends GetxService {
               'while the app is in the background; see Settings → '
               'Background tasks.';
         default:
-          return 'Unknown tool "$name". Available tools: tap, clickText, '
-              'swipe, back, home, recents, dumpScreen, wirelessStatus, '
-              'wirelessShell, guestShell, guestWrite, guestRead, guestList, '
-              'remember, guestDownload, guestSearch, backgroundShell.';
+          return 'Unknown tool "$name". Available tools: '
+              '${avail.toolNames.join(', ')}.';
       }
     } on _AgentNotAvailable catch (e) {
       return e.message;
@@ -1425,6 +2115,117 @@ class AgentService extends GetxService {
     return out.isEmpty ? 'guestList failed: no output' : out;
   }
 
+  /// Copies a guest file to the phone's Downloads/PrivateLM folder
+  /// (MediaStore on Android 10+, no permission needed) and returns a
+  /// result carrying a [FILE:…] marker: the chat renders it as a file
+  /// card with the name, size, preview and a Share button, so "bring
+  /// me the file" actually brings the file instead of pasting text.
+  /// The preview is the first ~500 chars for text files (.md/.txt
+  /// and friends); binary files get no preview.
+  Future<String> guestShare(String path) async {
+    if (!guestReady) {
+      return 'guestShare failed: the Linux guest is not set up yet — open '
+          'the Terminal tab to set it up.';
+    }
+    final normalized = GuestPaths.normalize(path);
+    if (normalized.isEmpty) {
+      return 'guestShare failed: path escapes the guest ($path)';
+    }
+    Map<String, dynamic>? shared;
+    try {
+      shared = await _channel.invokeMapMethod<String, dynamic>(
+        'agentGuestShare',
+        {'path': normalized},
+      );
+    } catch (_) {
+      shared = null;
+    }
+    if (shared == null) {
+      _logToolFailure('guestShare failed: no answer from the phone',
+          details: 'path: ${_short(normalized)}');
+      return 'guestShare failed: no answer from the phone';
+    }
+    final error = shared['error'];
+    if (error is String && error.isNotEmpty) {
+      _logToolFailure(error, details: 'path: ${_short(normalized)}');
+      return error;
+    }
+    final name = '${shared['name'] ?? ''}';
+    final phonePath = '${shared['phonePath'] ?? ''}';
+    final size = (shared['size'] as num?)?.toInt() ?? 0;
+    final uri = '${shared['uri'] ?? ''}';
+    if (name.isEmpty || phonePath.isEmpty) {
+      _logToolFailure('guestShare failed: incomplete answer from the phone',
+          details: 'path: ${_short(normalized)}');
+      return 'guestShare failed: incomplete answer from the phone';
+    }
+    var preview = '';
+    if (SharedFileInfo.isTextName(name)) {
+      final text = await guestRead(normalized);
+      if (!text.startsWith('guestRead failed') && text.isNotEmpty) {
+        preview = sanitizeFilePreview(text);
+      }
+    }
+    final marker = formatFileMarker(
+      name: name,
+      size: size,
+      path: phonePath,
+      uri: uri,
+      preview: preview,
+    );
+    return 'Shared $name (${formatFileSize(size)}) → $phonePath\n$marker';
+  }
+
+  /// Writes a real Word (.docx) file into the guest. The document is
+  /// built in pure Dart ([GuestDocx]) and written through the same
+  /// native byte writer as guestWrite, under the same [GuestPaths]
+  /// rules — guestWrite itself is untouched and still writes into
+  /// the guest only. Pair with guestShare to give the file to the
+  /// user.
+  Future<String> guestWriteDocx(
+    String path,
+    String title,
+    List<String> paragraphs,
+  ) async {
+    if (!guestReady) {
+      return 'guestWriteDocx failed: the Linux guest is not set up yet — '
+          'open the Terminal tab to set it up.';
+    }
+    final normalized = GuestPaths.normalize(path);
+    if (normalized.isEmpty) {
+      return 'guestWriteDocx failed: path escapes the guest ($path)';
+    }
+    if (!GuestPaths.isWriteAllowed(normalized)) {
+      return 'guestWriteDocx failed: writes are only allowed under '
+          '/home/agent, /phone, /sdcard or /shared ($path)';
+    }
+    if (!normalized.toLowerCase().endsWith('.docx')) {
+      return 'guestWriteDocx failed: path must end with .docx ($path)';
+    }
+    if (title.trim().isEmpty &&
+        paragraphs.every((p) => p.trim().isEmpty)) {
+      return 'guestWriteDocx failed: title or paragraphs are required';
+    }
+    final bytes = GuestDocx.buildDocxBytes(
+      title: title,
+      paragraphs: paragraphs,
+    );
+    if (bytes.length > GuestDocx.maxBytes) {
+      return 'guestWriteDocx failed: document is over 100 KB';
+    }
+    final out = await _callString('agentGuestWriteBytes', {
+      'path': normalized,
+      'contentBase64': base64Encode(bytes),
+    });
+    if (out.isEmpty || out.startsWith('guestWriteDocx failed')) {
+      _logToolFailure(
+        out.isEmpty ? 'guestWriteDocx failed: no output' : out.split('\n').first,
+        details: 'path: ${_short(normalized)}',
+      );
+    }
+    return out.isEmpty ? 'guestWriteDocx failed: no output' : out;
+  }
+
   /// Downloads a URL into the guest with curl (follows redirects,
   /// 60 s, 100 MB cap). The path must be writable inside the guest.
   Future<String> guestDownload(String url, String path) async {
@@ -1567,6 +2368,28 @@ class AgentService extends GetxService {
     Get.find<AppLogService>().error(message, details: details);
   }
 
+  /// Phase 5 — builds the visible 'used tool …' line: the tool
+  /// description (capped at 100 chars, like [_short]) plus the
+  /// normalized one-line summary. Never the full raw result, and
+  /// always a single line — a command or argument could itself carry
+  /// a newline, so all whitespace is collapsed. Pure, so tests can
+  /// assert the visible line contains the summary, not the raw
+  /// result.
+  static String visibleToolLine({
+    required String brain,
+    String? cloudLabel,
+    required String toolDescription,
+    required String summary,
+  }) {
+    final label =
+        cloudLabel != null && cloudLabel.isNotEmpty ? '$brain/$cloudLabel' : brain;
+    final tool = toolDescription.length <= 100
+        ? toolDescription
+        : '${toolDescription.substring(0, 100)}…';
+    return '🔧 used tool [$label]: $tool → $summary'
+        .replaceAll(RegExp(r'\s+'), ' ');
+  }
+
   /// First [max] chars of a command or argument, for a log line.
   String _short(String text, [int max = 100]) =>
       text.length <= max ? text : '${text.substring(0, max)}…';
@@ -1605,6 +2428,10 @@ class AgentService extends GetxService {
         return 'guestRead "${call['path'] ?? ''}"';
       case 'guestList':
         return 'guestList "${call['path'] ?? ''}"';
+      case 'guestShare':
+        return 'guestShare "${call['path'] ?? ''}"';
+      case 'guestWriteDocx':
+        return 'guestWriteDocx "${call['path'] ?? ''}"';
       case 'remember':
         return 'remember "${call['fact'] ?? ''}"';
       case 'guestDownload':

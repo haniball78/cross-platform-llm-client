@@ -24,6 +24,8 @@ import '../services/cloud_service.dart';
 import '../services/context_builder.dart';
 import '../services/local_image_service.dart';
 import '../services/agent_service.dart';
+import '../services/agent_memory_service.dart';
+import '../services/agent_plan.dart';
 import '../services/app_log_service.dart';
 import '../services/image_generation_notification_service.dart';
 import '../services/document_extractor_service.dart';
@@ -707,9 +709,25 @@ class ChatController extends GetxController {
       // Phase 1: the model sees the budgeted packet, not the full
       // session history. The saved messages and the loop's working
       // list are untouched — only what is sent is budgeted.
+      //
+      // Memory (original logic): ALL facts go into the system prompt
+      // here too, exactly as the agent loop does — no ranking, no
+      // selection. The loop injects for itself and never reads this
+      // packet's system prompt, so nothing is injected twice. No-op
+      // when memory is off or empty.
+      var chatSystemPrompt = _effectiveSystemPrompt;
+      var chatSummary = '';
+      if (Get.isRegistered<AgentMemoryService>()) {
+        final memory = Get.find<AgentMemoryService>();
+        chatSystemPrompt = AgentService.withMemory(chatSystemPrompt, memory);
+        if (memory.enabled.value && currentSessionId.value.isNotEmpty) {
+          chatSummary = memory.summaryTextFor(currentSessionId.value);
+        }
+      }
       final packet = ContextBuilder.build(
-        systemPrompt: _effectiveSystemPrompt,
+        systemPrompt: chatSystemPrompt,
         history: history,
+        sessionSummary: chatSummary,
       );
       final budgetedHistory = packet.turns;
 
@@ -844,7 +862,7 @@ class ChatController extends GetxController {
 
           rawResponse = await inference.generate(
             prompt: effectiveText,
-            systemPrompt: _effectiveSystemPrompt,
+            systemPrompt: packet.systemPrompt,
             conversationHistory: budgetedHistory,
             source: 'chat',
             imagePath: imagePath,
@@ -874,6 +892,16 @@ class ChatController extends GetxController {
           },
         );
       }
+
+      // A JSON plan must never reach the user as raw text: in the
+      // plain-chat path the model was never asked for a plan, so a
+      // reply that parses as one is rendered readably instead. Tools
+      // are NOT executed here — the plain path runs exactly when the
+      // user turned tools off (or attached a file), and executing
+      // tools would bypass that choice. The agent loop already
+      // intercepts JSON plans itself; this is the plain-path net.
+      final leakedPlan = AgentPlan.tryParseJson(rawResponse);
+      if (leakedPlan != null) rawResponse = leakedPlan.planLine();
 
       if (thoughtStartedAt != null && thoughtDurationSeconds == null) {
         thoughtDurationSeconds =

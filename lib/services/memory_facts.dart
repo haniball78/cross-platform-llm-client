@@ -139,8 +139,6 @@ class MemoryFact {
         importance: importance ?? this.importance,
         lastUsedAt: lastUsedAt ?? this.lastUsedAt,
       );
-
-  MemoryFact touched() => copyWith(lastUsedAt: DateTime.now());
 }
 
 /// Pure helpers over structured fact lists.
@@ -150,9 +148,6 @@ class MemoryFactStore {
 
   /// Max characters per fact.
   static const int maxFactLength = 200;
-
-  /// Max facts returned by selective retrieval.
-  static const int maxSelected = 7;
 
   /// Migrates a stored value to structured facts. Accepts the legacy
   /// format (List<String>), the new format (List<Map>), a mix of both,
@@ -211,74 +206,10 @@ class MemoryFactStore {
     return next;
   }
 
-  /// Plain texts, in order — for the legacy string list, the
-  /// fallback injection, and the Settings display.
+  /// Plain texts, in order — for the string list, the full
+  /// injection, and the Settings display.
   static List<String> toStringList(List<MemoryFact> facts) =>
       facts.map((f) => f.text).toList();
-
-  /// Selective retrieval: at most [max] facts, ranked by scope +
-  /// recency + importance + keyword match against [query].
-  ///
-  /// Ranking: importance score (high 3 / medium 2 / low 1) +
-  /// recency bonus (used in the last 7 days +1, last 30 days +0.5) +
-  /// +2 per distinct query word (length ≥ 3) found in the fact text.
-  /// Facts with no keyword match still rank — by importance and
-  /// recency — so selection never comes back empty while facts exist.
-  /// [scope] filters to global facts plus facts of that scope; null
-  /// means no filtering.
-  static List<MemoryFact> selectFacts(
-    List<MemoryFact> facts,
-    String query, {
-    int max = maxSelected,
-    MemoryFactScope? scope,
-  }) {
-    if (facts.isEmpty || max <= 0) return [];
-    final now = DateTime.now();
-    final words = query
-        .toLowerCase()
-        .split(RegExp(r'[^a-z0-9\u0600-\u06FF]+'))
-        .where((w) => w.length >= 3)
-        .toSet();
-    final scored = <({MemoryFact fact, double score, int index})>[];
-    for (var i = 0; i < facts.length; i++) {
-      final fact = facts[i];
-      if (scope != null &&
-          fact.scope != MemoryFactScope.global &&
-          fact.scope != scope) {
-        continue;
-      }
-      var score = fact.importance.score.toDouble();
-      final age = now.difference(fact.lastUsedAt);
-      if (age.inDays < 7) {
-        score += 1;
-      } else if (age.inDays < 30) {
-        score += 0.5;
-      }
-      final lower = fact.text.toLowerCase();
-      for (final word in words) {
-        if (lower.contains(word)) score += 2;
-      }
-      scored.add((fact: fact, score: score, index: i));
-    }
-    scored.sort((a, b) {
-      final byScore = b.score.compareTo(a.score);
-      if (byScore != 0) return byScore;
-      final byRecency =
-          b.fact.lastUsedAt.compareTo(a.fact.lastUsedAt);
-      if (byRecency != 0) return byRecency;
-      return a.index.compareTo(b.index);
-    });
-    return scored.take(max).map((s) => s.fact).toList();
-  }
-
-  /// Marks the facts with [ids] as just used (refreshes lastUsedAt).
-  /// Returns a new list; the input is untouched.
-  static List<MemoryFact> touch(List<MemoryFact> facts, Set<String> ids) {
-    if (ids.isEmpty) return facts;
-    return facts
-        .map((f) => ids.contains(f.id) ? f.touched() : f)
-        .toList();
-  }
 }
 
 // ── Session summary ─────────────────────────────────────────────────
@@ -372,6 +303,10 @@ class SessionSummary {
     if (openLoops.isNotEmpty) {
       if (buffer.isNotEmpty) buffer.write(' ');
       buffer.write('Still open: ${openLoops.join('; ')}.');
+    }
+    if (entities.isNotEmpty) {
+      if (buffer.isNotEmpty) buffer.write(' ');
+      buffer.write('Entities: ${entities.join(', ')}.');
     }
     return buffer.toString().trim();
   }

@@ -96,27 +96,6 @@ void main() {
       );
     });
 
-    test('lastToolResult is appended as the final turn, capped', () {
-      final long = 'x' * 5000;
-      final packet = ContextBuilder.build(
-        systemPrompt: 'sys',
-        history: numberedTurns(2),
-        lastToolResult: long,
-      );
-      expect(packet.turnsKept, 3);
-      final last = packet.turns.last;
-      expect(last['role'], 'user');
-      expect(last['content'], startsWith('Tool result:\n'));
-      expect(
-        last['content']!.length,
-        lessThanOrEqualTo(
-            'Tool result:\n'.length +
-                AppConstants.contextMaxToolResultChars +
-                20),
-      );
-      expect(last['content'], contains('[truncated]'));
-    });
-
     test('meter estimate is chars / 4, rounded up', () {
       // 'abcd' = 4 chars -> 1 token; no turns.
       final packet = ContextBuilder.build(

@@ -321,6 +321,32 @@ class MainActivity : FlutterActivity() {
                 result.success(true)
                 return@setMethodCallHandler
             }
+            // Whether our accessibility service is enabled, read from
+            // the system settings (not from the live service instance,
+            // which only exists while the service is bound). The agent
+            // only learns about the tap/click tools when this is true.
+            if (call.method == "agentAccessibilityEnabled") {
+                val enabled = try {
+                    Settings.Secure.getInt(
+                        contentResolver,
+                        Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
+                } catch (_: Exception) {
+                    false
+                }
+                val services = try {
+                    Settings.Secure.getString(
+                        contentResolver,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                        .orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                val ours =
+                    "com.orailnoor.privatelm/.PrivateLmAccessibilityService"
+                result.success(
+                    enabled && services.split(":").any { it == ours })
+                return@setMethodCallHandler
+            }
             // Linux guest: setup and agent tools. No accessibility needed.
             if (call.method == "agentGuestSetupStart") {
                 GuestSetup.start(this)
@@ -366,6 +392,33 @@ class MainActivity : FlutterActivity() {
                 val path = call.argument<String>("path").orEmpty()
                 thread {
                     val output = GuestSession.listDir(this, path)
+                    mainHandler.post { result.success(output) }
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentGuestWriteBytes") {
+                val path = call.argument<String>("path").orEmpty()
+                val base64 = call.argument<String>("contentBase64").orEmpty()
+                thread {
+                    val bytes = try {
+                        android.util.Base64.decode(
+                            base64, android.util.Base64.DEFAULT)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val output = if (bytes == null) {
+                        "guestWriteDocx failed: content is not valid base64"
+                    } else {
+                        GuestSession.writeFileBytes(this, path, bytes)
+                    }
+                    mainHandler.post { result.success(output) }
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentGuestShare") {
+                val path = call.argument<String>("path").orEmpty()
+                thread {
+                    val output = shareGuestFile(path)
                     mainHandler.post { result.success(output) }
                 }
                 return@setMethodCallHandler
@@ -1139,6 +1192,107 @@ class MainActivity : FlutterActivity() {
         }
         emitProgress(key, total, total, 0.0, "Saved to Downloads")
         return displayName
+    }
+
+    /**
+     * Copies a guest file to the public Downloads/PrivateLM folder so
+     * the user can open it from the file manager, and returns a map
+     * the agent's guestShare tool reads: the phone path, size, file
+     * name, and the MediaStore content URI the chat's Share button
+     * uses. On failure the map carries an "error" string instead.
+     * MediaStore on Android 10+ (no permission needed); direct file
+     * write on Android 9. Same pattern as [saveFileToDownloads].
+     */
+    private fun shareGuestFile(guestPath: String): Map<String, Any> {
+        val source = GuestSession.resolveGuestPath(this, guestPath)
+            ?: return mapOf(
+                "error" to "guestShare failed: path escapes the guest ($guestPath)")
+        if (!source.isFile) {
+            return mapOf("error" to "guestShare failed: not found ($guestPath)")
+        }
+        val size = source.length()
+        return try {
+            val (actualName, uriString) =
+                copyToDownloadsPrivateLM(source, source.name)
+            @Suppress("DEPRECATION")
+            val phonePath = File(
+                Environment.getExternalStorageDirectory(),
+                "Download/PrivateLM/$actualName").path
+            mapOf(
+                "phonePath" to phonePath,
+                "size" to size,
+                "name" to actualName,
+                "uri" to (uriString ?: ""),
+            )
+        } catch (e: Exception) {
+            mapOf("error" to "guestShare failed: ${e.message ?: e.toString()}")
+        }
+    }
+
+    /**
+     * Writes [source] into Downloads/PrivateLM and returns the actual
+     * file name the system stored (MediaStore may rename a duplicate)
+     * plus the content URI, or null for the URI on Android 9.
+     */
+    private fun copyToDownloadsPrivateLM(
+        source: File,
+        displayName: String,
+    ): Pair<String, String?> {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, displayName)
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, mimeTypeFor(displayName))
+                put(
+                    android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_DOWNLOADS}/PrivateLM")
+                put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = contentResolver
+            val uri = resolver.insert(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Couldn't create the file in Downloads")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    source.inputStream().use { input -> input.copyTo(out) }
+                } ?: throw IllegalStateException("Couldn't open the Downloads file")
+                values.clear()
+                values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+            val actualName = resolver.query(
+                uri,
+                arrayOf(android.provider.MediaStore.Downloads.DISPLAY_NAME),
+                null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else displayName
+            } ?: displayName
+            return actualName to uri.toString()
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS), "PrivateLM")
+            dir.mkdirs()
+            File(dir, displayName).outputStream().use { out ->
+                source.inputStream().use { input -> input.copyTo(out) }
+            }
+            return displayName to null
+        }
+    }
+
+    private fun mimeTypeFor(fileName: String): String {
+        return when (fileName.substringAfterLast('.', "").lowercase()) {
+            "md", "txt", "log", "csv", "json", "xml", "yaml", "yml" ->
+                "text/plain"
+            "docx" ->
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "pdf" -> "application/pdf"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            else -> "application/octet-stream"
+        }
     }
 
     private fun emitProgress(

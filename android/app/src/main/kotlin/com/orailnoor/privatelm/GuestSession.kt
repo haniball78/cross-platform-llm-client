@@ -634,6 +634,21 @@ object GuestSession {
         }
     }
 
+    fun writeFileBytes(context: Context, guestPath: String, bytes: ByteArray): String {
+        if (bytes.size > MAX_WRITE_BYTES) {
+            return "guestWriteDocx failed: content is over 100 KB in one call"
+        }
+        val file = resolveGuestPath(context, guestPath)
+            ?: return "guestWriteDocx failed: path escapes the guest ($guestPath)"
+        return try {
+            file.parentFile?.mkdirs()
+            file.writeBytes(bytes)
+            "wrote ${bytes.size} bytes to $guestPath"
+        } catch (e: Exception) {
+            "guestWriteDocx failed: ${e.message ?: e.toString()}"
+        }
+    }
+
     fun readFile(context: Context, guestPath: String): String {
         val file = resolveGuestPath(context, guestPath)
             ?: return "guestRead failed: path escapes the guest ($guestPath)"

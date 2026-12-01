@@ -135,28 +135,6 @@ class AgentMemoryService extends GetxService {
     await _persist();
   }
 
-  /// Selective retrieval (Phase 2): at most 7 facts, ranked by scope
-  /// + recency + importance + keyword match against [query]. The
-  /// selected facts are marked as used (lastUsedAt refreshed) and
-  /// persisted. Returns their texts, in rank order — or [] when there
-  /// is nothing to remember (the caller then falls back to the full
-  /// injection path).
-  Future<List<String>> selectForPrompt(String query) async {
-    if (!enabled.value || factObjects.isEmpty) return [];
-    final selected = MemoryFactStore.selectFacts(
-      factObjects.toList(),
-      query,
-    );
-    if (selected.isEmpty) return [];
-    final touched = MemoryFactStore.touch(
-      factObjects.toList(),
-      selected.map((f) => f.id).toSet(),
-    );
-    factObjects.assignAll(touched);
-    await _persist();
-    return selected.map((f) => f.text).toList();
-  }
-
   // ── Session summaries (Phase 2) ─────────────────────────────────
   // Live per-session summaries, stored in Hive per session id and
   // updated incrementally (delta) at the end of an agent run — never

@@ -139,12 +139,44 @@ void main() {
           isTrue);
     });
 
+    test('not-enabled / not-available results count as failed', () {
+      // A tap with the accessibility service off used to be marked
+      // "✓ Step 1 done" (video proof 2026-12-01): the failure text
+      // carries neither 'failed' nor 'error:', so it slipped past.
+      expect(
+          AgentPlan.looksFailed(
+              'Accessibility service is not enabled. Enable PrivateLM in Settings → Accessibility first.'),
+          isTrue);
+      expect(
+          AgentPlan.looksFailed(
+              'wirelessShell is not available — the phone is not paired.'),
+          isTrue);
+      expect(
+          AgentPlan.looksFailed(
+              'guestShare is not available — the Linux guest is not set up yet.'),
+          isTrue);
+      expect(
+          AgentPlan.looksFailed('Command execution is not available.'),
+          isTrue);
+    });
+
     test('success strings do not count as failed', () {
       expect(AgentPlan.looksFailed('tapped (120, 300)'), isFalse);
       expect(AgentPlan.looksFailed('clicked "Settings"'), isFalse);
       expect(AgentPlan.looksFailed('Background job started (id: abc).'),
           isFalse);
       expect(AgentPlan.looksFailed('Remembered: likes tea'), isFalse);
+    });
+
+    test('a non-zero exit code counts as failed, exit=0 does not', () {
+      // C6: a guest command that fails silently (e.g. `grep` with no
+      // match exits 1) must fail the step, not be marked done.
+      expect(AgentPlan.looksFailed('exit=1\n'), isTrue);
+      expect(AgentPlan.looksFailed('exit=127\ncommand not found'),
+          isTrue);
+      expect(AgentPlan.looksFailed('exit=2\nls: cannot access'), isTrue);
+      expect(AgentPlan.looksFailed('exit=0\nWrote notes.md'), isFalse);
+      expect(AgentPlan.looksFailed('exit=0'), isFalse);
     });
 
     test('only the first line is checked', () {
@@ -158,6 +190,12 @@ void main() {
           AgentPlan.looksFailed(
               'guestShell failed: command not found\nmore output'),
           isTrue);
+      // Same rule for the new keywords: a later line mentioning an
+      // unavailable thing does not fail a successful first line.
+      expect(
+          AgentPlan.looksFailed(
+              'Screen:\nBluetooth is not available'),
+          isFalse);
     });
   });
 
@@ -219,14 +257,33 @@ void main() {
           isNull);
     });
 
-    test('fewer than 2 steps rejects the plan', () {
-      expect(
-          AgentPlan.tryParseJson(
-              '{"goal": "g", "steps": [{"title": "only"}]}'),
-          isNull);
+    test('a one-step JSON plan is accepted (never shown raw)', () {
+      // FIX 1: a model reply that is a JSON plan with a single step
+      // used to be rejected here, then displayed as raw JSON in the
+      // chat. One step is a plan now.
+      final plan = AgentPlan.tryParseJson(
+          '{"goal": "g", "steps": [{"title": "only"}]}');
+      expect(plan, isNotNull);
+      expect(plan!.steps.length, 1);
+      expect(plan.planLine(), startsWith('📋 Plan (1 step):'));
+    });
+
+    test('zero steps still rejects the plan', () {
       expect(
           AgentPlan.tryParseJson('{"goal": "g", "steps": []}'),
           isNull);
+    });
+
+    test('a JSON plan embedded in prose is extracted', () {
+      const reply = 'Here is my plan for you:\n'
+          '{"goal": "List files", "steps": ['
+          '{"title": "List the guest directory", "toolHint": "guestList"}]}'
+          '\nLet me know if that works.';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.goal, 'List files');
+      expect(plan.steps.length, 1);
+      expect(plan.steps[0].toolHint, 'guestList');
     });
 
     test('a step without a title rejects the whole plan', () {
@@ -350,6 +407,12 @@ void main() {
       );
       expect(v.verified, isTrue);
       expect(v.reason, contains('not directly confirmed'));
+    });
+
+    test('a non-zero exit never verifies, even silently', () {
+      final v = StepVerifier.verify(toolResult: 'exit=2\n');
+      expect(v.verified, isFalse);
+      expect(v.reason, contains('tool failed'));
     });
 
     test('a failed tool never verifies even with a doneWhen', () {

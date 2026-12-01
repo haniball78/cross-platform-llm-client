@@ -79,7 +79,8 @@ class AgentPlan {
 
   /// The visible line that shows the whole plan in the chat.
   String planLine() {
-    final buffer = StringBuffer('📋 Plan (${steps.length} steps):');
+    final buffer = StringBuffer(
+        '📋 Plan (${steps.length} ${steps.length == 1 ? 'step' : 'steps'}):');
     for (var i = 0; i < steps.length; i++) {
       buffer.writeln();
       buffer.write('${i + 1}. ${steps[i].text}');
@@ -148,11 +149,13 @@ class AgentPlan {
   ///               "toolHint": "guestShell"}]}
   ///
   /// Validation is strict: a missing/empty goal, a missing or
-  /// non-list `steps`, fewer than 2 steps, or any step without a
+  /// non-list `steps`, no steps at all, or any step without a
   /// non-empty title rejects the whole plan (the caller falls back to
-  /// [parse], the text path). Extra steps past [maxSteps] are dropped,
-  /// like the text path. `id`, `doneWhen` and `toolHint` are optional.
-  /// Never throws.
+  /// [parse], the text path). A one-step plan is accepted: a single
+  /// action the model framed as a plan must run as a plan, never be
+  /// shown to the user as raw JSON. Extra steps past [maxSteps] are
+  /// dropped, like the text path. `id`, `doneWhen` and `toolHint` are
+  /// optional. Never throws.
   static AgentPlan? tryParseJson(String reply) {
     try {
       var text = reply.trim();
@@ -170,7 +173,7 @@ class AgentPlan {
       final goal = decoded['goal'];
       if (goal is! String || goal.trim().isEmpty) return null;
       final rawSteps = decoded['steps'];
-      if (rawSteps is! List || rawSteps.length < 2) return null;
+      if (rawSteps is! List || rawSteps.isEmpty) return null;
       final steps = <AgentPlanStep>[];
       for (final raw in rawSteps) {
         if (steps.length >= maxSteps) break;
@@ -193,7 +196,7 @@ class AgentPlan {
               : null,
         ));
       }
-      if (steps.length < 2) return null;
+      if (steps.isEmpty) return null;
       return AgentPlan(steps, goal: goal.trim());
     } catch (_) {
       return null;
@@ -211,13 +214,28 @@ class AgentPlan {
     // not set up). Without this the plan marks a dead guest as done.
     if (result.startsWith('error:')) return true;
     final first = result.split('\n').first.trim().toLowerCase();
+    // Guest / wireless shell results start with "exit=<code>": a
+    // non-zero exit is a failure even when the output carries no
+    // failure keyword (e.g. `grep` with no match exits 1 silently).
+    // exit=0 is success and falls through to the keyword checks.
+    final exitMatch = RegExp(r'^exit=\s*(\d+)').firstMatch(first);
+    if (exitMatch != null) {
+      return int.tryParse(exitMatch.group(1)!) != 0;
+    }
     return first.contains('failed') ||
         first.contains('could not') ||
         first.contains('cannot') ||
         first.contains('not found') ||
         first.contains('nothing matching') ||
         first.contains('timed out') ||
-        first.contains('no output');
+        first.contains('no output') ||
+        // A tool whose permission is off reports "… is not enabled"
+        // (accessibility) or "… is not available" (unpaired, guest
+        // not set up, memory off) — that is a failed step, not a done
+        // one: before this the loop marked a tap with the service off
+        // as "✓ Step 1 done" (video proof 2026-12-01).
+        first.contains('is not enabled') ||
+        first.contains('not available');
   }
 
   /// One-line summary of a tool result: the first non-empty line,

@@ -135,6 +135,47 @@ class SettingsView extends GetView<SettingsController> {
                         !agent.smartPlanningEnabled.value);
                   },
                 ),
+                AppRow(
+                  icon: Icons.psychology_outlined,
+                  title: 'طريقة العمل',
+                  subtitle: Get.find<AgentService>()
+                          .methodGuideEnabled
+                          .value
+                      ? 'Working method — short guidance on how the agent tackles any task'
+                      : 'Off — no working-method guidance in the prompt',
+                  trailing: Switch(
+                    value: Get.find<AgentService>()
+                        .methodGuideEnabled
+                        .value,
+                    onChanged: (v) => Get.find<AgentService>()
+                        .setMethodGuideEnabled(v),
+                  ),
+                  onTap: () {
+                    final agent = Get.find<AgentService>();
+                    agent.setMethodGuideEnabled(
+                        !agent.methodGuideEnabled.value);
+                  },
+                ),
+              ]),
+            const SectionHeader('Privacy'),
+            if (Get.isRegistered<AgentService>())
+              AppGroup(dividerIndent: 60, children: [
+                AppRow(
+                  icon: Icons.privacy_tip_outlined,
+                  title: 'الخصوصية',
+                  subtitle: Get.find<AgentService>().privacyStrict.value
+                      ? 'Strict — API keys and tokens are masked before anything is sent to the cloud'
+                      : 'Normal — cloud requests are sent unchanged',
+                  trailing: Switch(
+                    value: Get.find<AgentService>().privacyStrict.value,
+                    onChanged: (v) =>
+                        Get.find<AgentService>().setPrivacyStrict(v),
+                  ),
+                  onTap: () {
+                    final agent = Get.find<AgentService>();
+                    agent.setPrivacyStrict(!agent.privacyStrict.value);
+                  },
+                ),
               ]),
             const SectionHeader('Extra guest tools'),
             if (Get.isRegistered<AgentService>())

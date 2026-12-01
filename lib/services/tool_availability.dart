@@ -1,0 +1,93 @@
+/// What the agent may actually use right now.
+///
+/// The model is only told about tools that are usable at the start of
+/// the run — a tool whose permission is off, whose pairing is missing,
+/// or whose guest is not ready is not listed in the prompt at all, so
+/// the model never calls a tool that does not exist. The snapshot is
+/// computed fresh at the start of every agent run ([AgentService.
+/// toolAvailability]) and never cached across runs; [executeTool]
+/// re-checks the same snapshot before running anything (defense in
+/// depth).
+class ToolAvailability {
+  /// The accessibility service is enabled (tap / clickText / swipe /
+  /// back / home / recents / dumpScreen).
+  final bool accessibility;
+
+  /// The phone is paired for wireless debugging (wirelessShell).
+  /// wirelessStatus stays listed even when unpaired — it is read-only
+  /// and tells the user how to pair.
+  final bool wirelessPaired;
+
+  /// The Linux guest is set up (guestShell / guestWrite / guestRead /
+  /// guestList / guestShare / guestWriteDocx, plus guestDownload /
+  /// guestSearch and backgroundShell when their toggles are on).
+  final bool guestReady;
+
+  /// The agent-memory toggle is on (remember).
+  final bool memoryEnabled;
+
+  /// The extra-guest-tools toggle is on (guestDownload, guestSearch).
+  final bool extraGuestTools;
+
+  /// The background-tasks toggle is on (backgroundShell).
+  final bool backgroundTasks;
+
+  const ToolAvailability({
+    this.accessibility = false,
+    this.wirelessPaired = false,
+    this.guestReady = false,
+    this.memoryEnabled = false,
+    this.extraGuestTools = false,
+    this.backgroundTasks = false,
+  });
+
+  /// Every tool available — for tests and for the "unknown tool"
+  /// message when the caller does not pass a snapshot.
+  factory ToolAvailability.all() => const ToolAvailability(
+        accessibility: true,
+        wirelessPaired: true,
+        guestReady: true,
+        memoryEnabled: true,
+        extraGuestTools: true,
+        backgroundTasks: true,
+      );
+
+  /// True when at least one action tool is available (wirelessStatus
+  /// is always listed, so it does not count here).
+  bool get anyActionTool => accessibility || wirelessPaired || guestReady;
+
+  /// The tool names the model may call, in prompt order. Used for the
+  /// "Unknown tool" message so it never names a hidden tool.
+  List<String> get toolNames {
+    final names = <String>[];
+    if (accessibility) {
+      names.addAll([
+        'tap',
+        'clickText',
+        'swipe',
+        'back',
+        'home',
+        'recents',
+        'dumpScreen',
+      ]);
+    }
+    names.add('wirelessStatus');
+    if (wirelessPaired) names.add('wirelessShell');
+    if (guestReady) {
+      names.addAll([
+        'guestShell',
+        'guestWrite',
+        'guestRead',
+        'guestList',
+        'guestShare',
+        'guestWriteDocx',
+      ]);
+    }
+    if (memoryEnabled) names.add('remember');
+    if (guestReady && extraGuestTools) {
+      names.addAll(['guestDownload', 'guestSearch']);
+    }
+    if (guestReady && backgroundTasks) names.add('backgroundShell');
+    return names;
+  }
+}

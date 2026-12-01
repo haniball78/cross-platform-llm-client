@@ -6,10 +6,15 @@ import '../core/constants.dart';
 /// Pure Dart — no Flutter, no GetX — unit-testable on its own.
 ///
 /// What the packet holds, in order:
-///   1. the system prompt (short, fixed; memory + session summary are
-///      appended only when the caller passes them),
-///   2. selected memory facts (at most [AppConstants.contextMaxMemoryFacts]),
-///   3. a one-paragraph session summary (passed in; empty until Phase 2),
+///   1. the system prompt (memory facts already ride in it — see
+///      AgentService.withMemory — plus the session summary when the
+///      caller passes one),
+///   2. optional extra memory facts passed as [selectedMemory]
+///      (at most [AppConstants.contextMaxMemoryFacts]; the recall
+///      path does not use this — facts go in through the system
+///      prompt, so they are never capped here),
+///   3. a one-paragraph session summary (passed in; empty when the
+///      session has none yet),
 ///   4. the last N turns (default [AppConstants.contextRecentTurns]),
 ///   5. only the last tool result (older ones are dropped, counted).
 ///
@@ -57,15 +62,15 @@ class ContextBuilder {
   /// Builds the budgeted packet for one model call.
   ///
   /// [history] is the full session/loop history (user + assistant
-  /// turns, no system message). [selectedMemory] and [sessionSummary]
-  /// are empty until the memory work of Phase 2 lands; the caps are
-  /// enforced whenever a caller passes them.
+  /// turns, no system message). [selectedMemory] is an optional extra
+  /// (capped at [maxMemoryFacts]); the recall path does not use it —
+  /// all facts ride in [systemPrompt] already, uncapped.
+  /// [sessionSummary] is appended when non-empty.
   static ContextPacket build({
     required String systemPrompt,
     required List<Map<String, String>> history,
     List<String> selectedMemory = const [],
     String sessionSummary = '',
-    String? lastToolResult,
     int recentTurns = AppConstants.contextRecentTurns,
     int maxMemoryFacts = AppConstants.contextMaxMemoryFacts,
     int maxToolResultChars = AppConstants.contextMaxToolResultChars,
@@ -86,13 +91,6 @@ class ContextBuilder {
       maxToolResultChars: maxToolResultChars,
     );
     final turns = List<Map<String, String>>.from(budgeted.turns);
-    if (lastToolResult != null && lastToolResult.trim().isNotEmpty) {
-      var result = lastToolResult.trim();
-      if (result.length > maxToolResultChars) {
-        result = '${result.substring(0, maxToolResultChars)}…[truncated]';
-      }
-      turns.add({'role': 'user', 'content': 'Tool result:\n$result'});
-    }
 
     final messages = <Map<String, String>>[
       {'role': 'system', 'content': system},

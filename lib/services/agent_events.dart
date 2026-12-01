@@ -14,7 +14,7 @@ import 'agent_plan.dart';
 
 /// Kinds of agent activity. The Inspector renders each kind with its
 /// own icon and colour.
-enum AgentEventKind { plan, thought, tool, verify, error, note }
+enum AgentEventKind { plan, tool, verify, error, note }
 
 /// One recorded moment of an agent run.
 class AgentEvent {
@@ -92,6 +92,30 @@ class AgentEventLog {
   AgentEvent? get lastPlan {
     for (var i = _events.length - 1; i >= 0; i--) {
       if (_events[i].kind == AgentEventKind.plan) return _events[i];
+    }
+    return null;
+  }
+
+  /// Phase 5 — the Inspector's Errors section: failed tool results
+  /// plus error-kind events, in recording order. A pure selection
+  /// over a list, so the widget and the tests share the rule.
+  static List<AgentEvent> failuresOf(List<AgentEvent> events) => events
+      .where((e) =>
+          (e.kind == AgentEventKind.tool && e.failed == true) ||
+          e.kind == AgentEventKind.error)
+      .toList();
+
+  /// Phase 5 — the verification outcome for one plan step: the
+  /// latest verify event for that 1-based step number, or null when
+  /// the step has not been verified yet. The Inspector's plan section
+  /// shows its details as the step's reason.
+  static AgentEvent? latestVerifyFor(List<AgentEvent> events, int step) {
+    for (var i = events.length - 1; i >= 0; i--) {
+      final event = events[i];
+      if (event.kind == AgentEventKind.verify &&
+          event.text.startsWith('Step $step ')) {
+        return event;
+      }
     }
     return null;
   }

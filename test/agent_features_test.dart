@@ -1,10 +1,18 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
+import 'package:hive/hive.dart';
 import 'package:privatelm/core/constants.dart';
 import 'package:privatelm/models/task_run.dart';
 import 'package:privatelm/services/agent_events.dart';
 import 'package:privatelm/services/agent_memory_service.dart';
+import 'package:privatelm/services/agent_service.dart';
 import 'package:privatelm/services/background_job.dart';
+import 'package:privatelm/services/context_builder.dart';
 import 'package:privatelm/services/guest_tools.dart';
+import 'package:privatelm/services/hive_service.dart';
+import 'package:privatelm/services/memory_facts.dart';
 
 void main() {
   group('AgentMemoryStore.addFact', () {
@@ -529,6 +537,147 @@ void main() {
       expect(run.goal, '');
       expect(run.status, TaskRunStatus.running);
       expect(run.steps, isEmpty);
+    });
+  });
+
+  group('AgentService.rememberToolLine', () {
+    test('the instruction is general, not preference-only', () {
+      // The memory fix: the instruction must cover ANY fact worth
+      // remembering — user, project, decision, preference,
+      // constraint — and explicitly tell the model to call the tool
+      // instead of only replying.
+      final line = AgentService.rememberToolLine(true);
+      expect(line, contains('"tool":"remember"'));
+      expect(line, contains('call this tool'));
+      expect(line, contains('instead of only replying'));
+      for (final kind in [
+        'project',
+        'decision',
+        'preference',
+        'constraint',
+      ]) {
+        expect(line, contains(kind));
+      }
+      // Nothing is saved automatically — the line instructs, the
+      // model still decides.
+      expect(line, isNot(contains('automatic')));
+    });
+
+    test('absent when memory is off', () {
+      expect(AgentService.rememberToolLine(false), isEmpty);
+    });
+  });
+
+  group('memory end to end (remember → retrieve → prompt)', () {
+    late Directory dir;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('memory_e2e_test');
+      Hive.init(dir.path);
+      final hive = await HiveService().init();
+      Get.put(hive);
+      Get.put(AgentMemoryService());
+    });
+
+    tearDown(() async {
+      Get.reset();
+      await Hive.deleteFromDisk();
+      await dir.delete(recursive: true);
+    });
+
+    test('a remembered fact is in the next run prompt, all facts',
+        () async {
+      final memory = Get.find<AgentMemoryService>();
+      final agent = AgentService();
+
+      // The model calls the remember tool…
+      final result = await agent.executeTool({
+        'tool': 'remember',
+        'fact': 'the user likes tea',
+      });
+      expect(result, startsWith('Remembered:'));
+      expect(memory.facts, contains('the user likes tea'));
+
+      // …a project fact stores with its type…
+      final saved = await memory.remember(
+        'the project uses SQLite for storage',
+        type: MemoryFactType.project,
+      );
+      expect(saved, isTrue);
+      expect(memory.factObjects.last.type, MemoryFactType.project);
+
+      // …and the next agent run's system prompt carries ALL stored
+      // facts — no ranking, no subset, no query needed.
+      final prompt = AgentService.withMemory('sys', memory);
+      expect(prompt, contains('What you remember:'));
+      expect(prompt, contains('the user likes tea'));
+      expect(prompt, contains('the project uses SQLite for storage'));
+
+      // …and the same prompt is what plain chat builds: a fact saved
+      // in one run is answerable from in a later run.
+      final packet = ContextBuilder.build(
+        systemPrompt: prompt,
+        history: const [],
+      );
+      expect(packet.systemPrompt, contains('the user likes tea'));
+      expect(packet.systemPrompt,
+          contains('the project uses SQLite for storage'));
+    });
+
+    test('more than seven facts are all injected, no cap', () async {
+      final memory = Get.find<AgentMemoryService>();
+      for (var i = 0; i < 10; i++) {
+        await memory.remember('fact number $i');
+      }
+      expect(memory.facts.length, 10);
+      final prompt = AgentService.withMemory('sys', memory);
+      for (var i = 0; i < 10; i++) {
+        expect(prompt, contains('fact number $i'));
+      }
+    });
+
+    test('memory off injects nothing', () async {
+      final memory = Get.find<AgentMemoryService>();
+      await memory.remember('the user likes tea');
+      await memory.setEnabled(false);
+      expect(AgentService.withMemory('sys', memory), 'sys');
+    });
+
+    test('remember is rejected with a clear message when off',
+        () async {
+      final memory = Get.find<AgentMemoryService>();
+      final agent = AgentService();
+      await memory.setEnabled(false);
+
+      final result = await agent.executeTool({
+        'tool': 'remember',
+        'fact': 'the project uses SQLite for storage',
+      });
+      expect(result, contains('Agent memory is off'));
+      expect(memory.facts, isEmpty);
+    });
+
+    test('the session summary reaches the prompt packet', () async {
+      final memory = Get.find<AgentMemoryService>();
+      await memory.updateSummary(
+        sessionId: 's1',
+        recentTurns: const [
+          {'role': 'user', 'content': 'Create notes.md'},
+          {'role': 'assistant', 'content': 'Done'},
+        ],
+        completedSteps: const ['Create notes.md'],
+      );
+
+      final summary = memory.summaryTextFor('s1');
+      expect(summary, contains('Create notes.md'));
+
+      final packet = ContextBuilder.build(
+        systemPrompt: 'sys',
+        history: const [],
+        sessionSummary: summary,
+      );
+      expect(packet.systemPrompt, contains('Session summary:'));
+      expect(packet.systemPrompt, contains('Create notes.md'));
     });
   });
 }

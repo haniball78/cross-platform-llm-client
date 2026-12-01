@@ -3,9 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../models/chat_message.dart';
+import '../utils/agent_card_parser.dart';
+import '../utils/file_marker.dart';
 import '../utils/thought_parser.dart';
 import 'attachment_preview.dart';
 import 'image_viewer.dart';
+import 'shared_file_card.dart';
 import 'thought_disclosure.dart';
 import '../core/haptics.dart';
 
@@ -32,7 +35,14 @@ class ChatBubble extends StatelessWidget {
 
     final thoughtParts = splitThoughtTags(_cleanAssistantText(visibleContent));
     final answerContent = thoughtParts.answer.trim();
-    return _buildAssistant(context, isDark, thoughtParts, answerContent);
+    // A guestShare result carries [FILE:…] markers: strip them from
+    // the displayed text and render each one as a file card instead,
+    // so "bring me the file" shows the file in the chat. Plain text
+    // without markers renders exactly as before.
+    final sharedFiles = parseFileMarkers(answerContent);
+    final cleanAnswer = stripFileMarkers(answerContent);
+    return _buildAssistant(
+        context, isDark, thoughtParts, cleanAnswer, sharedFiles);
   }
 
   // ── User: compact neutral bubble on the right ──
@@ -106,7 +116,8 @@ class ChatBubble extends StatelessWidget {
 
   // ── Assistant: full-width text, no bubble, quiet actions underneath ──
   Widget _buildAssistant(BuildContext context, bool isDark,
-      ThoughtParts thoughtParts, String answerContent) {
+      ThoughtParts thoughtParts, String answerContent,
+      [List<SharedFileInfo> sharedFiles = const []]) {
     final muted = Theme.of(context).hintColor;
     final meta = <String>[
       if (message.tokensPerSec != null && message.tokensPerSec! > 0)
@@ -114,6 +125,9 @@ class ChatBubble extends StatelessWidget {
       if (message.imageGenDurationMs != null && message.imageGenDurationMs! > 0)
         _formatGenTime(message.imageGenDurationMs!),
     ];
+    // Phase 5: a plan/step progress line renders as a task card, not
+    // raw text. Anything else renders exactly as before.
+    final agentCard = parseAgentCard(answerContent);
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -123,12 +137,15 @@ class ChatBubble extends StatelessWidget {
             durationSeconds: message.thoughtDurationSeconds,
             styleSheet: _thoughtMarkdownStyle(context),
           ),
-        if (answerContent.isNotEmpty)
+        if (agentCard != null)
+          _AgentCard(data: agentCard, isDark: isDark)
+        else if (answerContent.isNotEmpty)
           MarkdownBody(
             data: answerContent,
             selectable: true,
             styleSheet: answerStyle(context),
           ),
+        for (final file in sharedFiles) SharedFileCard(file: file),
         if (message.fileName != null) ...[
           const SizedBox(height: 10),
           AttachmentPreview(
@@ -336,6 +353,150 @@ class ChatBubble extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Phase 5 — a plan or step-progress line as a card, not raw text.
+///
+/// Plan card: header + numbered steps. Step card: one compact status
+/// row (done ✓ / failed ✗ / retrying ↻) with the step text.
+class _AgentCard extends StatelessWidget {
+  final AgentCardData data;
+  final bool isDark;
+
+  const _AgentCard({required this.data, required this.isDark});
+
+  @override
+  Widget build(BuildContext context) {
+    if (data.kind == AgentCardKind.plan) return _planCard(context);
+    return _stepRow(context);
+  }
+
+  Widget _planCard(BuildContext context) {
+    final steps = data.steps;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1C1C1E) : const Color(0xFFF6F6F8),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.08)
+              : Colors.black.withValues(alpha: 0.06),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            const Icon(Icons.list_alt_rounded,
+                size: 16, color: Color(0xFFAF52DE)),
+            const SizedBox(width: 8),
+            Text(
+              'Plan',
+              style: GoogleFonts.inter(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: Theme.of(context).colorScheme.onSurface,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              '${steps.length} ${steps.length == 1 ? 'step' : 'steps'}',
+              style: GoogleFonts.inter(
+                fontSize: 12.5,
+                color: Theme.of(context).hintColor,
+              ),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          for (var i = 0; i < steps.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 18,
+                    child: Text(
+                      '${i + 1}.',
+                      style: GoogleFonts.inter(
+                        fontSize: 13.5,
+                        color: Theme.of(context).hintColor,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      steps[i],
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 13.5,
+                        height: 1.4,
+                        color: Theme.of(context).colorScheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _stepRow(BuildContext context) {
+    final (icon, color, label) = switch (data.kind) {
+      AgentCardKind.stepDone => (
+          Icons.check_rounded,
+          const Color(0xFF34C759),
+          'Step ${data.stepIndex} done',
+        ),
+      AgentCardKind.stepFailed => (
+          Icons.close_rounded,
+          const Color(0xFFFF3B30),
+          'Step ${data.stepIndex} failed',
+        ),
+      AgentCardKind.stepRetry => (
+          Icons.refresh_rounded,
+          const Color(0xFF0A84FF),
+          'Step ${data.stepIndex} failed — retrying',
+        ),
+      AgentCardKind.plan => (
+          Icons.list_alt_rounded,
+          const Color(0xFFAF52DE),
+          'Plan',
+        ),
+    };
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 16, color: color),
+        const SizedBox(width: 8),
+        Expanded(
+          child: RichText(
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            text: TextSpan(
+              style: GoogleFonts.inter(
+                fontSize: 13.5,
+                height: 1.4,
+                color: Theme.of(context).colorScheme.onSurface,
+              ),
+              children: [
+                TextSpan(
+                  text: '$label: ',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                TextSpan(text: data.stepText ?? ''),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
