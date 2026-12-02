@@ -665,6 +665,26 @@ object GuestSession {
         }
     }
 
+    /**
+     * Raw bytes of a guest file, or null when the path escapes the
+     * guest, the file is missing/unreadable, or it is over the
+     * 100 KB one-call cap (same cap as [writeFileBytes]). Text reads
+     * go through [readFile]; this is for binary files the Dart side
+     * decodes itself — a .docx is a ZIP, and decoding its bytes as
+     * UTF-8 text (what [readFile] does) hands the model binary
+     * garbage it cannot use.
+     */
+    fun readFileBytes(context: Context, guestPath: String): ByteArray? {
+        val file = resolveGuestPath(context, guestPath) ?: return null
+        if (!file.isFile) return null
+        return try {
+            if (file.length() > MAX_WRITE_BYTES) return null
+            file.readBytes()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun listDir(context: Context, guestPath: String): String {
         val dir = resolveGuestPath(context, guestPath)
             ?: return "guestList failed: path escapes the guest ($guestPath)"

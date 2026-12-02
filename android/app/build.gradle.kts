@@ -78,10 +78,29 @@ android {
                 storeFile = file(keystoreProperties.getProperty("storeFile"))
                 storePassword = keystoreProperties.getProperty("storePassword")
             }
+            // Debug builds use the SAME upload key when key.properties
+            // exists, so the debug signature is stable across CI
+            // runners. AGP's default debug keystore is generated fresh
+            // on every runner, so every CI debug APK had a different
+            // signature and could not install over the previous one.
+            // Without key.properties (local dev) the pre-existing
+            // debug config keeps AGP's default debug keystore.
+            getByName("debug").apply {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+            }
         }
     }
 
     buildTypes {
+        debug {
+            // Explicitly the debug signing config: the upload key when
+            // key.properties exists, AGP's default debug keystore
+            // otherwise (the same as not declaring this block).
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")

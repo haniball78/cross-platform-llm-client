@@ -63,6 +63,91 @@ class GuestDocx {
     return buffer.toString();
   }
 
+  /// Extracts the readable text of a .docx file, or null when [bytes]
+  /// are not a valid .docx or hold no readable text.
+  ///
+  /// A .docx is a ZIP: the words live in word/document.xml as
+  /// `<w:t>` runs inside `<w:p>` paragraphs. The text is returned
+  /// one line per paragraph (empty paragraphs stay empty lines), with
+  /// XML entities unescaped. Tabs and line-breaks inside a run are
+  /// dropped — the words are what the reader needs.
+  ///
+  /// Returns null — never a binary dump — when the archive cannot be
+  /// read, document.xml is missing, or it holds no `<w:t>` runs: the
+  /// caller reports that as a failed read instead of handing the
+  /// model raw ZIP bytes (which it cannot use and which the loop
+  /// would wrongly mark "done"). Never throws.
+  static String? extractText(Uint8List bytes) {
+    try {
+      final archive = ZipDecoder().decodeBytes(bytes);
+      ArchiveFile? doc;
+      for (final file in archive.files) {
+        if (file.name == 'word/document.xml') {
+          doc = file;
+          break;
+        }
+      }
+      if (doc == null) return null;
+      final xml = utf8.decode(doc.content as List<int>);
+      final paragraphPattern =
+          RegExp(r'<w:p(?:\s[^>]*)?>(.*?)</w:p>|<w:p\s*/>', dotAll: true);
+      final runPattern = RegExp(r'<w:t[^>]*>([^<]*)</w:t>');
+      final paragraphs = <String>[];
+      for (final match in paragraphPattern.allMatches(xml)) {
+        final inner = match.group(1);
+        if (inner == null) {
+          // Self-closing <w:p/> — an empty paragraph.
+          paragraphs.add('');
+          continue;
+        }
+        final text = runPattern
+            .allMatches(inner)
+            .map((m) => _unescape(m.group(1)!))
+            .join();
+        paragraphs.add(text);
+      }
+      // Drop trailing empty paragraphs (Word pads documents with
+      // them); keep inner empties — they are real blank lines.
+      while (paragraphs.isNotEmpty && paragraphs.last.trim().isEmpty) {
+        paragraphs.removeLast();
+      }
+      final text = paragraphs.join('\n');
+      if (text.trim().isEmpty) return null;
+      return text;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Single-pass XML unescape: named entities plus numeric
+  /// character references (&#65; and &#x41;). One pass on purpose —
+  /// `&amp;#65;` means the literal text "&#65;", not 'A'.
+  static String _unescape(String text) {
+    return text.replaceAllMapped(
+      RegExp(r'&(amp|lt|gt|quot|apos|#\d+|#x[0-9A-Fa-f]+);'),
+      (m) {
+        final ref = m.group(1)!;
+        switch (ref) {
+          case 'amp':
+            return '&';
+          case 'lt':
+            return '<';
+          case 'gt':
+            return '>';
+          case 'quot':
+            return '"';
+          case 'apos':
+            return "'";
+          default:
+            final code = ref.startsWith('#x')
+                ? int.parse(ref.substring(2), radix: 16)
+                : int.parse(ref.substring(1));
+            return String.fromCharCode(code);
+        }
+      },
+    );
+  }
+
   /// Builds the .docx bytes for [title] + [paragraphs]. Never throws
   /// for empty input — a document with no text is still a valid docx.
   static Uint8List buildDocxBytes({

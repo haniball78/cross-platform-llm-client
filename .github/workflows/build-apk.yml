@@ -100,16 +100,16 @@ jobs:
           echo "$(dirname "$GLSLC")" >> "$GITHUB_PATH"
           echo "VULKAN_SDK=$(dirname "$(dirname "$GLSLC")")" >> "$GITHUB_ENV"
       - run: flutter pub get
-      - run: flutter build apk --debug
-      - name: Upload debug APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug
-          path: build/app/outputs/flutter-apk/app-debug.apk
-      # Signed release build: the upload keystore lives in repo secrets
-      # (ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
+      # Signing setup (debug AND release): the upload keystore lives in
+      # repo secrets (ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
       # ANDROID_KEY_ALIAS) — never in the repo. key.properties is written
-      # fresh on every run and never committed.
+      # fresh on every run and never committed. This must run BEFORE
+      # `flutter build apk --debug`: debug builds are signed with the
+      # same upload key so the debug signature is stable across CI
+      # runners (AGP's default debug keystore is generated fresh on
+      # every runner, so each CI debug APK had a different signature
+      # and could not install over the previous one). The release build
+      # reuses the same files.
       - name: Set up release signing
         run: |
           S="${{ secrets.ANDROID_KEYSTORE_BASE64 }}"
@@ -124,6 +124,12 @@ jobs:
           keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
           storeFile=upload-keystore.jks
           EOF
+      - run: flutter build apk --debug
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: build/app/outputs/flutter-apk/app-debug.apk
       - run: flutter build apk --release
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4

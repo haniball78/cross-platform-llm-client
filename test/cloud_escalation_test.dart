@@ -464,9 +464,11 @@ void main() {
             'Create notes.md with the shopping list and then share it',
         systemPrompt: 'sys',
       );
-      // The original broken reply is the final text — the loop did
-      // not crash, loop forever, or invent a plan.
-      expect(result.finalText, contains('"steps"'));
+      // The cut-off fragment is never shown as the final answer: the
+      // loop retries once for the complete plan (the cut-off safety
+      // net) and the coherent retry answer becomes the final text —
+      // still no cloud call, no crash, no invented plan.
+      expect(result.finalText, 'Done.');
       expect(cloud.calls, 0);
     });
 

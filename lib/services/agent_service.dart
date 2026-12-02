@@ -8,6 +8,7 @@ import '../core/constants.dart';
 import '../core/redact.dart';
 import '../models/task_run.dart';
 import '../utils/file_marker.dart';
+import '../utils/thought_parser.dart';
 import 'agent_events.dart';
 import 'agent_memory_service.dart';
 import 'agent_plan.dart';
@@ -84,6 +85,21 @@ class AgentService extends GetxService {
 
   /// Max tool rounds per user message.
   static const maxToolRounds = 20;
+
+  /// Reply budget for one tool call or a short answer: 320 tokens is
+  /// plenty for a single JSON tool call.
+  static const stepReplyMaxTokens = 320;
+
+  /// Reply budget for a plan (probe or plan-done answer): a 5-step
+  /// JSON plan with doneWhen + toolHint runs past 320 tokens.
+  /// 2026-12-02, live on Gemma: a 6-step plan reply was cut
+  /// mid-sentence at 1069 chars — the 320-token cap truncated it
+  /// before the closing fence, so tryParseJson could never parse it
+  /// and the fragment reached the user as raw text. No Hive save cap
+  /// exists (messages over 1000 chars save fine) — the cut was at
+  /// generation, not at save. Plan replies get 640; step replies
+  /// stay at 320.
+  static const planReplyMaxTokens = 640;
 
   /// 'both' | 'local' | 'cloud'. Default 'both'.
   final brainMode = 'both'.obs;
@@ -509,6 +525,9 @@ class AgentService extends GetxService {
     // the one-line summary it collapses to once the next step runs.
     int? rawResultIndex;
     String? rawResultSummary;
+    // A cut-off plan fragment gets exactly one retry per run (see the
+    // safety net below the adoption block) — never one per round.
+    var cutOffPlanRetried = false;
 
     for (var round = 1; round <= maxToolRounds; round++) {
       if (shouldStop?.call() == true) {
@@ -538,6 +557,13 @@ class AgentService extends GetxService {
         systemPrompt: _toolsSystemPrompt(effectiveSystemPrompt, availability),
         history: messages,
         sessionSummary: summaryText,
+        // A reply that may carry a plan (the round-1 probe, or the
+        // plan-done answer after a finished plan) gets the plan
+        // budget — a multi-step JSON plan does not fit in 320 tokens.
+        // A mid-plan step reply is one short tool call: 320 is plenty.
+        maxTokens: (plan == null || plan.isComplete)
+            ? planReplyMaxTokens
+            : stepReplyMaxTokens,
       );
       if (shouldStop?.call() == true) {
         stopped = true;
@@ -589,26 +615,65 @@ class AgentService extends GetxService {
               AgentEvent(kind: AgentEventKind.note, text: note));
         }
       }
-      final replyText = effectiveReply.text;
-      final replyBrain = effectiveReply.brain;
+      var replyText = effectiveReply.text;
+      var replyBrain = effectiveReply.brain;
       // Plan adoption: a usable plan switches the loop to plan mode;
       // anything else falls through to the free-form handling. The
-      // round-1 probe asks for the plan, but a JSON plan in any later
-      // round is adopted too — a JSON plan must never reach the user
-      // as raw text. Strict JSON first, then the existing PLAN: text
-      // path on round 1 only (a numbered list in a later reply is a
-      // text answer, not a plan). A malformed JSON plan never crashes
-      // the loop, it just falls back to text.
-      // A finished plan does not block the next one: when the model
-      // answers the plan-done prompt with a new plan, it is adopted
-      // the same way, so a request with several parts runs plan after
-      // plan until the model answers in plain text. The 5-step cap
-      // stays: big requests are handled by successive plans, not
-      // longer ones.
+      // round-1 probe asks for the plan, but a plan in any later
+      // round is adopted too — a plan must never reach the user as
+      // raw text. Strict JSON first, then the PLAN: text path, both
+      // under the same gate (no plan yet, or the previous one is
+      // complete): a numbered list while a plan is still running is
+      // NOT adopted — that guard is the outer condition, not the
+      // round number. Live proof 2026-12-02: after a 1-step read
+      // plan finished, the model's 7-step PLAN: text reply was
+      // displayed raw and the run ended, because text parse was
+      // round-1-only. A malformed plan never crashes the loop, it
+      // just falls back to text.
       if ((plan == null || plan.isComplete) &&
           smartPlanningEnabled.value) {
-        final parsed = AgentPlan.tryParseJson(replyText) ??
-            (round == 1 ? AgentPlan.parse(replyText) : null);
+        var parsed = AgentPlan.tryParseJson(replyText) ??
+            AgentPlan.parse(replyText);
+        // Cut-off plan safety net: a reply that visibly tried to be
+        // a plan but was cut off mid-write (goal/fence present, no
+        // closing fence, unparseable — live proof 2026-12-02, a
+        // 1069-char JSON plan ending mid-sentence) gets exactly one
+        // retry for the complete plan, shorter. The fragment itself
+        // is never shown to the user: a coherent retry replaces it,
+        // and a second cut-off becomes a short honest note.
+        if (parsed == null &&
+            _looksLikeCutOffPlan(replyText) &&
+            !cutOffPlanRetried) {
+          cutOffPlanRetried = true;
+          final retryReply = await askModel(
+            prompt: '$lastUserText\n\nYour plan reply was cut off '
+                'before it finished. Reply with the complete plan as '
+                'JSON, shorter: at most 5 steps, short titles, no '
+                'other text.',
+            systemPrompt:
+                _toolsSystemPrompt(effectiveSystemPrompt, availability),
+            history: messages,
+            sessionSummary: summaryText,
+            maxTokens: planReplyMaxTokens,
+          );
+          parsed = AgentPlan.tryParseJson(retryReply.text) ??
+              AgentPlan.parse(retryReply.text);
+          if (parsed != null) {
+            replyText = retryReply.text;
+            replyBrain = retryReply.brain;
+          } else if (!_looksLikeCutOffPlan(retryReply.text)) {
+            // Coherent retry (a tool call or plain text) — use it as
+            // this round's reply instead of the discarded fragment.
+            replyText = retryReply.text;
+            replyBrain = retryReply.brain;
+          } else {
+            // Cut off twice: say so plainly instead of showing a
+            // fragment of JSON as the final answer.
+            replyText = 'I started a plan for this but the reply was '
+                'cut off twice — please ask again in smaller parts.';
+            replyBrain = retryReply.brain;
+          }
+        }
         if (parsed != null) {
           // Fold the finished plan's steps into the run totals
           // before it is replaced, so the session summary at the end
@@ -662,6 +727,21 @@ class AgentService extends GetxService {
         tool: name,
         round: round,
       ));
+      // Sequential thinking: a step reply may carry a short <think>
+      // block before its tool call. Surface it as its own visible
+      // line, so the chat shows it in a ThoughtDisclosure whose
+      // preview follows the current step — the think is never pasted
+      // into the tool result or the final answer. An unclosed think
+      // block is not emitted: it would swallow the tool call.
+      if (plan != null) {
+        final stepThinkParts = splitThoughtTags(replyText);
+        final stepThink = stepThinkParts.thought.trim();
+        if (stepThinkParts.hasThought && !stepThinkParts.isThinking) {
+          final thinkLine = '<think>$stepThink</think>';
+          toolUses.add(thinkLine);
+          onToolUse?.call(thinkLine);
+        }
+      }
       final result = await executeTool(call, availability: availability);
       final toolDurationMs =
           DateTime.now().difference(toolStartedAt).inMilliseconds;
@@ -924,6 +1004,18 @@ class AgentService extends GetxService {
   /// failed attempt (one retry max — the loop enforces the cap).
   /// A JSON plan's toolHint is appended as a suggestion, never an
   /// order — the model still picks the tool.
+  /// Sequential thinking: instead of one big upfront think, the model
+  /// thinks briefly per step — what this step needs, and what the
+  /// previous step's result showed — before acting. The think stays
+  /// short (1–2 sentences) so the step reply stays a tool call, not
+  /// an essay; the loop surfaces each step's think as its own chat
+  /// line, so the ThoughtDisclosure preview follows the current step.
+  /// The plan-probe prompt is untouched: it keeps its short upfront
+  /// think for the plan itself.
+  static const _stepThinkLine =
+      ' First think briefly (1–2 sentences inside <think>…</think>): '
+      'what does this step need, and what did the previous step show?';
+
   String _planStepPrompt(AgentPlan plan, {String? failedSummary}) {
     final step = plan.current!;
     final n = plan.currentIndex + 1;
@@ -934,10 +1026,11 @@ class AgentService extends GetxService {
       return 'Step $n of ${plan.steps.length} ("${step.text}") — the last '
           'attempt failed: $failedSummary. Do not repeat the exact failed '
           'call — change the command or use a different tool, then try '
-          'once more.$hint';
+          'once more.$_stepThinkLine$hint';
     }
-    return 'Step $n of ${plan.steps.length}: "${step.text}". Reply with '
-        'exactly one JSON tool call for this step, no other text.$hint';
+    return 'Step $n of ${plan.steps.length}: "${step.text}".'
+        '$_stepThinkLine Then reply with exactly one JSON tool call for '
+        'this step, no other text.$hint';
   }
 
   /// Prompt once every step is done or failed: a new plan when parts
@@ -957,14 +1050,14 @@ class AgentService extends GetxService {
       return '${plan.steps.length} plan steps are done ($done succeeded, '
           '${plan.steps.length - done} failed: $failed). If parts of the '
           'request remain, reply with a new short plan (at most 5 steps) '
-          'as JSON like before. Otherwise reply with your final answer '
-          'as plain text, naming the steps that failed and what went '
-          'wrong with each.';
+          'as JSON like before (or as PLAN: text). Otherwise reply with '
+          'your final answer as plain text, naming the steps that failed '
+          'and what went wrong with each.';
     }
     return 'All ${plan.steps.length} plan steps are done ($done '
         'succeeded). If parts of the request remain, reply with a new '
-        'short plan (at most 5 steps) as JSON like before. Otherwise '
-        'reply with your final answer as plain text.';
+        'short plan (at most 5 steps) as JSON like before (or as PLAN: '
+        'text). Otherwise reply with your final answer as plain text.';
   }
 
   // ── Brain: local first, cloud on failure ──────────────────────────
@@ -1010,6 +1103,7 @@ class AgentService extends GetxService {
     required String systemPrompt,
     List<Map<String, String>>? history,
     String sessionSummary = '',
+    int maxTokens = stepReplyMaxTokens,
   }) async {
     final mode = brainMode.value;
     // Phase 1: the model sees the budgeted packet — last N turns plus
@@ -1027,7 +1121,9 @@ class AgentService extends GetxService {
     final budgetedHistory = packet.turns;
     if (mode == 'cloud') {
       return _BrainReply(
-          'cloud', await _askCloud(prompt, budgetedSystem, budgetedHistory));
+          'cloud',
+          await _askCloud(prompt, budgetedSystem, budgetedHistory,
+              maxTokens: maxTokens));
     }
     if (_hasLocalModel) {
       // Phase 6: a packet that no longer fits the local window goes
@@ -1043,10 +1139,12 @@ class AgentService extends GetxService {
         localContextSize: _localContextSize,
       );
       if (windowDecision.escalate) {
-        final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory);
+        final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory,
+            maxTokens: maxTokens);
         return _BrainReply('cloud', cloud, true);
       }
-      final reply = await _askLocal(prompt, budgetedSystem, budgetedHistory);
+      final reply =
+          await _askLocal(prompt, budgetedSystem, budgetedHistory, maxTokens: maxTokens);
       if (mode == 'local') return _BrainReply('local', reply);
       if (_looksLikeToolCall(reply) && _parseToolCall(reply) == null) {
         final retry = await _askLocal(
@@ -1069,7 +1167,8 @@ class AgentService extends GetxService {
           localContextSize: _localContextSize,
         );
         if (!jsonDecision.escalate) return _BrainReply('local', retry);
-        final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory);
+        final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory,
+            maxTokens: maxTokens);
         return _BrainReply('cloud', cloud, true);
       }
       return _BrainReply('local', reply);
@@ -1080,7 +1179,8 @@ class AgentService extends GetxService {
         'ERROR: No local model loaded. Load a GGUF or LiteRT-LM model first.',
       );
     }
-    final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory);
+    final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory,
+        maxTokens: maxTokens);
     return _BrainReply('cloud', cloud, true);
   }
 
@@ -1090,17 +1190,20 @@ class AgentService extends GetxService {
   }
 
   /// The already-loaded local model, same path the chat uses.
+  /// [maxTokens] is the reply budget: 320 for a single tool call,
+  /// 640 ([planReplyMaxTokens]) for a reply that may carry a plan.
   Future<String> _askLocal(
     String prompt,
     String systemPrompt,
-    List<Map<String, String>>? history,
-  ) {
+    List<Map<String, String>>? history, {
+    int maxTokens = stepReplyMaxTokens,
+  }) {
     return Get.find<InferenceService>().generate(
       prompt: prompt,
       systemPrompt: systemPrompt,
       conversationHistory: history,
       source: 'agent',
-      maxTokens: 320,
+      maxTokens: maxTokens,
     );
   }
 
@@ -1115,7 +1218,7 @@ class AgentService extends GetxService {
     String prompt,
     String systemPrompt,
     List<Map<String, String>>? history, {
-    int maxTokens = 320,
+    int maxTokens = stepReplyMaxTokens,
   }) async {
     if (!Get.isRegistered<CloudService>()) {
       return 'ERROR: Cloud service is not available on this build.';
@@ -1197,6 +1300,9 @@ class AgentService extends GetxService {
       systemPrompt: systemPrompt,
       history: history,
       sessionSummary: sessionSummary,
+      // A plan retry is a plan reply: it needs the plan budget, or
+      // it gets cut off the same way the first attempt was.
+      maxTokens: planReplyMaxTokens,
     );
     final retryParsed =
         AgentPlan.tryParseJson(retry.text) ?? AgentPlan.parse(retry.text);
@@ -1224,6 +1330,7 @@ class AgentService extends GetxService {
       '$lastUserText\n\n$_planProbeInstruction',
       systemPrompt,
       history,
+      maxTokens: planReplyMaxTokens,
     );
     final cloudParsed =
         AgentPlan.tryParseJson(cloudText) ?? AgentPlan.parse(cloudText);
@@ -1239,6 +1346,25 @@ class AgentService extends GetxService {
     return t.contains('PLAN:') ||
         t.contains('"steps"') ||
         (t.startsWith('{') && t.contains('"goal"'));
+  }
+
+  /// True when the reply looks like a plan that was cut off
+  /// mid-write: it visibly tried to be a plan (a ```json fence, or
+  /// a "goal" object with a brace) but it does not parse and has no
+  /// closing fence. The brace requirement keeps a plain-text answer
+  /// that merely mentions "goal" in quotes from triggering a plan
+  /// retry. A complete but malformed plan is NOT cut off — it gets
+  /// no retry, it just falls back to text like before. Live proof
+  /// 2026-12-02: a 1069-char JSON plan ending mid-sentence, no
+  /// closing fence — the 320-token budget had truncated it.
+  bool _looksLikeCutOffPlan(String text) {
+    final t = text.trim();
+    final planLike = t.startsWith('```json') ||
+        (t.contains('"goal"') && t.contains('{'));
+    if (!planLike) return false;
+    if (AgentPlan.tryParseJson(t) != null) return false;
+    if (t.startsWith('```') && t.indexOf('```', 3) > 3) return false;
+    return true;
   }
 
   // ── Phase 6 — cloud verify / summarise on demand ────────────────
@@ -1379,7 +1505,8 @@ class AgentService extends GetxService {
         '{"tool":"guestWrite","path":"notes.md","content":"..."} — writes '
         'a file (max 100 KB per call, creates parent dirs); relative '
         'paths live under /home/agent;\n'
-        '{"tool":"guestRead","path":"notes.md"} — reads a file;\n'
+        '{"tool":"guestRead","path":"notes.md"} — reads a file as '
+        'text; Word (.docx) files come back as their extracted text;\n'
         '{"tool":"guestList","path":"/home/agent"} — lists a directory.\n'
         '{"tool":"guestShare","path":"notes.md"} — copies a guest file '
         'to the phone\'s Downloads/PrivateLM folder and shows it as a '
@@ -2126,6 +2253,16 @@ class AgentService extends GetxService {
     if (normalized.isEmpty) {
       return 'guestRead failed: path escapes the guest ($path)';
     }
+    // A Word file is a ZIP, not text: reading it through the text
+    // path decodes its bytes as UTF-8 and hands the model binary
+    // garbage ([Content_Types].xml + control characters) that it
+    // cannot use — and the loop marked that step "done" (live proof
+    // 2026-12-02). Word files go through the byte path and come
+    // back as their extracted text; when nothing readable comes
+    // out, that is a failed read, never a success.
+    if (normalized.toLowerCase().endsWith('.docx')) {
+      return _guestReadDocx(normalized);
+    }
     final out = await _callString('agentGuestRead', {'path': normalized});
     if (out.isEmpty || out.startsWith('guestRead failed')) {
       _logToolFailure(
@@ -2134,6 +2271,43 @@ class AgentService extends GetxService {
       );
     }
     return out.isEmpty ? 'guestRead failed: no output' : out;
+  }
+
+  /// Reads a .docx as its extracted text (see [GuestDocx.extractText]).
+  /// The first line always says 'guestRead failed: …' when nothing
+  /// readable comes back, so looksFailed marks the step failed
+  /// instead of done.
+  Future<String> _guestReadDocx(String normalized) async {
+    // Same cap as the native text read (GuestSession.MAX_OUTPUT_CHARS).
+    const maxChars = 4000;
+    String fail(String reason) {
+      _logToolFailure('guestRead failed: $reason',
+          details: 'path: ${_short(normalized)}');
+      return 'guestRead failed: $reason';
+    }
+
+    final out =
+        await _callString('agentGuestReadBytes', {'path': normalized});
+    if (out.isEmpty) return fail('no output');
+    if (out.startsWith('guestRead failed')) {
+      return fail(
+          out.substring('guestRead failed:'.length).trim());
+    }
+    final Uint8List bytes;
+    try {
+      bytes = base64Decode(out);
+    } catch (_) {
+      return fail('the phone returned unreadable data');
+    }
+    final text = GuestDocx.extractText(bytes);
+    if (text == null) {
+      return fail('$normalized is a Word document but no readable text '
+          'could be extracted from it');
+    }
+    if (text.length > maxChars) {
+      return '${text.substring(0, maxChars)}\n[output truncated]';
+    }
+    return text;
   }
 
   Future<String> guestList(String path) async {

@@ -388,6 +388,21 @@ class MainActivity : FlutterActivity() {
                 }
                 return@setMethodCallHandler
             }
+            if (call.method == "agentGuestReadBytes") {
+                val path = call.argument<String>("path").orEmpty()
+                thread {
+                    val bytes = GuestSession.readFileBytes(this, path)
+                    val output = if (bytes == null) {
+                        "guestRead failed: not found, unreadable, or over "
+                            "100 KB ($path)"
+                    } else {
+                        android.util.Base64.encodeToString(
+                            bytes, android.util.Base64.DEFAULT)
+                    }
+                    mainHandler.post { result.success(output) }
+                }
+                return@setMethodCallHandler
+            }
             if (call.method == "agentGuestList") {
                 val path = call.argument<String>("path").orEmpty()
                 thread {

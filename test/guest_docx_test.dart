@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -97,6 +98,57 @@ void main() {
           .allMatches(xml)
           .length, 1);
       expect(xml, contains('line two'));
+    });
+  });
+
+  group('GuestDocx.extractText', () {
+    test('round-trips a document built by buildDocxBytes', () {
+      final bytes = GuestDocx.buildDocxBytes(
+        title: 'AI Report',
+        paragraphs: ['First paragraph', 'Second paragraph'],
+      );
+      final text = GuestDocx.extractText(bytes);
+      expect(text, isNotNull);
+      expect(text, 'AI Report\nFirst paragraph\nSecond paragraph');
+    });
+
+    test('keeps paragraph order and empty paragraphs as blank lines',
+        () {
+      final bytes = GuestDocx.buildDocxBytes(
+        title: '',
+        paragraphs: ['One', '', 'Three'],
+      );
+      final text = GuestDocx.extractText(bytes);
+      expect(text, 'One\n\nThree');
+    });
+
+    test('unescapes XML entities', () {
+      final bytes = GuestDocx.buildDocxBytes(
+        title: 'A & B <test>',
+        paragraphs: ['5 < 6 & 7 > 3 "quoted"'],
+      );
+      final text = GuestDocx.extractText(bytes);
+      expect(text, 'A & B <test>\n5 < 6 & 7 > 3 "quoted"');
+    });
+
+    test('returns null for bytes that are not a ZIP', () {
+      expect(GuestDocx.extractText(
+          Uint8List.fromList(utf8.encode('just plain text'))), isNull);
+      expect(GuestDocx.extractText(Uint8List(0)), isNull);
+    });
+
+    test('returns null for a ZIP without document.xml', () {
+      final archive = Archive();
+      archive.addFile(ArchiveFile(
+          '[Content_Types].xml', 4, utf8.encode('junk')));
+      final bytes =
+          Uint8List.fromList(ZipEncoder().encode(archive));
+      expect(GuestDocx.extractText(bytes), isNull);
+    });
+
+    test('returns null when document.xml holds no text runs', () {
+      final bytes = GuestDocx.buildDocxBytes(title: '', paragraphs: []);
+      expect(GuestDocx.extractText(bytes), isNull);
     });
   });
 }

@@ -34,12 +34,15 @@ class _ThoughtDisclosureState extends State<ThoughtDisclosure>
   @override
   void initState() {
     super.initState();
-    _expanded = widget.isThinking;
+    // Collapsed by default — even while thinking. The full thought
+    // streams behind a one-line preview snippet (see [_snippet]);
+    // the user expands it, never the widget.
+    _expanded = false;
     _startedAt = DateTime.now();
     _animController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 250),
-      value: _expanded ? 1.0 : 0.0,
+      value: 0.0,
     );
     _expandAnimation = CurvedAnimation(
       parent: _animController,
@@ -53,10 +56,11 @@ class _ThoughtDisclosureState extends State<ThoughtDisclosure>
     super.didUpdateWidget(oldWidget);
 
     if (widget.isThinking && !oldWidget.isThinking) {
-      _expanded = true;
+      // Thinking (re)started: restart the timer, but stay collapsed —
+      // the full thought streams behind the preview snippet; only a
+      // tap expands it.
       _startedAt = DateTime.now();
       _liveSeconds = 0;
-      _animController.forward();
     } else if (!widget.isThinking && oldWidget.isThinking) {
       _expanded = false;
       _liveSeconds = widget.durationSeconds ?? _liveSeconds;
@@ -96,6 +100,18 @@ class _ThoughtDisclosureState extends State<ThoughtDisclosure>
     }
   }
 
+  /// Live preview: the last non-empty line of the current thought,
+  /// one line. Derived from [widget.thought] on every build, so as
+  /// thinking advances to the next stage the snippet follows it.
+  String get _snippet {
+    final lines = widget.thought
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    return lines.isEmpty ? '' : lines.last;
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -110,55 +126,78 @@ class _ThoughtDisclosureState extends State<ThoughtDisclosure>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header
+          // Header: label + spinner + chevron, and — while collapsed —
+          // the live preview snippet under it. The whole header taps
+          // to expand / collapse; the snippet is the only thought
+          // text visible until then.
           InkWell(
             borderRadius: BorderRadius.circular(8),
             onTap: _toggle,
             splashFactory: NoSplash.splashFactory,
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (widget.isThinking)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.isThinking)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.5,
+                              color: accentColor,
+                            ),
+                          ),
+                        ),
+                      if (!widget.isThinking)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Icon(
+                            Icons.lightbulb_outline_rounded,
+                            size: 14,
+                            color: muted,
+                          ),
+                        ),
+                      Text(
+                        _label,
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          color: widget.isThinking ? accentColor : muted,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      AnimatedRotation(
+                        turns: _expanded ? 0.25 : 0.0,
+                        duration: const Duration(milliseconds: 200),
+                        child: Icon(
+                          Icons.chevron_right_rounded,
+                          size: 16,
+                          color: muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (!_expanded && _snippet.isNotEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.5,
-                          color: accentColor,
+                      padding:
+                          const EdgeInsets.only(top: 2, left: 20),
+                      child: Text(
+                        _snippet,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: muted,
                         ),
                       ),
                     ),
-                  if (!widget.isThinking)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Icon(
-                        Icons.lightbulb_outline_rounded,
-                        size: 14,
-                        color: muted,
-                      ),
-                    ),
-                  Text(
-                    _label,
-                    style: GoogleFonts.inter(
-                      fontSize: 13,
-                      color: widget.isThinking ? accentColor : muted,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  AnimatedRotation(
-                    turns: _expanded ? 0.25 : 0.0,
-                    duration: const Duration(milliseconds: 200),
-                    child: Icon(
-                      Icons.chevron_right_rounded,
-                      size: 16,
-                      color: muted,
-                    ),
-                  ),
                 ],
               ),
             ),
