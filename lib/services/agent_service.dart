@@ -2422,9 +2422,25 @@ class AgentService extends GetxService {
               // Some models emit {"tool_name": ..., "tool_args": {...}}:
               // accept it and flatten the args, so executeTool sees
               // top-level keys like 'path' exactly as with 'tool'.
+              // Live proof 2026-12-04: Gemma emits the FLAT form —
+              // {"tool_name": "guestShell", "command": "..."} with no
+              // tool_args object — and the old code dropped every
+              // top-level sibling arg, so the call reached
+              // executeTool as guestShell "" and failed with missing
+              // required arguments. Copy EVERY top-level key except
+              // tool_name/tool_args into the flat map, then overlay
+              // tool_args if present (nested wins on conflict), so
+              // flat, nested, and mixed forms all work on one path.
               final toolName = decoded['tool_name'];
               if (toolName is String && toolName.isNotEmpty) {
                 final flat = <String, dynamic>{'tool': toolName};
+                for (final entry in decoded.entries) {
+                  if (entry.key == 'tool_name' ||
+                      entry.key == 'tool_args') {
+                    continue;
+                  }
+                  flat[entry.key] = entry.value;
+                }
                 final args = decoded['tool_args'];
                 if (args is Map<String, dynamic>) flat.addAll(args);
                 return flat;

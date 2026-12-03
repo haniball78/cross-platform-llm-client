@@ -43,6 +43,9 @@ void main() {
 
   late Directory dir;
   late List<String> sharedPaths;
+  late List<String> readPaths;
+  late List<String> shellCommands;
+  late List<int> shellTimeouts;
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('toolcall_fixes_test');
@@ -50,6 +53,9 @@ void main() {
     final hive = await HiveService().init();
     Get.put(hive);
     sharedPaths = [];
+    readPaths = [];
+    shellCommands = [];
+    shellTimeouts = [];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(agentChannel, (call) async {
       switch (call.method) {
@@ -66,6 +72,14 @@ void main() {
           };
         case 'agentGuestList':
           return 'notes.md\nreport.docx\n';
+        case 'agentGuestRead':
+          readPaths.add('${(call.arguments as Map)['path'] ?? ''}');
+          return 'hello from notes.md';
+        case 'agentGuestShell':
+          final args = call.arguments as Map;
+          shellCommands.add('${args['command'] ?? ''}');
+          shellTimeouts.add((args['timeout'] as num?)?.toInt() ?? -1);
+          return 'exit=0\nok';
         case 'agentGuestShare':
           final path = '${(call.arguments as Map)['path'] ?? 'file'}';
           sharedPaths.add(path);
@@ -120,6 +134,112 @@ void main() {
       expect(result.hitLimit, isFalse);
       expect(sharedPaths, ['/home/agent/notes.md']);
       expect(result.toolUses.join('\n'), contains('guestShare'));
+      expect(result.finalText, contains('Done'));
+    });
+
+    test('flat {"tool_name", "command"} runs guestShell with the full '
+        'command (2026-12-04 live bug)', () async {
+      // The exact probe Gemma emitted live: flat form, no tool_args.
+      // Before the fix the parser dropped the sibling arg, so the
+      // call reached executeTool as guestShell "" and failed with
+      // missing required arguments.
+      const probe =
+          'which google-chrome-stable ...; apt-cache policy ...; '
+          'df -h /home/agent; free -m';
+      final result = await runWith(
+        [
+          '{"tool_name": "guestShell", "command": "$probe"}',
+          'Done — checked the browser.',
+        ],
+        'Check whether Chrome is installed',
+      );
+      expect(result.hitLimit, isFalse);
+      expect(shellCommands, [probe]);
+      expect(result.toolUses.join('\n'), contains('guestShell'));
+      expect(result.finalText, contains('Done'));
+      // The parsed flat map is complete, so the missing-args guard
+      // has nothing to complain about.
+      expect(
+          AgentService.missingToolArgs(
+              {'tool': 'guestShell', 'command': probe}),
+          isNull);
+    });
+
+    test('flat {"tool_name", "command"} keeps pipes and redirects intact',
+        () async {
+      const probe =
+          'ps aux | grep chrome | head -5 > /home/agent/chrome.txt; '
+          'cat /home/agent/chrome.txt';
+      final result = await runWith(
+        [
+          '{"tool_name": "guestShell", "command": "$probe"}',
+          'Done — listed Chrome processes.',
+        ],
+        'List Chrome processes',
+      );
+      expect(shellCommands, [probe]);
+      expect(result.toolUses.join('\n'), contains('guestShell'));
+      expect(result.finalText, contains('Done'));
+    });
+
+    test('flat {"tool_name", "path"} runs guestShare', () async {
+      final result = await runWith(
+        [
+          '{"tool_name": "guestShare", "path": "notes.md"}',
+          'Done — shared notes.md.',
+        ],
+        'Share notes.md in the chat',
+      );
+      expect(sharedPaths, ['/home/agent/notes.md']);
+      expect(result.toolUses.join('\n'), contains('guestShare'));
+      expect(result.finalText, contains('Done'));
+    });
+
+    test('flat {"tool_name", "path"} runs guestRead', () async {
+      final result = await runWith(
+        [
+          '{"tool_name": "guestRead", "path": "notes.md"}',
+          'Done — read notes.md.',
+        ],
+        'Read notes.md',
+      );
+      expect(readPaths, ['/home/agent/notes.md']);
+      expect(result.toolUses.join('\n'), contains('guestRead'));
+      expect(result.finalText, contains('Done'));
+    });
+
+    test('mixed form: tool_args wins on conflict', () async {
+      // Nested command overrides the top-level one.
+      final result = await runWith(
+        [
+          '{"tool_name": "guestShell", "command": "echo top-level", '
+              '"tool_args": {"command": "echo nested-wins", '
+              '"timeout": 7}}',
+          'Done — ran the shell.',
+        ],
+        'Run a shell command',
+      );
+      expect(shellCommands, ['echo nested-wins']);
+      expect(shellTimeouts, [7]);
+      expect(result.toolUses.join('\n'), contains('guestShell'));
+      expect(result.finalText, contains('Done'));
+    });
+
+    test('mixed form: top-level sibling carried when tool_args lacks it',
+        () async {
+      // The command comes only from the top level, the timeout only
+      // from tool_args — both must reach executeTool.
+      final result = await runWith(
+        [
+          '{"tool_name": "guestShell", "command": "echo hi", '
+              '"tool_args": {"timeout": 9}}',
+          'Done — ran the shell.',
+        ],
+        'Run a shell command',
+      );
+      expect(shellCommands, ['echo hi']);
+      expect(shellTimeouts, [9]);
+      expect(result.toolUses.join('\n'), contains('guestShell'));
       expect(result.finalText, contains('Done'));
     });
 

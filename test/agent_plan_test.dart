@@ -126,6 +126,13 @@ void main() {
       expect(AgentPlan.looksFailed('nothing matching "Settings" found'),
           isTrue);
       expect(AgentPlan.looksFailed('guestShell failed: no output'), isTrue);
+      // The missing-required-arguments failure (2026-12-04 flat-form
+      // bug): its first line contains 'failed', so the step is
+      // marked failed, not done. No new heuristic needed.
+      expect(
+          AgentPlan.looksFailed('guestShell failed: missing required '
+              'arguments: command (the shell command to run)'),
+          isTrue);
     });
 
     test('native error: results count as failed', () {
