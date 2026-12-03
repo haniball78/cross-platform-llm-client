@@ -903,6 +903,14 @@ class AgentService extends GetxService {
         finalText = honestFinalText(replyText);
         break;
       }
+      // Execution-time edit enforcement (see rewriteWriteCallPath):
+      // the plan-text rewrite only steers the plan, and a cloud step
+      // (or any step) can still call a write tool with a different
+      // path. Rewriting here, right before executeTool, means the
+      // tool event, the visible line and the execution all see the
+      // corrected path. Write tools only: guestShare and guestRead
+      // are never rewritten.
+      rewriteWriteCallPath(call, editTarget);
       final name = '${call['tool'] ?? call['action'] ?? ''}';
       // Phase 0: the call itself, then its normalized result.
       final toolStartedAt = DateTime.now();
@@ -1401,12 +1409,21 @@ class AgentService extends GetxService {
           await _askLocal(prompt, budgetedSystem, budgetedHistory, maxTokens: maxTokens);
       if (mode == 'local') return _BrainReply('local', reply);
       if (_looksLikeToolCall(reply) && _parseToolCall(reply) == null) {
+        // The loop never sees these local replies — they fail here,
+        // inside askModel, before it returns — so log them here, or
+        // the raw text is unrecoverable from the device: Inspector
+        // events are in-memory only (AgentEventLog), and only the
+        // app log (app-log.txt) survives. Live proof 2026-12-03:
+        // step 2's two local streams failed here and nothing could
+        // be retrieved (tasks.hive 0 bytes, no raw lines in the log).
+        _logUnparseableLocalReply(reply, attempt: 'first local reply');
         final retry = await _askLocal(
           '$prompt\nReply with only the JSON tool call, no other text.',
           budgetedSystem,
           budgetedHistory,
         );
         if (_parseToolCall(retry) != null) return _BrainReply('local', retry);
+        _logUnparseableLocalReply(retry, attempt: 'local retry');
         // Phase 6: broken JSON twice — the policy's jsonFailure
         // decision. With no provider saved the policy stays local
         // (there is no cloud to escalate to), and the loop's
@@ -2036,6 +2053,18 @@ class AgentService extends GetxService {
         'you a fact worth remembering — about themselves, a project, '
         'a decision, a preference, a constraint — call this tool with '
         'it instead of only replying to it.\n';
+  }
+
+  /// The tool name named in a raw model reply, when it can be read
+  /// (`"tool": "guestWriteDocx"` — also `"action"` and `"tool_name"`
+  /// forms), or null when the reply names none. The raw reply may
+  /// be unparseable JSON, so this is a plain regex over the text,
+  /// not a parse. Pure, so tests can assert the name is found.
+  static String? toolNameFromRaw(String reply) {
+    final match = RegExp(r'"(?:tool|action|tool_name)"\s*:\s*"([^"]+)"')
+        .firstMatch(reply);
+    final name = match?.group(1);
+    return name == null || name.isEmpty ? null : name;
   }
 
   bool _looksLikeToolCall(String reply) =>
@@ -2884,6 +2913,26 @@ class AgentService extends GetxService {
     Get.find<AppLogService>().error(message, details: details);
   }
 
+  /// Logs a local reply that tried to call a tool but did not parse.
+  /// Inspector event (the live timeline) AND app log (the record
+  /// that survives on the device — app-log.txt, readable via
+  /// run-as): the Inspector log is in-memory only, so the app-log
+  /// line is what the next retest reads. The capped raw reply
+  /// (first [rawReplyLogMaxChars] chars: tool name and first
+  /// arguments) is the evidence in both; the tool name is named in
+  /// the message when it can be read from the raw text.
+  void _logUnparseableLocalReply(String reply, {required String attempt}) {
+    final tool = toolNameFromRaw(reply);
+    final label = tool == null ? 'tool call' : '$tool tool call';
+    _recordAgentEvent(AgentEvent(
+      kind: AgentEventKind.error,
+      text: 'Local $label did not parse ($attempt)',
+      details: _head(reply, rawReplyLogMaxChars),
+    ));
+    _logToolFailure('Local $label did not parse ($attempt)',
+        details: _head(reply, rawReplyLogMaxChars));
+  }
+
   /// Phase 5 — builds the visible 'used tool …' line: the tool
   /// description (capped at 100 chars, like [_short]) plus the
   /// normalized one-line summary. Never the full raw result, and
@@ -3159,6 +3208,37 @@ class AgentService extends GetxService {
       rewritten++;
     }
     return rewritten;
+  }
+
+  /// The file-name part of a path ('/home/agent/notes.docx' →
+  /// 'notes.docx'), for comparing a call's path with the edit
+  /// target: the call may carry a full guest path while the target
+  /// is a bare name, or the other way round.
+  static String _baseName(String path) => path.split('/').last;
+
+  /// Rewrites a write tool call's `path` to the file the user asked
+  /// to edit, when it names a different file. Execution-time
+  /// enforcement: the plan-text rewrite (rewritePlanEditPaths) only
+  /// steers the plan — a cloud step (or any step) can still call a
+  /// write tool with a different path (live proof 2026-12-03: Groq
+  /// wrote ai_report.docx while the plan said random_info.docx).
+  /// Write tools only (guestWriteDocx, guestWrite): guestShare is
+  /// never rewritten — sharing a different file the user asked to
+  /// share must stay possible — and neither is guestRead. A call
+  /// with no (or an empty) path is left alone: the arg validation
+  /// owns empty paths. Returns true when the path was rewritten.
+  /// Pure apart from the in-place map rewrite, so tests can assert
+  /// the executed call.
+  static bool rewriteWriteCallPath(
+      Map<String, dynamic> call, String? editTarget) {
+    if (editTarget == null || editTarget.isEmpty) return false;
+    final name = '${call['tool'] ?? call['action'] ?? ''}';
+    if (name != 'guestWriteDocx' && name != 'guestWrite') return false;
+    final path = call['path'];
+    if (path is! String || path.isEmpty) return false;
+    if (_baseName(path) == _baseName(editTarget)) return false;
+    call['path'] = editTarget;
+    return true;
   }
 
   /// First [max] chars of a command or argument, for a log line.
