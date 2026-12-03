@@ -116,6 +116,13 @@ class ChatController extends GetxController {
             defaultValue: false) ??
         false;
     loadSessions();
+    // The last model loads itself at launch too, not only when a chat
+    // is opened: onInit never opens a chat (loadSessions only lists
+    // them), so the auto-load inside openChat never ran at launch —
+    // live proof 2026-12-04, Gemma "Not loaded" after every start
+    // until loaded by hand. The gates still apply (_localMayBeUsed
+    // + shouldAutoLoad), so cloud mode stays unloaded.
+    _autoLoadLastModel();
     _initSpeech();
   }
 
