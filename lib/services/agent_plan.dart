@@ -15,7 +15,10 @@ enum AgentPlanStepStatus { pending, doing, done, failed }
 /// the loop never fails a step for lacking them.
 class AgentPlanStep {
   /// The step's goal, e.g. 'Create notes.md with the shopping list'.
-  final String text;
+  /// Mutable in place, like [status] and [summary]: the loop's
+  /// mechanical edit enforcement rewrites a write step's target file
+  /// when the user asked to edit a named file.
+  String text;
 
   AgentPlanStepStatus status;
 

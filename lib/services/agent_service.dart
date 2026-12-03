@@ -87,9 +87,19 @@ class AgentService extends GetxService {
   /// Max tool rounds per user message.
   static const maxToolRounds = 20;
 
-  /// Reply budget for one tool call or a short answer: 320 tokens is
-  /// plenty for a single JSON tool call.
-  static const stepReplyMaxTokens = 320;
+  /// Reply budget for one tool call or a short answer: a short call
+  /// fits in 320 tokens, but a write call carries its payload — a
+  /// guestWriteDocx JSON with the document's paragraphs runs far
+  /// past 320. Live proof 2026-12-03: the step-2 write reply was cut
+  /// off mid-paragraph at 320 tokens, JSON unclosed and unparseable,
+  /// so the tool never ran and the raw fragment reached the user.
+  /// 1024 covers a full write payload (about 4000 chars, the same
+  /// cap as a tool result) while a short call still stops at its own
+  /// end — the cap is a max, never a target. Applies to step replies
+  /// from the local model and from the cloud alike (askModel passes
+  /// it through to both), so an escalated write is not truncated
+  /// the same way either.
+  static const stepReplyMaxTokens = 1024;
 
   /// Reply budget for a plan (probe or plan-done answer): a 5-step
   /// JSON plan with doneWhen + toolHint runs past 320 tokens.
@@ -99,7 +109,8 @@ class AgentService extends GetxService {
   /// and the fragment reached the user as raw text. No Hive save cap
   /// exists (messages over 1000 chars save fine) — the cut was at
   /// generation, not at save. Plan replies get 640; step replies
-  /// stay at 320.
+  /// get 1024 (a write call carries its payload — see
+  /// [stepReplyMaxTokens]).
   static const planReplyMaxTokens = 640;
 
   /// 'both' | 'local' | 'cloud'. Default 'both'.
@@ -529,6 +540,10 @@ class AgentService extends GetxService {
     // A cut-off plan fragment gets exactly one retry per run (see the
     // safety net below the adoption block) — never one per round.
     var cutOffPlanRetried = false;
+    // A cut-off tool-call fragment gets exactly one retry per run
+    // (see the safety net below the plan-adoption block) — never one
+    // per round.
+    var cutOffToolCallRetried = false;
     // The most recent successful guestRead in this plan, kept so a
     // read-then-write plan still has the content when the write step
     // runs: the Phase 1 budget keeps only the last tool result, so
@@ -571,7 +586,9 @@ class AgentService extends GetxService {
         // A reply that may carry a plan (the round-1 probe, or the
         // plan-done answer after a finished plan) gets the plan
         // budget — a multi-step JSON plan does not fit in 320 tokens.
-        // A mid-plan step reply is one short tool call: 320 is plenty.
+        // A mid-plan step reply is one tool call, but a write call
+        // carries its payload, so step replies get the 1024 budget
+        // too (live proof 2026-12-03: a write reply cut off at 320).
         maxTokens: (plan == null || plan.isComplete)
             ? planReplyMaxTokens
             : stepReplyMaxTokens,
@@ -705,6 +722,12 @@ class AgentService extends GetxService {
           // A new plan starts with no read kept: the retained content
           // belongs to the plan that read it.
           retainedRead = null;
+          // Mechanical edit enforcement (see rewritePlanEditPaths):
+          // the method-guide bullet alone did not steer the plan —
+          // live proof 2026-12-03, step 3 planned a new file for an
+          // edit of random_info.docx. Rewriting here means the
+          // visible plan already shows the original file.
+          rewritePlanEditPaths(plan, lastUserText);
           // Phase 5: expose the adopted plan to the Inspector.
           activePlan.value = plan;
           _publishPlan();
@@ -725,6 +748,47 @@ class AgentService extends GetxService {
           // Let the screen settle before the next step.
           await Future.delayed(const Duration(milliseconds: 700));
           continue;
+        }
+      }
+      // Cut-off tool-call safety net: a step reply that visibly tried
+      // to call a tool but was cut off mid-write (live proof
+      // 2026-12-03: a guestWriteDocx JSON cut off mid-paragraph at
+      // the 320-token cap, unparseable, tool never ran, raw JSON left
+      // on screen as the final answer) gets exactly one retry for
+      // the complete call, shorter. The fragment itself is never
+      // shown to the user: a coherent retry replaces it, and a
+      // second cut-off becomes a short honest note. Mirrors the
+      // cut-off-plan net above; one retry per run, never one per
+      // round.
+      if (_parseToolCall(replyText) == null &&
+          _looksLikeCutOffToolCall(replyText) &&
+          !cutOffToolCallRetried) {
+        cutOffToolCallRetried = true;
+        final retryReply = await askModel(
+          prompt: '$prompt\n\nYour tool-call reply was cut off '
+              'before it finished. Reply with the complete tool call '
+              'as JSON, shorter: keep any text payload brief, no '
+              'other text.',
+          systemPrompt:
+              _toolsSystemPrompt(effectiveSystemPrompt, availability),
+          history: messages,
+          sessionSummary: summaryText,
+          maxTokens: stepReplyMaxTokens,
+        );
+        if (_parseToolCall(retryReply.text) != null) {
+          replyText = retryReply.text;
+          replyBrain = retryReply.brain;
+        } else if (!_looksLikeCutOffToolCall(retryReply.text)) {
+          // Coherent retry (plain text) — use it as this round's
+          // reply instead of the discarded fragment.
+          replyText = retryReply.text;
+          replyBrain = retryReply.brain;
+        } else {
+          // Cut off twice: say so plainly instead of showing a
+          // fragment of JSON as the final answer.
+          replyText = 'My reply was cut off twice before I could act '
+              'on this step — please ask again in smaller parts.';
+          replyBrain = retryReply.brain;
         }
       }
       final call = _parseToolCall(replyText);
@@ -1199,9 +1263,9 @@ class AgentService extends GetxService {
         );
         if (_parseToolCall(retry) != null) return _BrainReply('local', retry);
         // Phase 6: broken JSON twice — the policy's jsonFailure
-        // decision. The cloud call itself reports "no key saved"
-        // plainly when no provider exists, so this path is kept
-        // exactly as before.
+        // decision. With no provider saved the policy stays local
+        // (there is no cloud to escalate to), and the loop's
+        // cut-off safety net handles a truncated tool call.
         final jsonDecision = CloudEscalationPolicy.decide(
           brainMode: mode,
           hasLocalModel: true,
@@ -1235,8 +1299,9 @@ class AgentService extends GetxService {
   }
 
   /// The already-loaded local model, same path the chat uses.
-  /// [maxTokens] is the reply budget: 320 for a single tool call,
-  /// 640 ([planReplyMaxTokens]) for a reply that may carry a plan.
+  /// [maxTokens] is the reply budget: 1024 for a single tool call
+  /// (a write call carries its payload), 640 ([planReplyMaxTokens])
+  /// for a reply that may carry a plan.
   Future<String> _askLocal(
     String prompt,
     String systemPrompt,
@@ -1410,6 +1475,46 @@ class AgentService extends GetxService {
     if (AgentPlan.tryParseJson(t) != null) return false;
     if (t.startsWith('```') && t.indexOf('```', 3) > 3) return false;
     return true;
+  }
+
+  /// True when the reply looks like a tool call that was cut off
+  /// mid-write: it visibly tried to be a tool call (a "tool" key)
+  /// but the JSON object never closes — an unbalanced brace or an
+  /// unterminated string. A complete but malformed call (balanced
+  /// braces, wrong fields) is NOT cut off: it gets no retry, it just
+  /// falls back to text like before. Mirrors [_looksLikeCutOffPlan]
+  /// for step replies. Live proof 2026-12-03: a guestWriteDocx JSON
+  /// cut off mid-paragraph at the 320-token cap.
+  bool _looksLikeCutOffToolCall(String text) {
+    if (!_looksLikeToolCall(text)) return false;
+    if (_parseToolCall(text) != null) return false;
+    final start = text.indexOf('{');
+    if (start < 0) return false;
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    for (var i = start; i < text.length; i++) {
+      final c = text[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (c == '\\') {
+          escaped = true;
+        } else if (c == '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (c == '"') {
+        inString = true;
+      } else if (c == '{') {
+        depth++;
+      } else if (c == '}') {
+        depth--;
+        if (depth == 0) return false; // Balanced: not cut off.
+      }
+    }
+    return depth > 0 || inString;
   }
 
   // ── Phase 6 — cloud verify / summarise on demand ────────────────
@@ -2675,6 +2780,96 @@ class AgentService extends GetxService {
             ))
         .join('\n');
     return '$line\n$markers';
+  }
+
+  /// File-like tokens in a message: a name with an extension
+  /// (`random_info.docx`, `notes.md`, `/home/agent/report.docx`).
+  /// The name part is at least 2 chars and the extension at least 2
+  /// chars with a letter in it, so version numbers ("v1.2") and
+  /// abbreviations ("e.g.") never match. Pure, for
+  /// [editedFileFrom] and [rewritePlanEditPaths].
+  static final _fileTokenPattern =
+      RegExp(r'[A-Za-z0-9_\-./]+\.[A-Za-z0-9]{1,10}');
+
+  /// File-like tokens in [text], in order, validated (see
+  /// [_fileTokenPattern]): URLs never match, and neither do bare
+  /// numbers or abbreviations.
+  static List<String> _fileTokens(String text) {
+    final out = <String>[];
+    for (final m in _fileTokenPattern.allMatches(text)) {
+      final token = m.group(0)!;
+      if (token.contains('://')) continue;
+      final dot = token.lastIndexOf('.');
+      if (dot < 2) continue; // Name part at least 2 chars.
+      final ext = token.substring(dot + 1);
+      if (ext.length < 2 || !RegExp(r'[A-Za-z]').hasMatch(ext)) continue;
+      if (!RegExp(r'[A-Za-z]').hasMatch(token)) continue;
+      out.add(token);
+    }
+    return out;
+  }
+
+  /// The file the user asked to edit, or null. Only when the message
+  /// is an edit request (an edit verb) naming exactly one file: two
+  /// or more files means the user may also have named an output file
+  /// ("save it as final.md"), and then no rewrite happens. Pure, so
+  /// tests can assert the extraction.
+  static String? editedFileFrom(String userText) {
+    const editVerbs = {
+      'edit',
+      'update',
+      'modify',
+      'rewrite',
+      'revise',
+      'change',
+      'turn',
+      'convert',
+    };
+    final lower = userText.toLowerCase();
+    final hasEditVerb = editVerbs.any(
+        (v) => RegExp(r'\b' + v + r'\b').hasMatch(lower));
+    if (!hasEditVerb) return null;
+    final files = _fileTokens(userText);
+    if (files.length != 1) return null;
+    return files.first;
+  }
+
+  /// True when the step writes a file: its tool hint is a write tool,
+  /// or its text says so. A read or share step is never rewritten.
+  static bool _isWriteStep(AgentPlanStep step) {
+    const writeTools = {'guestWriteDocx', 'guestWrite'};
+    if (step.toolHint != null && writeTools.contains(step.toolHint)) {
+      return true;
+    }
+    final text = step.text.toLowerCase();
+    return text.contains('write') ||
+        text.contains('create') ||
+        text.contains('save') ||
+        text.contains('new ');
+  }
+
+  /// Mechanically rewrites a plan's write steps to the file the user
+  /// asked to edit, when they target a different file. A prompt
+  /// bullet alone did not steer the plan (live proof 2026-12-03: the
+  /// plan's step 3 wrote "a new Word document, perhaps named
+  /// ai_report_3page.docx" for an edit of random_info.docx). Only a
+  /// write step naming exactly one file — its output — is rewritten;
+  /// a step already targeting the file, a non-write step, and a
+  /// request naming no (or more than one) file are untouched.
+  /// Returns how many steps were rewritten. Pure apart from the
+  /// in-place step rewrite, so tests can assert the plan.
+  static int rewritePlanEditPaths(AgentPlan plan, String userText) {
+    final target = editedFileFrom(userText);
+    if (target == null) return 0;
+    var rewritten = 0;
+    for (final step in plan.steps) {
+      if (!_isWriteStep(step)) continue;
+      final files = _fileTokens(step.text);
+      if (files.length != 1 || files.first == target) continue;
+      step.text = step.text.replaceAll(files.first, target);
+      rewritten++;
+    }
+    return rewritten;
   }
 
   /// First [max] chars of a command or argument, for a log line.

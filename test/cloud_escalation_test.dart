@@ -108,11 +108,23 @@ void main() {
           isFalse);
     });
 
-    test('JSON failure twice escalates (cloud reports no key itself)',
+    test('JSON failure twice escalates only when a provider exists',
         () {
-      final d = decide(localJsonFailedTwice: true, hasCloudProvider: false);
+      // With a provider saved, a broken tool call twice escalates.
+      final d = decide(localJsonFailedTwice: true, hasCloudProvider: true);
       expect(d.escalate, isTrue);
       expect(d.reason, CloudEscalationReason.jsonFailure);
+    });
+
+    test('JSON failure twice stays local with no provider key', () {
+      // Without a provider there is no cloud to escalate to: the
+      // loop keeps the local reply (and the cut-off safety net
+      // handles a truncated tool call) instead of storing a
+      // misleading "using cloud" note for a call that never
+      // happened. Live proof 2026-12-03.
+      final d = decide(localJsonFailedTwice: true, hasCloudProvider: false);
+      expect(d.escalate, isFalse);
+      expect(d.reason, CloudEscalationReason.none);
     });
 
     test('complex plan escalates only when a provider exists', () {

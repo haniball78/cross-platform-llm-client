@@ -20,9 +20,10 @@ enum CloudEscalationReason {
   none,
 
   /// The local model produced a broken tool call twice (one local
-  /// retry already spent). The cloud call itself reports plainly
-  /// when no provider key exists, so this decision does not need a
-  /// provider check — that message IS the fallback.
+  /// retry already spent). Only when a cloud provider key is saved:
+  /// without one there is no cloud to escalate to, and escalating
+  /// would only store a misleading "using cloud" note for a call
+  /// that never happened.
   jsonFailure,
 
   /// Task mode, round 1: the local model tried to write a plan but
@@ -85,10 +86,15 @@ class CloudEscalationPolicy {
     if (brainMode == 'local' || !hasLocalModel) {
       return const CloudEscalationDecision(false);
     }
-    // A broken tool call twice: escalate. The cloud call reports
-    // "no key saved" plainly when there is no provider, so no
-    // provider gate here — that message is the fallback.
-    if (localJsonFailedTwice) {
+    // A broken tool call twice: escalate — but only when a cloud
+    // provider key is saved. Without one there is no cloud to
+    // escalate to: the cloud call would only return "no key saved",
+    // and the loop would store a misleading "using cloud" note for
+    // a call that never happened (live proof 2026-12-03: the note
+    // fired mid-run while the local model was producing tokens).
+    // With no provider the loop keeps the local reply, and the
+    // cut-off safety net handles a truncated tool call.
+    if (localJsonFailedTwice && hasCloudProvider) {
       return const CloudEscalationDecision(
           true, CloudEscalationReason.jsonFailure);
     }
