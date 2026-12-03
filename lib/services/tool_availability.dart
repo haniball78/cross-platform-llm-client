@@ -1,13 +1,15 @@
 /// What the agent may actually use right now.
 ///
-/// The model is only told about tools that are usable at the start of
-/// the run — a tool whose permission is off, whose pairing is missing,
-/// or whose guest is not ready is not listed in the prompt at all, so
-/// the model never calls a tool that does not exist. The snapshot is
-/// computed fresh at the start of every agent run ([AgentService.
-/// toolAvailability]) and never cached across runs; [executeTool]
-/// re-checks the same snapshot before running anything (defense in
-/// depth).
+/// The tool definitions live saved in code ([ToolRegistry]); this
+/// snapshot says which of them are usable in this run, and the
+/// run-context turn ([AgentService.runContextTurn]) carries that as
+/// data. A tool whose permission is off, whose pairing is missing,
+/// or whose guest is not ready is therefore never offered by
+/// `listTools` — and [AgentService.executeTool] rejects it too.
+/// The snapshot is computed fresh at the start of every agent run
+/// ([AgentService.toolAvailability]) and never cached across runs;
+/// [AgentService.executeTool] re-checks the same snapshot before
+/// running anything (defense in depth).
 class ToolAvailability {
   /// The accessibility service is enabled (tap / clickText / swipe /
   /// back / home / recents / dumpScreen).
@@ -58,8 +60,10 @@ class ToolAvailability {
 
   /// The tool names the model may call, in prompt order. Used for the
   /// "Unknown tool" message so it never names a hidden tool.
+  /// `listTools` is always first: it is how the model discovers the
+  /// rest.
   List<String> get toolNames {
-    final names = <String>[];
+    final names = <String>['listTools'];
     if (accessibility) {
       names.addAll([
         'tap',

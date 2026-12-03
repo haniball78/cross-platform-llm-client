@@ -2,137 +2,244 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:privatelm/services/agent_service.dart';
 import 'package:privatelm/services/tool_availability.dart';
+import 'package:privatelm/services/tool_registry.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   const agentChannel = MethodChannel('com.orailnoor.privatelm/agent');
 
-  group('AgentService.buildToolsSuffix', () {
-    test('nothing available: only the read-only status, no action tools',
-        () {
-      const avail = ToolAvailability();
-      final suffix = AgentService.buildToolsSuffix(avail);
-      expect(suffix, contains('"tool":"wirelessStatus"'));
-      expect(suffix, isNot(contains('"tool":"tap"')));
-      expect(suffix, isNot(contains('"tool":"clickText"')));
-      expect(suffix, isNot(contains('"tool":"dumpScreen"')));
-      expect(suffix, isNot(contains('"tool":"wirelessShell"')));
-      expect(suffix, isNot(contains('"tool":"guestShell"')));
-      expect(suffix, isNot(contains('"tool":"guestShare"')));
-      expect(suffix, isNot(contains('"tool":"guestWriteDocx"')));
-      expect(suffix, isNot(contains('"tool":"remember"')));
-      expect(suffix, isNot(contains('Tap only on coordinates')));
-      expect(suffix, contains('No other tools are available right now'));
+  group('ToolRegistry — the saved tool definitions', () {
+    test('available returns only usable tools', () {
+      // 2026-12-03: the definitions live saved in code; the
+      // registry — not the prompt — decides what the model may see.
+      expect(
+        ToolRegistry.available(const ToolAvailability())
+            .map((d) => d.name)
+            .toList(),
+        ['listTools', 'wirelessStatus'],
+      );
+      expect(
+        ToolRegistry.available(ToolAvailability.all())
+            .map((d) => d.name)
+            .toList(),
+        [
+          'listTools',
+          'tap',
+          'clickText',
+          'swipe',
+          'back',
+          'home',
+          'recents',
+          'dumpScreen',
+          'wirelessStatus',
+          'wirelessShell',
+          'guestShell',
+          'guestWrite',
+          'guestRead',
+          'guestList',
+          'guestShare',
+          'guestWriteDocx',
+          'remember',
+          'guestDownload',
+          'guestSearch',
+          'backgroundShell',
+        ],
+      );
+      const guestOnly = ToolAvailability(guestReady: true);
+      final guestNames = ToolRegistry.available(guestOnly)
+          .map((d) => d.name)
+          .toList();
+      expect(guestNames, contains('guestWriteDocx'));
+      expect(guestNames, isNot(contains('tap')));
+      expect(guestNames, isNot(contains('wirelessShell')));
+      expect(guestNames, isNot(contains('remember')));
+      expect(guestNames, isNot(contains('guestDownload')));
     });
 
-    test('everything available: every tool listed', () {
-      final suffix = AgentService.buildToolsSuffix(
-        ToolAvailability.all(),
-        memoryEnabled: true,
-        extraGuestTools: true,
-        backgroundTasks: true,
+    test('filter narrows to the relevant tools only', () {
+      final all = ToolAvailability.all();
+      final files = ToolRegistry.availableMatching(all, 'file')
+          .map((d) => d.name)
+          .toList();
+      expect(
+        files,
+        [
+          'guestWrite',
+          'guestRead',
+          'guestList',
+          'guestShare',
+          'guestWriteDocx',
+          'guestDownload',
+          'guestSearch',
+        ],
       );
+      final screen = ToolRegistry.availableMatching(all, 'screen')
+          .map((d) => d.name)
+          .toList();
+      expect(
+        screen,
+        [
+          'tap',
+          'clickText',
+          'swipe',
+          'back',
+          'home',
+          'recents',
+          'dumpScreen',
+        ],
+      );
+      expect(
+        ToolRegistry.availableMatching(all, '').length,
+        ToolRegistry.available(all).length,
+      );
+      expect(
+        ToolRegistry.availableMatching(all, 'zzz'),
+        isEmpty,
+      );
+    });
+
+    test('byName is the single source for required args', () {
+      expect(
+        ToolRegistry.byName('guestWriteDocx')?.requiredArgs,
+        ['path'],
+      );
+      expect(ToolRegistry.byName('tap')?.requiredArgs, ['x', 'y']);
+      expect(ToolRegistry.byName('guestWrite')?.requiredArgs,
+          ['path', 'content']);
+      expect(ToolRegistry.byName('listTools')?.requiredArgs, isEmpty);
+      expect(ToolRegistry.byName('nope'), isNull);
+      // The validation reads the same table: no second source.
+      expect(
+        AgentService.missingToolArgs({'tool': 'tap'}),
+        contains('x'),
+      );
+      expect(
+        AgentService.missingToolArgs({'tool': 'tap', 'x': 1, 'y': 2}),
+        isNull,
+      );
+      expect(
+        AgentService.missingToolArgs({'tool': 'nope'}),
+        isNull,
+      );
+    });
+
+    test('render lists only usable definitions, filtered', () {
+      final all = ToolRegistry.render(ToolAvailability.all());
+      expect(all, contains('"tool":"guestWriteDocx"'));
+      expect(all, contains('"tool":"tap"'));
+      expect(all, contains('Shared with the phone: /phone'));
+      final none = ToolRegistry.render(const ToolAvailability());
+      expect(none, contains('"tool":"listTools"'));
+      expect(none, contains('"tool":"wirelessStatus"'));
+      expect(none, isNot(contains('"tool":"tap"')));
+      expect(none, isNot(contains('"tool":"guestShell"')));
+      expect(none, contains('No other tools are available right now'));
+      final files =
+          ToolRegistry.render(ToolAvailability.all(), filter: 'file');
+      expect(files, contains('"tool":"guestShare"'));
+      expect(files, isNot(contains('"tool":"tap"')));
+      expect(files, isNot(contains('"tool":"wirelessShell"')));
+    });
+  });
+
+  group('AgentService.agentSystemPrompt — pointer only', () {
+    test('same base always gives the same string', () {
+      final a = AgentService.agentSystemPrompt('sys');
+      final b = AgentService.agentSystemPrompt('sys');
+      expect(a, b);
+      expect(a, startsWith('sys'));
+    });
+
+    test('carries the pointer, not the definitions', () {
+      final prompt = AgentService.agentSystemPrompt('sys');
+      // The one bootstrap line.
+      expect(prompt, contains('{"tool":"listTools"}'));
+      expect(prompt, contains('exactly one JSON object'));
+      // No tool definitions ride in the prompt any more.
       for (final tool in [
-        'tap',
-        'clickText',
-        'swipe',
-        'back',
-        'home',
-        'recents',
-        'dumpScreen',
-        'wirelessStatus',
-        'wirelessShell',
-        'guestShell',
-        'guestWrite',
-        'guestRead',
-        'guestList',
-        'guestShare',
         'guestWriteDocx',
+        'guestShare',
+        'guestShell',
+        'tap',
+        'wirelessShell',
         'remember',
-        'guestDownload',
-        'guestSearch',
         'backgroundShell',
       ]) {
-        expect(suffix, contains('"tool":"$tool"'), reason: tool);
+        expect(prompt, isNot(contains('"tool":"$tool"')),
+            reason: tool);
       }
-      expect(suffix, contains('Tap only on coordinates from the dump'));
+      // The plan format still lives at load time.
+      expect(prompt, contains('"doneWhen"'));
+      expect(prompt, contains('PLAN:\n1.'));
     });
 
-    test('accessibility only: hands listed, guest and shell hidden', () {
-      const avail = ToolAvailability(accessibility: true);
-      final suffix = AgentService.buildToolsSuffix(avail);
-      expect(suffix, contains('"tool":"tap"'));
-      expect(suffix, contains('"tool":"dumpScreen"'));
-      expect(suffix, isNot(contains('"tool":"guestShell"')));
-      expect(suffix, isNot(contains('"tool":"wirelessShell"')));
-      expect(suffix, contains('accessibility (tap, clickText, dumpScreen)'));
-      expect(suffix, isNot(contains('guest tools for files')));
+    test('a different base gives a different prompt', () {
+      expect(
+        AgentService.agentSystemPrompt('one'),
+        isNot(AgentService.agentSystemPrompt('two')),
+      );
+    });
+  });
+  group('AgentService.runContextTurn — per-run data, not steering', () {
+    test('nothing to say when everything is available, no facts, '
+        'no summary', () {
+      expect(
+        AgentService.runContextTurn(
+            availability: ToolAvailability.all()),
+        isNull,
+      );
     });
 
-    test('guest only: guest tools listed, hands and shell hidden', () {
-      const avail = ToolAvailability(guestReady: true);
-      final suffix = AgentService.buildToolsSuffix(avail);
-      expect(suffix, contains('"tool":"guestShell"'));
-      expect(suffix, contains('"tool":"guestShare"'));
-      expect(suffix, contains('"tool":"guestWriteDocx"'));
-      expect(suffix, isNot(contains('"tool":"tap"')));
-      expect(suffix, isNot(contains('"tool":"wirelessShell"')));
-      expect(suffix, contains('guest tools for files and Linux commands'));
+    test('unavailable groups are named as data, with reasons', () {
+      final turn = AgentService.runContextTurn(
+        availability: const ToolAvailability(),
+      );
+      expect(turn, isNotNull);
+      expect(turn, contains('Run context'));
+      expect(turn, contains('Available now: none.'));
+      expect(turn, contains('Not available:'));
+      expect(turn, contains('screen control (accessibility is off)'));
+      expect(turn, contains('phone shell (not paired)'));
+      expect(turn, contains('Linux guest (not set up)'));
     });
 
-    test('paired only: wirelessShell listed, hands and guest hidden', () {
-      const avail = ToolAvailability(wirelessPaired: true);
-      final suffix = AgentService.buildToolsSuffix(avail);
-      expect(suffix, contains('"tool":"wirelessShell"'));
-      expect(suffix, isNot(contains('"tool":"tap"')));
-      expect(suffix, isNot(contains('"tool":"guestShell"')));
+    test('partial availability names what is usable and what is not', () {
+      final turn = AgentService.runContextTurn(
+        availability: const ToolAvailability(guestReady: true),
+      );
+      expect(turn, contains('Available now: Linux guest tools'));
+      expect(turn, contains('screen control (accessibility is off)'));
+      expect(turn, isNot(contains('Linux guest (not set up)')));
     });
 
-    test('memory and extra tools follow their toggles, not the rest', () {
-      const guestOnly = ToolAvailability(guestReady: true);
-      expect(
-        AgentService.buildToolsSuffix(guestOnly, memoryEnabled: true),
-        contains('"tool":"remember"'),
+    test('facts and summary ride in the turn, never as instructions',
+        () {
+      final turn = AgentService.runContextTurn(
+        availability: ToolAvailability.all(),
+        facts: ['the user prefers dark mode'],
+        sessionSummary: 'Edited notes.md yesterday.',
       );
-      expect(
-        AgentService.buildToolsSuffix(guestOnly, memoryEnabled: false),
-        isNot(contains('"tool":"remember"')),
-      );
-      expect(
-        AgentService.buildToolsSuffix(guestOnly, extraGuestTools: true),
-        contains('"tool":"guestDownload"'),
-      );
-      expect(
-        AgentService.buildToolsSuffix(guestOnly, extraGuestTools: false),
-        isNot(contains('"tool":"guestDownload"')),
-      );
-      expect(
-        AgentService.buildToolsSuffix(guestOnly, backgroundTasks: true),
-        contains('"tool":"backgroundShell"'),
-      );
-      // Extra tools and backgroundShell also need the guest.
-      const noGuest = ToolAvailability();
-      expect(
-        AgentService.buildToolsSuffix(noGuest, extraGuestTools: true),
-        isNot(contains('"tool":"guestDownload"')),
-      );
-      expect(
-        AgentService.buildToolsSuffix(noGuest, backgroundTasks: true),
-        isNot(contains('"tool":"backgroundShell"')),
-      );
+      expect(turn, isNotNull);
+      expect(turn, contains('What you remember:'));
+      expect(turn, contains('the user prefers dark mode'));
+      expect(turn, contains('Session summary: Edited notes.md yesterday.'));
+      expect(turn, isNot(contains('How to work:')));
+      expect(turn, isNot(contains('write the new content back')));
     });
   });
 
   group('ToolAvailability.toolNames', () {
-    test('nothing available lists only the read-only status', () {
-      expect(const ToolAvailability().toolNames, ['wirelessStatus']);
+    test('nothing available lists the discovery tool and the read-only status', () {
+      expect(const ToolAvailability().toolNames,
+          ['listTools', 'wirelessStatus']);
     });
 
     test('all available lists every tool in prompt order', () {
       expect(
         ToolAvailability.all().toolNames,
         [
+          'listTools',
           'tap',
           'clickText',
           'swipe',
@@ -300,69 +407,4 @@ void main() {
     });
   });
 
-  group('AgentService.buildToolsSuffix method guide', () {
-    test('method section appears when the toggle is on', () {
-      final suffix = AgentService.buildToolsSuffix(
-        ToolAvailability.all(),
-        memoryEnabled: true,
-        extraGuestTools: true,
-        backgroundTasks: true,
-        methodGuide: true,
-      );
-      expect(suffix, contains('What you can do:'));
-      expect(suffix, contains('How to work:'));
-      expect(suffix, contains('Picture what "done" looks like'));
-      expect(suffix,
-          contains('never say a step is done when its tool failed'));
-      expect(suffix, contains('make the next plan'));
-      // Capabilities name the available groups.
-      expect(suffix, contains('control the phone screen'));
-      expect(suffix, contains('run phone shell commands'));
-      expect(suffix, contains('full Linux system'));
-      expect(suffix, contains('run long work in the background'));
-      expect(suffix, contains('remember facts for later chats'));
-    });
-
-    test('method section is absent when the toggle is off', () {
-      final suffix = AgentService.buildToolsSuffix(
-        ToolAvailability.all(),
-        memoryEnabled: true,
-        methodGuide: false,
-      );
-      expect(suffix, isNot(contains('How to work:')));
-      expect(suffix, isNot(contains('Picture what "done" looks like')));
-      expect(suffix, isNot(contains('make the next plan')));
-      // The capabilities line stays: it only lists available tools
-      // and is not governed by the toggle.
-      expect(suffix, contains('What you can do:'));
-      expect(suffix, contains('control the phone screen'));
-    });
-
-    test('capabilities omit unavailable groups', () {
-      const avail = ToolAvailability();
-      final suffix = AgentService.buildToolsSuffix(avail);
-      expect(suffix, isNot(contains('control the phone screen')));
-      expect(suffix, isNot(contains('run phone shell commands')));
-      expect(suffix, isNot(contains('full Linux system')));
-      expect(suffix, isNot(contains('remember facts')));
-      // No capabilities line at all when nothing is available.
-      expect(suffix, isNot(contains('What you can do:')));
-    });
-
-    test('explore line only names tools this run has', () {
-      const guestOnly = ToolAvailability(guestReady: true);
-      final guestSuffix = AgentService.buildToolsSuffix(guestOnly);
-      expect(guestSuffix, contains('guestList/guestShell/guestRead'));
-      expect(guestSuffix, isNot(contains('dumpScreen for the screen')));
-      const a11yOnly = ToolAvailability(accessibility: true);
-      final a11ySuffix = AgentService.buildToolsSuffix(a11yOnly);
-      expect(a11ySuffix, contains('dumpScreen for the screen'));
-      expect(a11ySuffix, isNot(contains('guestList/guestShell/guestRead')));
-      const none = ToolAvailability();
-      expect(
-        AgentService.buildToolsSuffix(none),
-        isNot(contains("If you don't know how, LOOK first")),
-      );
-    });
-  });
 }

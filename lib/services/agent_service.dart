@@ -25,6 +25,7 @@ import 'guest_tools.dart';
 import 'hive_service.dart';
 import 'inference_service.dart';
 import 'tool_availability.dart';
+import 'tool_registry.dart';
 
 /// One answer from the brain, naming which model gave it.
 class _BrainReply {
@@ -135,13 +136,6 @@ class AgentService extends GetxService {
   /// calls tools freely until it answers in plain text.
   final smartPlanningEnabled = true.obs;
 
-  /// Working-method guidance in the prompt (Settings → Agent).
-  /// Default on. When off, the "How to work" section is not added to
-  /// the prompt at all — zero load on the model. The "What you can
-  /// do" line is not governed by this toggle: it only ever lists
-  /// tools this run actually has.
-  final methodGuideEnabled = true.obs;
-
   /// Phase 6 — Strict privacy (Settings → Privacy). Default Normal
   /// (off): cloud requests are sent exactly as built, as today.
   /// Strict (on): API keys and tokens are masked by [redactSecrets]
@@ -249,11 +243,6 @@ class AgentService extends GetxService {
           defaultValue: true,
         ) ??
         true;
-    methodGuideEnabled.value = hive.getSetting<bool>(
-          AppConstants.keyMethodGuideEnabled,
-          defaultValue: true,
-        ) ??
-        true;
     privacyStrict.value = hive.getSetting<bool>(
           AppConstants.keyPrivacyStrict,
           defaultValue: false,
@@ -320,12 +309,6 @@ class AgentService extends GetxService {
     smartPlanningEnabled.value = value;
     await Get.find<HiveService>()
         .setSetting(AppConstants.keySmartPlanningEnabled, value);
-  }
-
-  Future<void> setMethodGuideEnabled(bool value) async {
-    methodGuideEnabled.value = value;
-    await Get.find<HiveService>()
-        .setSetting(AppConstants.keyMethodGuideEnabled, value);
   }
 
   Future<void> setPrivacyStrict(bool value) async {
@@ -411,8 +394,14 @@ class AgentService extends GetxService {
   /// Original memory logic: ALL facts go into the system prompt,
   /// unconditionally — no ranking, no selection, no filtering.
   /// Returns [systemPrompt] unchanged when memory is off or empty.
-  /// Used by the agent loop and by plain chat, so both paths inject
-  /// exactly the same facts.
+  /// Used by plain chat, so it injects exactly the same facts there.
+  /// The agent loop no longer uses it (2026-12-03): the facts ride
+  /// in the run-context turn ([runContextTurn]), so the load-time
+  /// system prompt stays byte-identical across runs. Plain chat
+  /// still injects per message — the same load-time move is owed
+  /// there (its system prompt mutates per message, which resets the
+  /// local engine's conversation on every message when facts or a
+  /// summary are present).
   static String withMemory(String systemPrompt, AgentMemoryService? memory) {
     if (memory == null ||
         !memory.enabled.value ||
@@ -511,14 +500,20 @@ class AgentService extends GetxService {
       taskRunSteps.clear();
     }
 
-    // Agent memory (original logic): ALL facts go into the system
-    // prompt at the start of every agent run, unconditionally — no
+    // Agent memory (original logic): ALL facts are given to the
+    // model at the start of every agent run, unconditionally — no
     // ranking, no selection, no filtering. Phase 2 selective
     // retrieval is removed from this path: it made recall depend on
     // the query matching, and its full-injection fallback was
     // unreachable because selection never came back empty.
+    // 2026-12-03: the facts ride in the run-context turn
+    // ([runContextTurn]), not in the system prompt — the load-time
+    // prompt must stay byte-identical across runs, or the local
+    // engine's conversation resets on every run.
     final memory = _memory;
-    var effectiveSystemPrompt = withMemory(systemPrompt, memory);
+    final memoryFacts = memory != null && memory.enabled.value
+        ? memory.facts.toList()
+        : <String>[];
     String summaryText = '';
     if (memory != null &&
         memory.enabled.value &&
@@ -527,12 +522,34 @@ class AgentService extends GetxService {
       summaryText = memory.summaryTextFor(sessionId);
     }
 
-    // Fresh availability snapshot for this run: the model is only
-    // told about tools that are actually usable right now, so it
-    // never calls a tool whose permission is off. Computed once per
-    // run, never cached across runs; executeTool re-checks it before
-    // running anything.
+    // Fresh availability snapshot for this run: the model is told
+    // which tools are actually usable right now in the run-context
+    // turn, so it rarely calls a tool whose permission is off.
+    // Computed once per run, never cached across runs; executeTool
+    // re-checks it before running anything.
     final availability = await toolAvailability();
+
+    // The frozen system prompt for this run: the base prompt plus
+    // the tools pointer plus the plan format — the same string on
+    // every call of the run and of every run, so the local engine's
+    // conversation survives. No toggles, no availability, no memory
+    // facts, no session summary ever enter it.
+    final agentPrompt = agentSystemPrompt(systemPrompt);
+
+    // The run-context turn (see [runContextTurn]): per-run data as
+    // one user turn at the end of the history, so it sits next to
+    // the current request. Kept by identity so the session summary
+    // at run end never treats it as something the user said.
+    Map<String, String>? runContextTurnMap;
+    final runContext = runContextTurn(
+      availability: availability,
+      facts: memoryFacts,
+      sessionSummary: summaryText,
+    );
+    if (runContext != null) {
+      runContextTurnMap = {'role': 'user', 'content': runContext};
+      messages.add(runContextTurnMap);
+    }
 
     // Plan state. Null until the first round yields a usable plan.
     AgentPlan? plan;
@@ -556,6 +573,10 @@ class AgentService extends GetxService {
     // per run (see the validation below the cut-off net) — never one
     // per round.
     var invalidArgsRetried = false;
+    // A `listTools` answer gets exactly one re-probe per run (see
+    // the free-form branch below): after the model sees the list it
+    // is asked for a plan once, not on every listing.
+    var listToolsReprobed = false;
     // The most recent successful guestRead in this plan, kept so a
     // read-then-write plan still has the content when the write step
     // runs: the Phase 1 budget keeps only the last tool result, so
@@ -564,10 +585,16 @@ class AgentService extends GetxService {
     // from Step 1"). Cleared when a new plan is adopted: it belongs
     // to one plan only. Capped like every tool result.
     String? retainedRead;
-    // The file the user asked to edit, if any: a write step that
-    // names no file gets it in its step prompt (see _planStepPrompt),
-    // so the model does not have to guess the "path" argument.
+    // The file the user asked to edit, if any: the loop enforces it
+    // in code (rewritePlanEditPaths on the plan, rewriteWriteCallPath
+    // before execution, and the arg-validation example) — the step
+    // prompt no longer names it.
     final editTarget = editedFileFrom(lastUserText);
+    // The last failed call of the current step, as canonical JSON:
+    // the retry round must not repeat it exactly (see the repeat
+    // guard before executeTool). Set when a step fails, cleared
+    // when a step succeeds or a new plan is adopted.
+    String? lastFailedCallJson;
 
     for (var round = 1; round <= maxToolRounds; round++) {
       if (shouldStop?.call() == true) {
@@ -581,10 +608,11 @@ class AgentService extends GetxService {
         prompt = '$lastUserText\n\n$_planProbeInstruction';
       } else if (plan != null) {
         // A step mid-retry keeps the retry prompt built after its
-        // failure (with the failure summary and the do-not-repeat
-        // instruction): rebuilding a plain step prompt here would
-        // silently drop it, and the model would repeat the exact
-        // failed call.
+        // failure (with the failure summary): rebuilding a plain
+        // step prompt here would silently drop it. The "do not
+        // repeat the exact failed call" rule is enforced in code
+        // now (the repeat guard before executeTool), not in that
+        // prompt.
         final retrying = plan.current != null &&
             plan.current!.retried &&
             plan.current!.status == AgentPlanStepStatus.doing;
@@ -592,14 +620,12 @@ class AgentService extends GetxService {
             ? _planDonePrompt(plan)
             : (retrying
                 ? lastUserTurn
-                : _planStepPrompt(plan,
-                    retainedRead: retainedRead, editTarget: editTarget));
+                : _planStepPrompt(plan, retainedRead: retainedRead));
       }
       final reply = await askModel(
         prompt: prompt,
-        systemPrompt: _toolsSystemPrompt(effectiveSystemPrompt, availability),
+        systemPrompt: agentPrompt,
         history: messages,
-        sessionSummary: summaryText,
         // A reply that may carry a plan (the round-1 probe, or the
         // plan-done answer after a finished plan) gets the plan
         // budget — a multi-step JSON plan does not fit in 320 tokens.
@@ -646,9 +672,8 @@ class AgentService extends GetxService {
         effectiveReply = await _maybeEscalatePlanProbe(
           reply: reply,
           systemPrompt:
-              _toolsSystemPrompt(effectiveSystemPrompt, availability),
+              agentPrompt,
           history: messages,
-          sessionSummary: summaryText,
           lastUserText: lastUserText,
         );
         if (effectiveReply.escalated) {
@@ -696,9 +721,8 @@ class AgentService extends GetxService {
                 'JSON, shorter: at most 5 steps, short titles, no '
                 'other text.',
             systemPrompt:
-                _toolsSystemPrompt(effectiveSystemPrompt, availability),
+                agentPrompt,
             history: messages,
-            sessionSummary: summaryText,
             maxTokens: planReplyMaxTokens,
           );
           parsed = AgentPlan.tryParseJson(retryReply.text) ??
@@ -758,8 +782,10 @@ class AgentService extends GetxService {
           final firstPlan = plan == null;
           plan = parsed;
           // A new plan starts with no read kept: the retained content
-          // belongs to the plan that read it.
+          // belongs to the plan that read it. Same for the failed
+          // call: a new plan's steps are new attempts, not retries.
           retainedRead = null;
+          lastFailedCallJson = null;
           // Mechanical edit enforcement (see rewritePlanEditPaths):
           // the method-guide bullet alone did not steer the plan —
           // live proof 2026-12-03, step 3 planned a new file for an
@@ -782,8 +808,8 @@ class AgentService extends GetxService {
             details: planText,
           ));
           messages.add({'role': 'assistant', 'content': replyText});
-          lastUserTurn = _planStepPrompt(plan,
-              retainedRead: retainedRead, editTarget: editTarget);
+          lastUserTurn =
+              _planStepPrompt(plan, retainedRead: retainedRead);
           // Let the screen settle before the next step.
           await Future.delayed(const Duration(milliseconds: 700));
           continue;
@@ -809,9 +835,8 @@ class AgentService extends GetxService {
               'as JSON, shorter: keep any text payload brief, no '
               'other text.',
           systemPrompt:
-              _toolsSystemPrompt(effectiveSystemPrompt, availability),
+              agentPrompt,
           history: messages,
-          sessionSummary: summaryText,
           maxTokens: stepReplyMaxTokens,
         );
         if (_parseToolCall(retryReply.text) != null) {
@@ -857,9 +882,8 @@ class AgentService extends GetxService {
               'as JSON, with all required arguments filled in — '
               '$missing. No other text.',
           systemPrompt:
-              _toolsSystemPrompt(effectiveSystemPrompt, availability),
+              agentPrompt,
           history: messages,
-          sessionSummary: summaryText,
           maxTokens: stepReplyMaxTokens,
         );
         final retryCall = _parseToolCall(retryReply.text);
@@ -935,6 +959,28 @@ class AgentService extends GetxService {
           onToolUse?.call(thinkLine);
         }
       }
+      // Repeat guard (replaces the old "do not repeat the exact
+      // failed call" prompt sentence): a step's retry round must not
+      // run the identical call that just failed — the step's one
+      // retry is for a DIFFERENT try. The comparison runs after the
+      // edit-path rewrite, so it compares what would actually
+      // execute. Only the retry round is guarded: a first attempt
+      // that matches an earlier step's failed call may be legitimate
+      // for a different step.
+      final repeated = plan != null &&
+          plan.current != null &&
+          plan.current!.retried &&
+          lastFailedCallJson != null &&
+          _canonicalCallJson(call) == lastFailedCallJson;
+      if (repeated) {
+        _recordAgentEvent(AgentEvent(
+          kind: AgentEventKind.error,
+          text: 'Step retry repeated the exact failed call: $name',
+          details: _head(replyText, rawReplyLogMaxChars),
+          tool: name,
+          round: round,
+        ));
+      }
       // A call still missing arguments after the one retry is never
       // executed: report the failure as the tool result, in the same
       // wording executeTool uses ("<tool> failed: …"), so the step
@@ -942,10 +988,13 @@ class AgentService extends GetxService {
       // required fields — and the doomed call never runs. The wording
       // matters: a guestRead failure must start with "guestRead
       // failed", or the retained-read logic below would keep it as
-      // read content.
+      // read content. A repeated call is reported the same way, and
+      // never runs either.
       final result = missing != null
           ? '$name failed: missing required arguments: $missing'
-          : await executeTool(call, availability: availability);
+          : repeated
+              ? '$name failed: repeated the exact failed call'
+              : await executeTool(call, availability: availability);
       final toolDurationMs =
           DateTime.now().difference(toolStartedAt).inMilliseconds;
       final normalized = ResultNormalizer.normalize(result);
@@ -1052,6 +1101,8 @@ class AgentService extends GetxService {
         if (!failed) {
           step.status = AgentPlanStepStatus.done;
           step.summary = AgentPlan.summarizeResult(result);
+          // The step succeeded: nothing to guard against repeating.
+          lastFailedCallJson = null;
           final done = plan.doneLine(stepIndex);
           toolUses.add(done);
           onToolUse?.call(done);
@@ -1064,9 +1115,12 @@ class AgentService extends GetxService {
           // One corrective retry, then the step is failed for good.
           // Mark it 'doing' so the next round sends the retry prompt
           // with the failure summary (and the summary line below reads
-          // 'failed, retrying', not 'failed').
+          // 'failed, retrying', not 'failed'). Remember the failed
+          // call: the retry round must not repeat it exactly (see
+          // the repeat guard before executeTool).
           step.status = AgentPlanStepStatus.doing;
           step.retried = true;
+          lastFailedCallJson = _canonicalCallJson(call);
           final retryLine =
               '↻ Step ${stepIndex + 1} failed — retrying once: ${step.text}';
           toolUses.add(retryLine);
@@ -1120,19 +1174,32 @@ class AgentService extends GetxService {
             plan,
             failedSummary: AgentPlan.summarizeResult(result),
             retainedRead: retainedRead,
-            editTarget: editTarget,
           );
         } else {
           lastUserTurn = plan.isComplete
               ? _planDonePrompt(plan)
-              : _planStepPrompt(plan,
-                  retainedRead: retainedRead, editTarget: editTarget);
+              : _planStepPrompt(plan, retainedRead: retainedRead);
         }
       } else {
         messages.add({'role': 'assistant', 'content': replyText});
-        lastUserTurn = 'Tool $name result:\n$result\n'
-            'Continue with the instruction. When done, reply with your '
-            'final answer as plain text.';
+        // After listing the tools the model still has no plan: ask
+        // for one again, once per run, now that the definitions are
+        // in history — otherwise the model would answer in plain
+        // text with the list in hand and never act. The result rides
+        // in this turn first (in free-form mode the tool result
+        // reaches the model only through this turn — there is no
+        // separate result turn), then the probe. Any other tool
+        // keeps the plain continuation.
+        if (name == 'listTools' &&
+            smartPlanningEnabled.value &&
+            !listToolsReprobed) {
+          listToolsReprobed = true;
+          lastUserTurn = 'Tool $name result:\n$result\n\n'
+              '$lastUserText\n\n$_planProbeInstruction';
+        } else {
+          lastUserTurn = 'Tool $name result:\n$result\n'
+              'When done, reply with your final answer as plain text.';
+        }
         messages.add({'role': 'user', 'content': lastUserTurn});
       }
       // Let the screen settle before the next dump.
@@ -1191,9 +1258,15 @@ class AgentService extends GetxService {
               .map((s) => s.text),
       ];
       try {
+        // The run-context turn is not something the user said: it
+        // is excluded by identity, so the summary never quotes it
+        // and its quoted file names never become entities.
+        final summaryTurns = runContextTurnMap == null
+            ? messages
+            : messages.where((m) => !identical(m, runContextTurnMap)).toList();
         await memory.updateSummary(
           sessionId: sessionId,
-          recentTurns: messages,
+          recentTurns: summaryTurns,
           completedSteps: completed,
           failedSteps: failedSteps,
         );
@@ -1222,14 +1295,18 @@ class AgentService extends GetxService {
   /// Phase 3: the plan is asked for as strict JSON first (goal +
   /// steps with doneWhen + toolHint); the plain PLAN: text format
   /// stays as the fallback the loop accepts when JSON is malformed.
+  /// The format itself lives in the load-time prompt
+  /// ([_planFormatBlock]) — this instruction is only the trigger, so
+  /// it stays short and never re-states the shape on every run. The
+  /// tool list is NOT in the load-time prompt either: if the request
+  /// needs a tool whose name the model does not know, the probe
+  /// names the one bootstrap call that lists them.
   static const _planProbeInstruction =
       'If this request needs more than one action, reply with ONLY a '
-      'short plan — at most 5 steps, one action each — as JSON:\n'
-      '{"goal": "<what to achieve>", "steps": [{"id": 1, "title": '
-      '"<first action>", "doneWhen": "<how to know it worked>", '
-      '"toolHint": "<tool name>"}]}\n'
-      'If you cannot write JSON, use this plain format instead:\nPLAN:\n'
-      '1. <first action>\n2. <second action>\n'
+      'short plan as JSON, in the plan format you already have (goal '
+      '+ steps, at most 5 steps, one action each). '
+      'If you need a tool and do not know its name, reply with '
+      '{"tool":"listTools"} first to see the tools. '
       'If it needs just one action, reply with the tool call directly '
       'as usual. If it needs no action at all, just answer in plain text.';
 
@@ -1252,12 +1329,17 @@ class AgentService extends GetxService {
   /// [retainedRead] is the content of the file this plan read earlier
   /// (see runToolLoop): it is re-injected here because the Phase 1
   /// budget keeps only the last tool result, and a read-then-write
-  /// plan would otherwise lose the content two steps later.
-  /// [editTarget] is the file the user asked to edit, if any.
+  /// plan would otherwise lose the content two steps later. It is
+  /// DATA — the content the step works on — not an instruction.
+  /// The file the user asked to edit is NOT named here: the loop
+  /// enforces it in code (rewritePlanEditPaths on the plan,
+  /// rewriteWriteCallPath before execution), and the prompt
+  /// sentence that used to name it was deleted 2026-12-03. The
+  /// "do not repeat the exact failed call" sentence is gone too:
+  /// the repeat guard before executeTool blocks an identical retry
+  /// in code.
   String _planStepPrompt(AgentPlan plan,
-      {String? failedSummary,
-      String? retainedRead,
-      String? editTarget}) {
+      {String? failedSummary, String? retainedRead}) {
     final step = plan.current!;
     final n = plan.currentIndex + 1;
     final hint = step.toolHint != null && step.toolHint!.isNotEmpty
@@ -1266,33 +1348,14 @@ class AgentService extends GetxService {
     final read = retainedRead != null && retainedRead.isNotEmpty
         ? '\n\n$retainedRead'
         : '';
-    // The concrete file for a write step: a step that names no file
-    // ("Write the content for the 3-page AI report") leaves the
-    // model to guess the "path" argument — live proof 2026-12-03,
-    // every tool call in chat b405973a had an empty path. When the
-    // user asked to edit a file, name it here. Only when the step
-    // names no other file: a step naming a different file was left
-    // alone deliberately (see rewritePlanEditPaths).
-    var target = '';
-    if (editTarget != null &&
-        editTarget.isNotEmpty &&
-        _isWriteStep(step)) {
-      final files = _fileTokens(step.text);
-      final lowerTarget = editTarget.toLowerCase();
-      if (files.every((f) => f.toLowerCase() == lowerTarget)) {
-        target = ' The file for this step is "$editTarget" — use it as '
-            'the "path" argument.';
-      }
-    }
     if (failedSummary != null) {
       return 'Step $n of ${plan.steps.length} ("${step.text}") — the last '
-          'attempt failed: $failedSummary. Do not repeat the exact failed '
-          'call — change the command or use a different tool, then try '
-          'once more.$_stepThinkLine$hint$read$target';
+          'attempt failed: $failedSummary. Try once more.'
+          '$_stepThinkLine$hint$read';
     }
     return 'Step $n of ${plan.steps.length}: "${step.text}".'
         '$_stepThinkLine Then reply with exactly one JSON tool call for '
-        'this step, no other text.$hint$read$target';
+        'this step, no other text.$hint$read';
   }
 
   /// Prompt once every step is done or failed: a new plan when parts
@@ -1358,8 +1421,10 @@ class AgentService extends GetxService {
   /// escalates, for any reason.
   /// [sessionSummary] the live session summary — flows into the
   /// budgeted packet (ContextBuilder), never into the loop's own list.
-  /// Memory facts reach the model through the system prompt already
-  /// (see [withMemory]), never through this call.
+  /// The agent loop passes '' here: its summary rides in the
+  /// run-context turn ([runContextTurn]) inside [history], so the
+  /// system prompt stays frozen. Memory facts likewise reach the
+  /// model through that turn, not through this call.
   Future<_BrainReply> askModel({
     required String prompt,
     required String systemPrompt,
@@ -1558,7 +1623,7 @@ class AgentService extends GetxService {
     required _BrainReply reply,
     required String systemPrompt,
     required List<Map<String, String>> history,
-    required String sessionSummary,
+    String sessionSummary = '',
     required String lastUserText,
   }) async {
     final parsed = AgentPlan.tryParseJson(reply.text) ??
@@ -1650,6 +1715,12 @@ class AgentService extends GetxService {
   bool _looksLikeCutOffToolCall(String text) {
     if (!_looksLikeToolCall(text)) return false;
     if (_parseToolCall(text) != null) return false;
+    // Delimited form first: its quotes are `<|"|>`, which the JSON
+    // brace scan below cannot see — a `}` inside a quoted paragraph
+    // would end that scan early and a truncated call would read as
+    // balanced. A complete-but-malformed delimited call is NOT cut
+    // off either: it just falls back to text, like its JSON twin.
+    if (_isDelimitedCall(text)) return _looksLikeCutOffDelimitedCall(text);
     final start = text.indexOf('{');
     if (start < 0) return false;
     var depth = 0;
@@ -1677,6 +1748,65 @@ class AgentService extends GetxService {
       }
     }
     return depth > 0 || inString;
+  }
+
+  /// True when the reply is shaped like the local model's delimited
+  /// call form: it carries the `<|"|>` quote delimiter or the
+  /// `<tool_call|>` terminator, or a registry tool name followed by
+  /// `{` with no JSON `"tool"` key in sight.
+  bool _isDelimitedCall(String text) =>
+      text.contains('<|"|>') ||
+      text.contains('<tool_call|>') ||
+      (_delimitedToolName(text) != null &&
+          !text.contains('"tool"') &&
+          !text.contains('"action"') &&
+          !text.contains('"tool_name"'));
+
+  /// True when a delimited call ([parseDelimitedToolCall]) was cut
+  /// off mid-write: the opening brace never closes, an array never
+  /// closes, or a `<|"|>`-quoted value never terminates. The scan
+  /// is delimiter-aware — a `}`, `,` or `[` inside a quoted
+  /// paragraph is value text, never structure — so only a genuinely
+  /// unfinished call reads as cut off.
+  bool _looksLikeCutOffDelimitedCall(String text) {
+    const quote = '<|"|>';
+    final namePattern = RegExp(r'([A-Za-z][A-Za-z0-9_]*)\s*\{');
+    int? start;
+    for (final m in namePattern.allMatches(text)) {
+      if (ToolRegistry.byName(m.group(1)!) != null) {
+        start = m.end - 1;
+        break;
+      }
+    }
+    if (start == null) return false;
+    var depth = 0;
+    var bracketDepth = 0;
+    var inQuote = false;
+    var i = start;
+    while (i < text.length) {
+      if (text.startsWith(quote, i)) {
+        inQuote = !inQuote;
+        i += quote.length;
+        continue;
+      }
+      if (inQuote) {
+        i++;
+        continue;
+      }
+      final c = text[i];
+      if (c == '{') {
+        depth++;
+      } else if (c == '}') {
+        depth--;
+        if (depth == 0) return false; // Balanced: not cut off.
+      } else if (c == '[') {
+        bracketDepth++;
+      } else if (c == ']') {
+        bracketDepth--;
+      }
+      i++;
+    }
+    return depth > 0 || bracketDepth > 0 || inQuote;
   }
 
   // ── Phase 6 — cloud verify / summarise on demand ────────────────
@@ -1766,235 +1896,117 @@ class AgentService extends GetxService {
 
   // ── Tool calls ────────────────────────────────────────────────────
 
-  /// The tool list the model sees. Only tools that are usable right
-  /// now are listed — a tool whose permission is off, whose pairing
-  /// is missing, or whose guest is not ready is not mentioned at all,
-  /// so the model never calls a tool that does not exist. The closing
-  /// "Choose the tool for the job" line only names groups that are
-  /// actually available. [ToolAvailability] is computed fresh at the
-  /// start of every run; executeTool rejects hidden tools too.
-  static String buildToolsSuffix(
-    ToolAvailability availability, {
-    bool memoryEnabled = false,
-    bool extraGuestTools = false,
-    bool backgroundTasks = false,
-    bool methodGuide = true,
+  // ── Load-time system prompt ─────────────────────────────────────
+  // The agent's system prompt is built ONCE per model load and never
+  // rebuilt per run, per step, or per message (2026-12-03, user
+  // order): rules that used to be re-injected as prompt text now
+  // live in deterministic code, and what is left in the prompt is
+  // a short pointer to the tools plus the plan format — never the
+  // tool definitions themselves. Those live saved in code
+  // ([ToolRegistry]) and reach the model only when it asks, through
+  // the `listTools` tool. A system prompt that is byte-identical
+  // across calls is what keeps the local engine's conversation
+  // alive: LiteRT (Gemma) disposes and recreates its conversation
+  // whenever the system instruction changes, and llama.cpp (GGUF)
+  // re-prefills the whole context on every call — either way a
+  // per-run system prompt re-pays the full prompt cost on every
+  // step. The cloud path is stateless per request, so the same
+  // frozen string is sent there too, minimal and constant.
+  //
+  // The frozen prompt is a pure function of the base prompt alone.
+  // Per-run state — which tools are actually usable right now, the
+  // remembered facts, the session summary — is DATA, and rides in
+  // the run-context turn ([runContextTurn]), never in this string.
+  // A tool the model calls without asking for its definition first
+  // is rejected by executeTool with a failure result when it is not
+  // usable right now, and the run-context turn says which groups
+  // are available, so the model rarely calls one blind.
+
+  /// The tools pointer, the only tools content in the load-time
+  /// prompt: tools exist, and how to reach them. The full
+  /// definitions live saved in code ([ToolRegistry]) — never in the
+  /// prompt — and the model receives them only when it asks, through
+  /// the `listTools` tool. The pointer also states the reply format
+  /// (exactly one JSON object), which is the one thing the model
+  /// must know before its first tool call.
+  static const _toolsPointer =
+      '\n\nPhone tools exist: this phone can be controlled (screen, '
+      'shell, Linux guest files). To see the tools, reply with '
+      '{"tool":"listTools"} — or with '
+      '{"tool":"listTools","filter":"<word>"} to narrow the list '
+      '(e.g. "file", "screen", "shell"). Use a tool by replying with '
+      'exactly one JSON object and no other text.\n';
+
+  /// The plan format, part of the load-time prompt: the round-1 probe
+  /// only has to ask for a plan, the shape is already known.
+  static const _planFormatBlock =
+      'Plans — if a request needs more than one action, reply with '
+      'ONLY a short plan as JSON:\n'
+      '{"goal": "<what to achieve>", "steps": [{"id": 1, "title": '
+      '"<first action>", "doneWhen": "<how to know it worked>", '
+      '"toolHint": "<tool name>"}]}\n'
+      'At most 5 steps, one action each. If you cannot write JSON, use '
+      'this plain format instead:\nPLAN:\n'
+      '1. <first action>\n2. <second action>\n';
+
+  /// The frozen agent system prompt: the base prompt plus the tools
+  /// pointer plus the plan format. Pure — the same base always gives
+  /// the same string, so the local engine's conversation survives
+  /// across runs. It carries no tool definitions (those live in
+  /// [ToolRegistry] and arrive on demand) and no per-run data
+  /// (see [runContextTurn]).
+  static String agentSystemPrompt(String base) =>
+      '$base$_toolsPointer$_planFormatBlock';
+
+  /// The run-context turn: per-run DATA as one user turn at the
+  /// start of the run — which tool groups are actually usable right
+  /// now, the remembered facts, the session summary. Data, not
+  /// steering: nothing here tells the model how to work, it only
+  /// says what is true right now. It rides in the message history
+  /// (so the context budget ages it out like any other turn) and
+  /// never in the system prompt, which keeps the load-time prompt
+  /// byte-identical. Null when there is nothing to say — an empty
+  /// run (no memory, no summary, every group available) needs no
+  /// turn at all.
+  static String? runContextTurn({
+    required ToolAvailability availability,
+    List<String> facts = const [],
+    String sessionSummary = '',
   }) {
-    final buffer = StringBuffer(
-      '\n\nPhone tools — you can control this phone. To use one, reply '
-      'with exactly one JSON object and no other text:\n',
-    );
-    if (availability.accessibility) {
-      buffer.write(
-        '{"tool":"tap","x":120,"y":300} — tap at dp coordinates;\n'
-        '{"tool":"clickText","text":"Settings"} — tap the item with this text;\n'
-        '{"tool":"swipe","x1":200,"y1":600,"x2":200,"y2":200};\n'
-        '{"tool":"back"}; {"tool":"home"}; {"tool":"recents"};\n'
-        '{"tool":"dumpScreen"} — lists visible texts with dp bounds '
-        '(* = clickable); use it first when you need to see the screen;\n',
-      );
-    }
-    buffer.write(
-      '{"tool":"wirelessStatus"} — wireless debugging status: on/off, '
-      'Wi-Fi IP, port, pairing;\n',
-    );
-    if (availability.wirelessPaired) {
-      buffer.write(
-        '{"tool":"wirelessShell","command":"getprop ro.build.version.sdk"} — '
-        'runs one command on this phone as the shell user '
-        '(getprop, settings get/put, pm list/grant/revoke, dumpsys, '
-        'logcat, ip, ps, input, svc, cmd, am start, uiautomator dump, '
-        'screencap);\n',
-      );
-    }
-    if (availability.guestReady) {
-      buffer.write(
-        'Linux guest tools — an Ubuntu system inside this app, as fake '
-        'root (python3, git, nodejs when installed):\n'
-        '{"tool":"guestShell","command":"ls -la","timeout":30} — runs one '
-        'command in the guest bash; pipes, redirects and && work; the '
-        'working directory persists across calls;\n'
-        '{"tool":"guestWrite","path":"notes.md","content":"..."} — writes '
-        'a file (max 100 KB per call, creates parent dirs); relative '
-        'paths live under /home/agent;\n'
-        '{"tool":"guestRead","path":"notes.md"} — reads a file as '
-        'text; Word (.docx) files come back as their extracted text;\n'
-        '{"tool":"guestList","path":"/home/agent"} — lists a directory.\n'
-        '{"tool":"guestShare","path":"notes.md"} — copies a guest file '
-        'to the phone\'s Downloads/PrivateLM folder and shows it as a '
-        'file card in the chat; use it when the user asks to see, '
-        'bring, open or send a file — the card appears automatically, '
-        'just tell the user the file name and where it is, never paste '
-        'the [FILE …] marker back into your answer;\n'
-        '{"tool":"guestWriteDocx","path":"report.docx","title":"...","paragraphs":["...","..."]} — writes a real Word (.docx) file '
-        'into the guest; use this for Word files, guestWrite for '
-        'md/txt — and to give any file to the user, follow with '
-        'guestShare;\n'
-        'Shared with the phone: /phone (this app\u2019s files), /sdcard '
-        '(shared files), /shared (/sdcard/PrivateLM) — the guest file '
-        'tools can read and write real phone files there.\n',
-      );
-    }
-    buffer.write(rememberToolLine(memoryEnabled));
-    if (availability.guestReady && extraGuestTools) {
-      buffer.write(
-        '{"tool":"guestDownload","url":"https://example.com/file.zip",'
-        '"path":"file.zip"} — downloads a file into the guest '
-        '(max 100 MB, 60 s);\n',
-      );
-      buffer.write(
-        '{"tool":"guestSearch","query":"TODO","path":"/home/agent"} — '
-        'searches file contents in the guest (max 20 matching lines);\n',
-      );
-    }
-    if (availability.guestReady && backgroundTasks) {
-      buffer.write(
-        '{"tool":"backgroundShell","command":"apt-get update"} — runs a '
-        'long command in the background and returns its job id at once; '
-        'check it in Settings → Background tasks;\n',
-      );
-    }
-    buffer.write(_capabilitiesLine(
-      availability,
-      memoryEnabled: memoryEnabled,
-      backgroundTasks: backgroundTasks,
-    ));
-    if (methodGuide) buffer.write(_methodSection(availability));
-    buffer.write(_closingSuffix(availability));
-    return buffer.toString();
-  }
-
-  /// One line saying what the agent can do right now — only the
-  /// groups the snapshot says are available, in plain words (the tool
-  /// lines above already carry the syntax). Empty when nothing but
-  /// the read-only status is there; the closing suffix already says
-  /// what to turn on in that case.
-  static String _capabilitiesLine(
-    ToolAvailability availability, {
-    bool memoryEnabled = false,
-    bool backgroundTasks = false,
-  }) {
-    final can = <String>[
-      if (availability.accessibility) 'control the phone screen',
-      if (availability.wirelessPaired) 'run phone shell commands',
-      if (availability.guestReady)
-        'use a full Linux system (files, shell, downloads, python, '
-            'git, node)',
-      if (availability.guestReady && backgroundTasks)
-        'run long work in the background',
-      if (memoryEnabled) 'remember facts for later chats',
-    ];
-    if (can.isEmpty) return '';
-    return 'What you can do: ${can.join('; ')}.\n';
-  }
-
-  /// How to work — a few short lines, not a manual. The model is
-  /// small and the context budget is fixed, so this stays tight: the
-  /// method only, never tool syntax (the tool lines above already say
-  /// that). Governed by the Settings → Agent toggle
-  /// [methodGuideEnabled]: when off, nothing here reaches the prompt
-  /// at all. The explore line only names tools this run actually
-  /// has — never a hidden one.
-  static String _methodSection(ToolAvailability availability) {
-    final buffer = StringBuffer('How to work:\n');
-    buffer.write(
-      '- Picture what "done" looks like first, then split the request '
-      'into steps; several tasks: do them in order.\n',
-    );
-    buffer.write(
-      '- One tool per step; check the result before the next. A step '
-      'that fails gets one different try, then ask the user — never '
-      'say a step is done when its tool failed.\n',
-    );
-    buffer.write(
-      '- If the user asked to edit a file, write the new content back '
-      'to that same file — never create a new file with a different '
-      'name unless the user asked for one.\n',
-    );
-    final explore = <String>[
-      if (availability.accessibility) 'dumpScreen for the screen',
-      if (availability.guestReady)
-        'guestList/guestShell/guestRead for files',
-    ];
-    if (explore.isNotEmpty) {
-      buffer.write(
-        '- If you don\'t know how, LOOK first — ${explore.join(', ')} '
-        '— never invent coordinates, paths, or content.\n',
-      );
-    }
-    buffer.write(
-      '- Ask when information is missing instead of inventing it. '
-      'When a plan finishes and parts remain, make the next plan; '
-      'when done, answer in plain text saying what was done.\n',
-    );
-    buffer.write(
-      '- The tools are yours, never the user\'s — never tell the user '
-      'to call a tool; call it yourself.\n',
-    );
-    return buffer.toString();
-  }
-
-  /// The closing guidance, naming only tool groups that are actually
-  /// available. When nothing but the read-only wirelessStatus is
-  /// there, it says what to turn on instead of naming tools that do
-  /// not exist.
-  static String _closingSuffix(ToolAvailability availability) {
-    final groups = <String>[
+    final buffer = StringBuffer('Run context — facts about this run:\n');
+    var wrote = false;
+    final available = <String>[
       if (availability.accessibility)
-        'accessibility (tap, clickText, dumpScreen) for anything on '
-            'the screen',
-      'wirelessStatus to check wireless debugging',
-      if (availability.wirelessPaired)
-        'wirelessShell for phone system commands',
-      if (availability.guestReady) 'guest tools for files and Linux commands',
-      if (availability.guestReady && availability.backgroundTasks)
-        'backgroundShell for long commands that should keep running '
-            'in the background',
+        'screen control (tap, clickText, dumpScreen)',
+      if (availability.wirelessPaired) 'phone shell (wirelessShell)',
+      if (availability.guestReady) 'Linux guest tools (files, shell, Word)',
     ];
-    final buffer = StringBuffer(
-      'Choose the tool for the job: ${groups.join(', ')} — you decide '
-      'per step.\n',
-    );
-    buffer.write(
-      'Work one step at a time: finish the current step before starting '
-      'the next. If a remembered fact already answers the request, use '
-      'it instead of acting.\n',
-    );
-    if (availability.accessibility) {
-      buffer.write('Tap only on coordinates from the dump. ');
-    }
-    buffer.write(
-      'After a tool result, continue until done, then reply with your '
-      'final answer as plain text.',
-    );
-    if (!availability.anyActionTool) {
+    final unavailable = <String>[
+      if (!availability.accessibility)
+        'screen control (accessibility is off)',
+      if (!availability.wirelessPaired) 'phone shell (not paired)',
+      if (!availability.guestReady) 'Linux guest (not set up)',
+    ];
+    // The availability line only appears when something is missing:
+    // when every group is available the schema alone says enough,
+    // and a run with nothing missing, no facts and no summary needs
+    // no turn at all.
+    if (unavailable.isNotEmpty) {
       buffer.write(
-        '\nNo other tools are available right now — if the user asks '
-        'for something that needs one, say which one to turn on '
-        '(accessibility in Settings → Accessibility, wireless pairing '
-        'in the Server view, the Linux guest in the Terminal tab) '
-        'instead of calling a tool that is not there.',
-      );
+          'Available now: ${available.isEmpty ? 'none' : available.join('; ')}.');
+      buffer.write(' Not available: ${unavailable.join('; ')}.\n');
+      wrote = true;
     }
-    return buffer.toString();
+    if (facts.isNotEmpty) {
+      buffer.write('${AgentMemoryStore.memorySection(facts)}\n');
+      wrote = true;
+    }
+    if (sessionSummary.trim().isNotEmpty) {
+      buffer.write('Session summary: ${sessionSummary.trim()}\n');
+      wrote = true;
+    }
+    return wrote ? buffer.toString().trim() : null;
   }
-
-  /// The tool list the model sees. Tools whose toggle is off are not
-  /// listed here, and executeTool rejects their calls too.
-  String _buildToolsSuffix(ToolAvailability availability) {
-    final memory = _memory;
-    final bg = _bgTasks;
-    return buildToolsSuffix(
-      availability,
-      memoryEnabled: memory != null && memory.enabled.value,
-      extraGuestTools: extraGuestToolsEnabled.value,
-      backgroundTasks: bg != null && bg.enabled.value,
-      methodGuide: methodGuideEnabled.value,
-    );
-  }
-
-  String _toolsSystemPrompt(String base, ToolAvailability availability) =>
-      base + _buildToolsSuffix(availability);
 
   /// Computes a fresh availability snapshot for one agent run: the
   /// accessibility service state from the system settings, the
@@ -2038,43 +2050,68 @@ class AgentService extends GetxService {
     }
   }
 
-  /// The `remember` tool line for the tools suffix, or '' when memory
-  /// is off — the tool must never be listed when it cannot run. Kept
-  /// in the original tool's short voice: one line. It names the
-  /// general scope (any fact worth remembering — about the user, a
-  /// project, a decision, a preference, a constraint) and tells the
-  /// model to call the tool instead of only replying to it. Nothing
-  /// is ever saved automatically — the model still decides whether
-  /// to call the tool; this line only tells it to.
-  static String rememberToolLine(bool memoryEnabled) {
-    if (!memoryEnabled) return '';
-    return '{"tool":"remember","fact":"the user prefers dark mode"} — '
-        'remember one short fact for later chats; when the user tells '
-        'you a fact worth remembering — about themselves, a project, '
-        'a decision, a preference, a constraint — call this tool with '
-        'it instead of only replying to it.\n';
-  }
-
   /// The tool name named in a raw model reply, when it can be read
   /// (`"tool": "guestWriteDocx"` — also `"action"` and `"tool_name"`
-  /// forms), or null when the reply names none. The raw reply may
-  /// be unparseable JSON, so this is a plain regex over the text,
-  /// not a parse. Pure, so tests can assert the name is found.
+  /// forms, and the local model's delimited `name{...}` form below),
+  /// or null when the reply names none. The raw reply may be
+  /// unparseable JSON, so this is a plain regex over the text, not a
+  /// parse. Pure, so tests can assert the name is found.
   static String? toolNameFromRaw(String reply) {
     final match = RegExp(r'"(?:tool|action|tool_name)"\s*:\s*"([^"]+)"')
         .firstMatch(reply);
     final name = match?.group(1);
-    return name == null || name.isEmpty ? null : name;
+    if (name != null && name.isNotEmpty) return name;
+    return _delimitedToolName(reply);
   }
 
-  bool _looksLikeToolCall(String reply) =>
+  /// The tool named by the local model's delimited call form
+  /// (`guestWriteDocx{...}`), or null when the reply holds no
+  /// `name{` whose name is a tool in the registry. The first
+  /// registry-known name wins, so leading prose (or a `<think>`
+  /// block) that happens to hold a brace cannot misname the call.
+  static String? _delimitedToolName(String reply) {
+    final namePattern = RegExp(r'([A-Za-z][A-Za-z0-9_]*)\s*\{');
+    for (final m in namePattern.allMatches(reply)) {
+      final name = m.group(1)!;
+      if (ToolRegistry.byName(name) != null) return name;
+    }
+    return null;
+  }
+
+  bool _looksLikeToolCall(String reply) => looksLikeToolCall(reply);
+
+  /// True when the reply visibly tried to call a tool: the JSON
+  /// forms (`"tool"` / `"action"` / `"tool_name"`), or the local
+  /// model's delimited form — its `<tool_call|>` terminator, its
+  /// `<|"|>` quote delimiter, or a registry tool name followed by
+  /// `{`. Pure, so tests can assert the detection.
+  ///
+  /// Live proof 2026-12-03: a long guestWriteDocx reply arrived as
+  /// `guestWriteDocx{path:<|"|>...<|"|>,...}<tool_call|>` — no
+  /// `"tool"` key anywhere — so the old detection missed it
+  /// entirely: no log, no retry, no escalation, and the raw reply
+  /// became the final answer.
+  static bool looksLikeToolCall(String reply) =>
       reply.contains('"tool"') ||
       reply.contains('"action"') ||
-      reply.contains('"tool_name"');
+      reply.contains('"tool_name"') ||
+      reply.contains('<tool_call|>') ||
+      reply.contains('<|"|>') ||
+      _delimitedToolName(reply) != null;
+
+  /// Extracts the first tool call from the model reply, or null when
+  /// there is none. JSON first (the documented format); when that
+  /// fails, the local model's delimited form
+  /// ([parseDelimitedToolCall]). Every caller — the loop, the
+  /// askModel failure path, the cut-off net — reads through here,
+  /// so a normalized call gets the same validation, execution-time
+  /// edit enforcement, and retry as a JSON one.
+  Map<String, dynamic>? _parseToolCall(String reply) =>
+      _parseJsonToolCall(reply) ?? parseDelimitedToolCall(reply);
 
   /// Extracts the first JSON object from the model reply, or null when
   /// there is no balanced `{...}` block in it. Tolerates ```json fences.
-  Map<String, dynamic>? _parseToolCall(String reply) {
+  Map<String, dynamic>? _parseJsonToolCall(String reply) {
     var text = reply.trim();
     if (text.startsWith('```')) {
       final end = text.indexOf('```', 3);
@@ -2129,6 +2166,167 @@ class AgentService extends GetxService {
       }
     }
     return null;
+  }
+
+  /// The local model's delimited tool-call form, as emitted live by
+  /// Gemma via LiteRT for long write calls (2026-12-03, chat
+  /// a2b1b954):
+  ///
+  /// `guestWriteDocx{path:<|"|>ai_report_3page.docx<|"|>,title:<|"|>...<|"|>,paragraphs:[<|"|>...<|"|>,<|"|>...<|"|>]}<tool_call|>`
+  ///
+  /// That is: `name{key:<|"|>value<|"|>,...}` with an optional
+  /// `<tool_call|>` terminator — no `"tool"` key, no quoted keys,
+  /// `<|"|>` as the literal quote delimiter. Short calls come out
+  /// as proper JSON and parse fine; long write calls with a big
+  /// prose payload degenerate into this. Normalizes the call into
+  /// the standard map (`{'tool': name, ...args}`), or null when the
+  /// reply holds no complete delimited call for a registry tool.
+  /// Pure, so tests can assert the normalization.
+  ///
+  /// Parsing is delimiter-aware, never a naive split: values are
+  /// scanned for their closing `<|"|>`, so a `}`, `,` or `[` inside
+  /// a paragraph cannot end the value or the call early. Any tool
+  /// in the registry normalizes, not just guestWriteDocx. A call
+  /// that is truncated (unterminated quote, unclosed `[` or `{`)
+  /// returns null — the cut-off net, not this parser, owns the
+  /// retry. Trailing text after the closing `}` (the terminator,
+  /// whitespace, prose) is ignored, like the JSON path ignores
+  /// trailing text after its balanced block.
+  static Map<String, dynamic>? parseDelimitedToolCall(String reply) {
+    final namePattern = RegExp(r'([A-Za-z][A-Za-z0-9_]*)\s*\{');
+    for (final m in namePattern.allMatches(reply)) {
+      final name = m.group(1)!;
+      if (ToolRegistry.byName(name) == null) continue;
+      final parsed = _parseDelimitedArgs(reply, m.end, name);
+      if (parsed != null) return parsed;
+    }
+    return null;
+  }
+
+  /// Parses the `{...}` body of a delimited call starting just past
+  /// the opening brace at [start]. Null on any malformed or
+  /// truncated body: a missing colon, an unterminated quoted value,
+  /// an unclosed array, or a missing closing brace.
+  static Map<String, dynamic>? _parseDelimitedArgs(
+      String text, int start, String name) {
+    const quote = '<|"|>';
+    var i = start;
+    final args = <String, dynamic>{};
+
+    void skipWs() {
+      while (i < text.length && text[i].trim().isEmpty) {
+        i++;
+      }
+    }
+
+    // A `<|"|>...<|"|>` quoted string starting at [i]; null when
+    // the opening delimiter is absent or the closing one never comes.
+    String? readQuoted() {
+      if (!text.startsWith(quote, i)) return null;
+      final end = text.indexOf(quote, i + quote.length);
+      if (end < 0) return null;
+      final value = text.substring(i + quote.length, end);
+      i = end + quote.length;
+      return value;
+    }
+
+    // One value: a quoted string, an array of quoted strings, or a
+    // bare token (a number, or a word) up to ',' or '}'. Null when
+    // the value cannot be read.
+    dynamic readValue() {
+      skipWs();
+      if (i >= text.length) return null;
+      if (text.startsWith(quote, i)) return readQuoted();
+      if (text[i] == '[') {
+        i++;
+        final items = <String>[];
+        skipWs();
+        if (i < text.length && text[i] == ']') {
+          i++;
+          return items;
+        }
+        while (true) {
+          skipWs();
+          final item = readQuoted();
+          if (item == null) return null;
+          items.add(item);
+          skipWs();
+          if (i >= text.length) return null;
+          if (text[i] == ',') {
+            i++;
+            skipWs();
+            // A trailing comma before ']' is tolerated.
+            if (i < text.length && text[i] == ']') {
+              i++;
+              return items;
+            }
+            continue;
+          }
+          if (text[i] == ']') {
+            i++;
+            return items;
+          }
+          return null;
+        }
+      }
+      final end = text.indexOf(RegExp(r'[,}]'), i);
+      if (end < 0) return null;
+      final token = text.substring(i, end).trim();
+      i = end;
+      if (token.isEmpty) return null;
+      return int.tryParse(token) ?? double.tryParse(token) ?? token;
+    }
+
+    // Coordinates are the only numeric arguments executeTool reads
+    // as numbers (`(call['x'] as num?)`): a quoted "120" must arrive
+    // as 120, or the cast throws and the tool fails. Every other
+    // argument stays a string — a numeric-looking title or path
+    // must never be coerced.
+    dynamic coerceForKey(String key, dynamic value) {
+      if (value is! String) return value;
+      switch (key) {
+        case 'x':
+        case 'y':
+        case 'x1':
+        case 'y1':
+        case 'x2':
+        case 'y2':
+          return int.tryParse(value) ?? double.tryParse(value) ?? value;
+        default:
+          return value;
+      }
+    }
+
+    skipWs();
+    // An empty body (`name{}`) is a call with no arguments — the
+    // arg validation owns it, not the parser.
+    if (i < text.length && text[i] == '}') {
+      return {'tool': name};
+    }
+    while (true) {
+      skipWs();
+      final keyMatch =
+          RegExp(r'[A-Za-z][A-Za-z0-9_]*').matchAsPrefix(text, i);
+      if (keyMatch == null) return null;
+      final key = keyMatch.group(0)!;
+      i = keyMatch.end;
+      skipWs();
+      if (i >= text.length || text[i] != ':') return null;
+      i++;
+      final value = readValue();
+      if (value == null) return null;
+      args[key] = coerceForKey(key, value);
+      skipWs();
+      if (i >= text.length) return null;
+      if (text[i] == ',') {
+        i++;
+        continue;
+      }
+      if (text[i] == '}') {
+        return {'tool': name, ...args};
+      }
+      return null;
+    }
   }
 
   /// Why [name] cannot run under [availability], or null when it
@@ -2212,6 +2410,15 @@ class AgentService extends GetxService {
     if (blocked != null) return blocked;
     try {
       switch (name) {
+        case 'listTools':
+          // The discovery tool: the model reaches the saved tool
+          // definitions only through this call, and only the ones
+          // usable right now (optionally filtered). It is never
+          // gated — it is the entry point — and its result is a
+          // tool result like any other, so the context budget
+          // (4000 chars) caps it the same way.
+          final filter = '${call['filter'] ?? ''}';
+          return ToolRegistry.render(avail, filter: filter);
         case 'tap':
           final x = (call['x'] as num?)?.toDouble();
           final y = (call['y'] as num?)?.toDouble();
@@ -2940,6 +3147,13 @@ class AgentService extends GetxService {
   /// a newline, so all whitespace is collapsed. Pure, so tests can
   /// assert the visible line contains the summary, not the raw
   /// result.
+  ///
+  /// No emoji in the stored line: it is saved as a chat message and
+  /// so enters the model-visible history, and the model imitates
+  /// emoji-prefixed tool lines in its own prose (live proof
+  /// 2026-12-03: the model's reply carried 🤖 tokens aping the
+  /// `🔧 used tool …` lines it had seen). Plain text reads just as
+  /// well in the chat bubble.
   static String visibleToolLine({
     required String brain,
     String? cloudLabel,
@@ -2951,32 +3165,18 @@ class AgentService extends GetxService {
     final tool = toolDescription.length <= 100
         ? toolDescription
         : '${toolDescription.substring(0, 100)}…';
-    return '🔧 used tool [$label]: $tool → $summary'
+    return 'Used tool [$label]: $tool → $summary'
         .replaceAll(RegExp(r'\s+'), ' ');
   }
 
-  /// Required arguments per tool, in one place: the JSON key for each
-  /// argument the tool cannot run without. A key is satisfied by a
-  /// non-empty string (trimmed), a non-empty list, or any non-null
-  /// number. Tools not listed take no required arguments (guestList
-  /// defaults its path; back/home/recents/dumpScreen/wirelessStatus
-  /// take none). guestWriteDocx also needs its content — a non-empty
-  /// title or paragraphs — see [missingToolArgs].
-  static const _requiredToolArgs = <String, List<String>>{
-    'guestRead': ['path'],
-    'guestWrite': ['path', 'content'],
-    'guestWriteDocx': ['path'],
-    'guestShare': ['path'],
-    'guestDownload': ['url', 'path'],
-    'guestShell': ['command'],
-    'wirelessShell': ['command'],
-    'backgroundShell': ['command'],
-    'tap': ['x', 'y'],
-    'swipe': ['x1', 'y1', 'x2', 'y2'],
-    'clickText': ['text'],
-    'remember': ['fact'],
-    'guestSearch': ['query'],
-  };
+  /// Required arguments per tool: read from the registry
+  /// ([ToolRegistry]) — the single source of truth — never a second
+  /// table here. A key is satisfied by a non-empty string (trimmed),
+  /// a non-empty list, or any non-null number. Tools with no required
+  /// arguments (guestList defaults its path; back/home/recents/
+  /// dumpScreen/wirelessStatus/listTools take none) are never
+  /// rejected here. guestWriteDocx also needs its content — a
+  /// non-empty title or paragraphs — see [missingToolArgs].
 
   /// Human-readable hint for one required argument, for the retry
   /// prompt. [exampleFile] is the file the user asked to edit, when
@@ -3029,8 +3229,8 @@ class AgentService extends GetxService {
   static String? missingToolArgs(Map<String, dynamic> call,
       {String? exampleFile}) {
     final name = '${call['tool'] ?? call['action'] ?? ''}';
-    final required = _requiredToolArgs[name];
-    if (required == null) return null;
+    final required = ToolRegistry.byName(name)?.requiredArgs;
+    if (required == null || required.isEmpty) return null;
     final missing = <String>[];
     for (final key in required) {
       if (_isEmptyArg(call[key])) {
@@ -3241,6 +3441,28 @@ class AgentService extends GetxService {
     return true;
   }
 
+  /// A tool call as canonical JSON (keys sorted, nested maps sorted
+  /// too), so two calls can be compared for exact equality: the
+  /// repeat guard compares the retry round's call with the failed
+  /// one, and "exact" means every key and value matches — a call
+  /// that changes anything at all (a different command, a different
+  /// path, one more argument) is a different try. Pure, so tests can
+  /// assert on it.
+  static String _canonicalCallJson(Map<String, dynamic> call) {
+    Object? sort(Object? value) {
+      if (value is Map) {
+        final keys = value.keys.map((k) => '$k').toList()..sort();
+        return {
+          for (final k in keys) k: sort(value[k]),
+        };
+      }
+      if (value is List) return value.map(sort).toList();
+      return value;
+    }
+
+    return jsonEncode(sort(call));
+  }
+
   /// First [max] chars of a command or argument, for a log line.
   String _short(String text, [int max = 100]) =>
       text.length <= max ? text : '${text.substring(0, max)}…';
@@ -3296,6 +3518,11 @@ class AgentService extends GetxService {
         return 'guestSearch "${call['query'] ?? ''}"';
       case 'backgroundShell':
         return 'backgroundShell "${call['command'] ?? ''}"';
+      case 'listTools':
+        final filter = '${call['filter'] ?? ''}';
+        return filter.isEmpty
+            ? 'listTools'
+            : 'listTools "$filter"';
       default:
         return name;
     }

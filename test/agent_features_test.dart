@@ -13,6 +13,8 @@ import 'package:privatelm/services/context_builder.dart';
 import 'package:privatelm/services/guest_tools.dart';
 import 'package:privatelm/services/hive_service.dart';
 import 'package:privatelm/services/memory_facts.dart';
+import 'package:privatelm/services/tool_availability.dart';
+import 'package:privatelm/services/tool_registry.dart';
 
 void main() {
   group('AgentMemoryStore.addFact', () {
@@ -540,31 +542,40 @@ void main() {
     });
   });
 
-  group('AgentService.rememberToolLine', () {
-    test('the instruction is general, not preference-only', () {
-      // The memory fix: the instruction must cover ANY fact worth
+  group('ToolRegistry — remember', () {
+    test('the definition is general, not preference-only', () {
+      // The memory fix: the definition must cover ANY fact worth
       // remembering — user, project, decision, preference,
       // constraint — and explicitly tell the model to call the tool
       // instead of only replying.
-      final line = AgentService.rememberToolLine(true);
-      expect(line, contains('"tool":"remember"'));
-      expect(line, contains('call this tool'));
-      expect(line, contains('instead of only replying'));
+      final definition = ToolRegistry.byName('remember')!;
+      expect(definition.line, contains('"tool":"remember"'));
+      expect(definition.line, contains('call this tool'));
+      expect(definition.line, contains('instead of only replying'));
       for (final kind in [
         'project',
         'decision',
         'preference',
         'constraint',
       ]) {
-        expect(line, contains(kind));
+        expect(definition.line, contains(kind));
       }
-      // Nothing is saved automatically — the line instructs, the
-      // model still decides.
-      expect(line, isNot(contains('automatic')));
+      // Nothing is saved automatically — the definition instructs,
+      // the model still decides.
+      expect(definition.line, isNot(contains('automatic')));
     });
 
-    test('absent when memory is off', () {
-      expect(AgentService.rememberToolLine(false), isEmpty);
+    test('hidden when memory is off, listed when on', () {
+      const off = ToolAvailability(memoryEnabled: false);
+      expect(
+        ToolRegistry.available(off).map((d) => d.name),
+        isNot(contains('remember')),
+      );
+      const on = ToolAvailability(memoryEnabled: true);
+      expect(
+        ToolRegistry.available(on).map((d) => d.name),
+        contains('remember'),
+      );
     });
   });
 

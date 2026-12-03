@@ -7,7 +7,6 @@ import 'package:hive/hive.dart';
 import 'package:privatelm/services/agent_service.dart';
 import 'package:privatelm/services/hive_service.dart';
 import 'package:privatelm/services/inference_service.dart';
-import 'package:privatelm/services/tool_availability.dart';
 
 /// Scripted brain: returns the queued replies in order and records
 /// every prompt it was asked, so the prompts the loop builds (retry,
@@ -175,7 +174,7 @@ void main() {
   });
 
   group('retry and plan-done prompts', () {
-    test('retry forbids repeating the failed call; done prompt names '
+    test('retry repeats are blocked in code; done prompt names '
         'failed steps', () async {
       const plan =
           '{"goal": "Open Settings and list the files", "steps": [{"id": 1, '
@@ -198,13 +197,17 @@ void main() {
       );
       expect(result.hitLimit, isFalse);
       expect(result.finalText, contains('Done'));
-      // The retry prompt the model actually received forbids
-      // repeating the identical failed call.
+      // The retry prompt no longer carries the instruction —
+      // the repeat is blocked in code instead (the guard before
+      // executeTool). The second identical tap never ran, and the
+      // step failed with the guard's wording.
       expect(
         _capturedPrompts.any(
             (p) => p.contains('Do not repeat the exact failed call')),
-        isTrue,
+        isFalse,
       );
+      expect(result.toolUses.join('\n'),
+          contains('repeated the exact failed call'));
       // The plan-done prompt names the failed step and asks the
       // final answer to name it too.
       final donePrompt = _capturedPrompts.firstWhere(
@@ -213,28 +216,6 @@ void main() {
       );
       expect(donePrompt, isNotEmpty);
       expect(donePrompt, contains('Tap Settings'));
-    });
-  });
-
-  group('method guide: tools are the agent\'s', () {
-    test('says never to tell the user to call a tool', () {
-      final suffix = AgentService.buildToolsSuffix(
-        ToolAvailability.all(),
-        methodGuide: true,
-      );
-      expect(suffix, contains('How to work:'));
-      expect(
-        suffix,
-        contains(
-            "The tools are yours, never the user's — never tell the user "
-            'to call a tool; call it yourself.'),
-      );
-      // The section stays tight: header + at most 6 lines.
-      final start = suffix.indexOf('How to work:');
-      final end = suffix.indexOf('Choose the tool for the job:');
-      final section = suffix.substring(start, end).split('\n');
-      final lines = section.where((l) => l.trim().isNotEmpty).toList();
-      expect(lines.length, lessThanOrEqualTo(7));
     });
   });
 }

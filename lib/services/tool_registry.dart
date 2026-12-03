@@ -1,0 +1,361 @@
+import 'tool_availability.dart';
+
+/// A phone tool's definition, saved in code — the single source of
+/// truth for what a tool is, what it takes, and when it may be used.
+///
+/// The model never sees this file directly. The load-time system
+/// prompt carries only a short pointer to the `listTools` tool
+/// ([AgentService.agentSystemPrompt]); the model reaches the
+/// definitions only when it actually needs a tool, by calling
+/// `listTools`, and receives only the definitions that are
+/// available right now (and, with a filter, only the relevant
+/// ones). The same definitions back the arg validation
+/// ([AgentService.missingToolArgs]), so the required-argument list
+/// is defined once, here, and never duplicated in a prompt.
+///
+/// Pure Dart — no Flutter, no GetX — unit-testable on its own.
+///
+/// What gates a tool ([ToolNeed]) mirrors
+/// [AgentService.executeTool]'s gate exactly: a tool the registry
+/// hides is also rejected there, and vice versa — the two can never
+/// disagree, because both read the same snapshot.
+enum ToolNeed {
+  /// Always usable (wirelessStatus, listTools).
+  always,
+
+  /// The accessibility service is enabled (screen tools).
+  accessibility,
+
+  /// The phone is paired for wireless debugging (wirelessShell).
+  wirelessPaired,
+
+  /// The Linux guest is set up (guest file/shell tools).
+  guestReady,
+
+  /// Guest set up AND the extra-guest-tools toggle is on.
+  guestExtra,
+
+  /// Guest set up AND the background-tasks toggle is on.
+  guestBackground,
+
+  /// The agent-memory toggle is on (remember).
+  memory,
+}
+
+/// One phone tool: its name, what it does, the exact JSON shape the
+/// model must send, the arguments it cannot run without, and when it
+/// may be used. [keywords] are only for the `listTools` filter —
+/// words the model might use to ask for this tool ("file", "screen",
+/// "shell") that appear in neither the name nor the description.
+class ToolDefinition {
+  final String name;
+  final String description;
+  final String example;
+  final List<String> requiredArgs;
+  final List<String> keywords;
+  final ToolNeed need;
+
+  const ToolDefinition({
+    required this.name,
+    required this.description,
+    required this.example,
+    this.requiredArgs = const [],
+    this.keywords = const [],
+    required this.need,
+  });
+
+  /// True when this tool may be used right now, for [availability].
+  bool isAvailable(ToolAvailability availability) => switch (need) {
+        ToolNeed.always => true,
+        ToolNeed.accessibility => availability.accessibility,
+        ToolNeed.wirelessPaired => availability.wirelessPaired,
+        ToolNeed.guestReady => availability.guestReady,
+        ToolNeed.guestExtra =>
+          availability.guestReady && availability.extraGuestTools,
+        ToolNeed.guestBackground =>
+          availability.guestReady && availability.backgroundTasks,
+        ToolNeed.memory => availability.memoryEnabled,
+      };
+
+  /// True when [filter] (one or more words) describes this tool:
+  /// every word appears as a whole word in the name, description,
+  /// example, or keywords (plural-insensitive: "files" matches
+  /// "file"). Whole words only — "screen" must not match
+  /// "screencap" in wirelessShell's description. An empty filter
+  /// matches everything.
+  bool matchesFilter(String filter) {
+    String stem(String word) {
+      if (word.length > 3 &&
+          word.endsWith('s') &&
+          !word.endsWith('ss') &&
+          !word.endsWith('us')) {
+        return word.substring(0, word.length - 1);
+      }
+      return word;
+    }
+
+    final words = filter
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .map(stem);
+    if (words.isEmpty) return true;
+    final haystack = '$name $description $example ${keywords.join(' ')}'
+        .toLowerCase()
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((w) => w.isNotEmpty)
+        .map(stem)
+        .toSet();
+    return words.every(haystack.contains);
+  }
+
+  /// One line as the model sees it: the JSON shape plus its meaning.
+  String get line => '$example — $description';
+}
+
+/// The tool registry: every tool the agent can call, in the order
+/// the model sees them (listTools first — it is the entry point).
+class ToolRegistry {
+  static const List<ToolDefinition> all = [
+    ToolDefinition(
+      name: 'listTools',
+      description: 'lists the phone tools you can use right now, with '
+          'their JSON shapes; "filter" is optional and narrows the '
+          'list to tools matching a word',
+      example: '{"tool":"listTools"}',
+      keywords: ['tool', 'list'],
+      need: ToolNeed.always,
+    ),
+    ToolDefinition(
+      name: 'tap',
+      description: 'tap at dp coordinates',
+      example: '{"tool":"tap","x":120,"y":300}',
+      requiredArgs: ['x', 'y'],
+      keywords: ['screen'],
+      need: ToolNeed.accessibility,
+    ),
+    ToolDefinition(
+      name: 'clickText',
+      description: 'tap the item with this text',
+      example: '{"tool":"clickText","text":"Settings"}',
+      requiredArgs: ['text'],
+      keywords: ['screen'],
+      need: ToolNeed.accessibility,
+    ),
+    ToolDefinition(
+      name: 'swipe',
+      description: 'swipe from one point to another',
+      example: '{"tool":"swipe","x1":200,"y1":600,"x2":200,"y2":200}',
+      requiredArgs: ['x1', 'y1', 'x2', 'y2'],
+      keywords: ['screen'],
+      need: ToolNeed.accessibility,
+    ),
+    ToolDefinition(
+      name: 'back',
+      description: 'go back',
+      example: '{"tool":"back"}',
+      keywords: ['screen'],
+      need: ToolNeed.accessibility,
+    ),
+    ToolDefinition(
+      name: 'home',
+      description: 'go to the home screen',
+      example: '{"tool":"home"}',
+      keywords: ['screen'],
+      need: ToolNeed.accessibility,
+    ),
+    ToolDefinition(
+      name: 'recents',
+      description: 'open recent apps',
+      example: '{"tool":"recents"}',
+      keywords: ['screen'],
+      need: ToolNeed.accessibility,
+    ),
+    ToolDefinition(
+      name: 'dumpScreen',
+      description: 'lists visible texts with dp bounds '
+          '(* = clickable); use it first when you need to see the screen',
+      example: '{"tool":"dumpScreen"}',
+      keywords: ['screen'],
+      need: ToolNeed.accessibility,
+    ),
+    ToolDefinition(
+      name: 'wirelessStatus',
+      description:
+          'wireless debugging status: on/off, Wi-Fi IP, port, pairing',
+      example: '{"tool":"wirelessStatus"}',
+      keywords: ['phone', 'shell'],
+      need: ToolNeed.always,
+    ),
+    ToolDefinition(
+      name: 'wirelessShell',
+      description: 'runs one command on this phone as the shell user '
+          '(getprop, settings get/put, pm list/grant/revoke, dumpsys, '
+          'logcat, ip, ps, input, svc, cmd, am start, uiautomator dump, '
+          'screencap)',
+      example:
+          '{"tool":"wirelessShell","command":"getprop ro.build.version.sdk"}',
+      requiredArgs: ['command'],
+      keywords: ['phone', 'shell'],
+      need: ToolNeed.wirelessPaired,
+    ),
+    ToolDefinition(
+      name: 'guestShell',
+      description: 'runs one command in the guest bash; pipes, '
+          'redirects and && work; the working directory persists '
+          'across calls',
+      example: '{"tool":"guestShell","command":"ls -la","timeout":30}',
+      requiredArgs: ['command'],
+      keywords: ['shell', 'linux', 'command'],
+      need: ToolNeed.guestReady,
+    ),
+    ToolDefinition(
+      name: 'guestWrite',
+      description: 'writes a file (max 100 KB per call, creates parent '
+          'dirs); relative paths live under /home/agent',
+      example: '{"tool":"guestWrite","path":"notes.md","content":"..."}',
+      requiredArgs: ['path', 'content'],
+      keywords: ['file'],
+      need: ToolNeed.guestReady,
+    ),
+    ToolDefinition(
+      name: 'guestRead',
+      description: 'reads a file as text; Word (.docx) files come back '
+          'as their extracted text',
+      example: '{"tool":"guestRead","path":"notes.md"}',
+      requiredArgs: ['path'],
+      keywords: ['file'],
+      need: ToolNeed.guestReady,
+    ),
+    ToolDefinition(
+      name: 'guestList',
+      description: 'lists a directory',
+      example: '{"tool":"guestList","path":"/home/agent"}',
+      keywords: ['file', 'directory'],
+      need: ToolNeed.guestReady,
+    ),
+    ToolDefinition(
+      name: 'guestShare',
+      description: 'copies a guest file to the phone\'s '
+          'Downloads/PrivateLM folder and shows it as a file card in '
+          'the chat; use it when the user asks to see, bring, open or '
+          'send a file — the card appears automatically, just tell the '
+          'user the file name and where it is, never paste the '
+          '[FILE …] marker back into your answer',
+      example: '{"tool":"guestShare","path":"notes.md"}',
+      requiredArgs: ['path'],
+      keywords: ['file'],
+      need: ToolNeed.guestReady,
+    ),
+    ToolDefinition(
+      name: 'guestWriteDocx',
+      description: 'writes a real Word (.docx) file into the guest; '
+          'use this for Word files, guestWrite for md/txt — and to '
+          'give any file to the user, follow with guestShare',
+      example:
+          '{"tool":"guestWriteDocx","path":"report.docx","title":"...",'
+          '"paragraphs":["...","..."]}',
+      requiredArgs: ['path'],
+      keywords: ['file', 'word', 'document'],
+      need: ToolNeed.guestReady,
+    ),
+    ToolDefinition(
+      name: 'remember',
+      description: 'remember one short fact for later chats; when the '
+          'user tells you a fact worth remembering — about themselves, '
+          'a project, a decision, a preference, a constraint — call '
+          'this tool with it instead of only replying to it',
+      example: '{"tool":"remember","fact":"the user prefers dark mode"}',
+      requiredArgs: ['fact'],
+      keywords: ['memory', 'fact'],
+      need: ToolNeed.memory,
+    ),
+    ToolDefinition(
+      name: 'guestDownload',
+      description:
+          'downloads a file into the guest (max 100 MB, 60 s)',
+      example:
+          '{"tool":"guestDownload","url":"https://example.com/file.zip",'
+          '"path":"file.zip"}',
+      requiredArgs: ['url', 'path'],
+      keywords: ['file', 'download'],
+      need: ToolNeed.guestExtra,
+    ),
+    ToolDefinition(
+      name: 'guestSearch',
+      description:
+          'searches file contents in the guest (max 20 matching lines)',
+      example: '{"tool":"guestSearch","query":"TODO","path":"/home/agent"}',
+      requiredArgs: ['query'],
+      keywords: ['file', 'search'],
+      need: ToolNeed.guestExtra,
+    ),
+    ToolDefinition(
+      name: 'backgroundShell',
+      description: 'runs a long command in the background and returns '
+          'its job id at once; check it in Settings → Background tasks',
+      example: '{"tool":"backgroundShell","command":"apt-get update"}',
+      requiredArgs: ['command'],
+      keywords: ['shell', 'background'],
+      need: ToolNeed.guestBackground,
+    ),
+  ];
+
+  /// The definition for [name], or null when no such tool exists.
+  static ToolDefinition? byName(String name) {
+    for (final definition in all) {
+      if (definition.name == name) return definition;
+    }
+    return null;
+  }
+
+  /// The definitions usable right now, in registry order.
+  static List<ToolDefinition> available(ToolAvailability availability) =>
+      all.where((d) => d.isAvailable(availability)).toList();
+
+  /// The usable definitions matching [filter], in registry order.
+  /// An empty filter returns all usable definitions.
+  static List<ToolDefinition> availableMatching(
+    ToolAvailability availability,
+    String filter,
+  ) =>
+      available(availability)
+          .where((d) => d.matchesFilter(filter))
+          .toList();
+
+  /// The text the model receives for a `listTools` call: the usable
+  /// definitions (filtered when [filter] is given), one line each,
+  /// plus the shared guest paths when any guest tool is listed, and
+  /// the what-to-turn-on note when no action tool is available at
+  /// all. Never the whole registry — only what is usable, and only
+  /// what the filter asked for.
+  static String render(
+    ToolAvailability availability, {
+    String filter = '',
+  }) {
+    final definitions = availableMatching(availability, filter);
+    final buffer = StringBuffer('Phone tools you can use right now:\n');
+    for (final definition in definitions) {
+      buffer.writeln(definition.line);
+    }
+    if (definitions.any((d) => d.need == ToolNeed.guestReady ||
+        d.need == ToolNeed.guestExtra ||
+        d.need == ToolNeed.guestBackground)) {
+      buffer.write(
+        'Shared with the phone: /phone (this app\u2019s files), /sdcard '
+        '(shared files), /shared (/sdcard/PrivateLM) — the guest file '
+        'tools can read and write real phone files there.\n',
+      );
+    }
+    if (!availability.anyActionTool) {
+      buffer.write(
+        'No other tools are available right now — if the user asks '
+        'for something that needs one, say which one to turn on '
+        '(accessibility in Settings → Accessibility, wireless pairing '
+        'in the Server view, the Linux guest in the Terminal tab) '
+        'instead of calling a tool that is not there.',
+      );
+    }
+    return buffer.toString().trim();
+  }
+}

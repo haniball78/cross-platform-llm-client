@@ -19,7 +19,6 @@ class AppConstants {
   static const String keyBackgroundTasksEnabled =
       'background_tasks_enabled';
   static const String keySmartPlanningEnabled = 'smart_planning_enabled';
-  static const String keyMethodGuideEnabled = 'method_guide_enabled';
   // Phase 6 — Strict privacy: mask secrets before any cloud call.
   static const String keyPrivacyStrict = 'privacy_strict';
   static const String keyBackgroundJobs = 'background_jobs';

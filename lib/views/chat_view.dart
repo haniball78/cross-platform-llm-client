@@ -326,6 +326,7 @@ class ChatView extends GetView<ChatController> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
@@ -344,216 +345,223 @@ class ChatView extends GetView<ChatController> {
             final models = Get.find<ModelController>();
             final quickModels = models.quickSwitchModels;
             final inf = Get.find<InferenceService>();
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                        color: _sep(ctx).withValues(alpha: 0.3),
-                        borderRadius: BorderRadius.circular(2)),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Text('Model',
-                    style: GoogleFonts.inter(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: muted)),
-                const SizedBox(height: 6),
-                Text(info.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -0.3,
-                        color: text)),
-                const SizedBox(height: 4),
-                Row(children: [
-                  Container(
-                      width: 6,
-                      height: 6,
+            // Scrollable so the lower sections ("Phone tools" and the
+            // brain-mode chips) stay reachable when the content is
+            // taller than the viewport: a plain Column overflows
+            // instead ("BOTTOM OVERFLOWED BY 161 PIXELS" on the phone).
+            return SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
                       decoration: BoxDecoration(
-                          shape: BoxShape.circle, color: info.dot)),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(info.meta,
-                        style: GoogleFonts.inter(fontSize: 13, color: muted)),
-                  ),
-                ]),
-                if (usage != null) ...[
-                  const SizedBox(height: 22),
-                  Row(children: [
-                    Expanded(
-                      child: Text('Context',
-                          style: GoogleFonts.inter(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: muted)),
-                    ),
-                    Text('${_fmtK(usage.used)} / ${_fmtK(usage.total)} tokens',
-                        style: GoogleFonts.inter(
-                            fontSize: 13,
-                            color: warn ? const Color(0xFFFF9500) : muted,
-                            fontFeatures: const [
-                              FontFeature.tabularFigures()
-                            ])),
-                  ]),
-                  const SizedBox(height: 8),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(3),
-                    child: LinearProgressIndicator(
-                      value: usage.pct,
-                      minHeight: 5,
-                      backgroundColor: isDark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : Colors.black.withValues(alpha: 0.06),
-                      color: warn ? const Color(0xFFFF9500) : _appleBlue(ctx),
+                          color: _sep(ctx).withValues(alpha: 0.3),
+                          borderRadius: BorderRadius.circular(2)),
                     ),
                   ),
-                  if (warn) ...[
-                    const SizedBox(height: 8),
-                    Text('Almost full. Start a new chat for best results.',
-                        style: GoogleFonts.inter(fontSize: 12.5, color: muted)),
-                  ],
-                ],
-                if (quickModels.isNotEmpty) ...[
-                  const SizedBox(height: 22),
-                  Text('Downloaded models',
+                  const SizedBox(height: 18),
+                  Text('Model',
                       style: GoogleFonts.inter(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                           color: muted)),
                   const SizedBox(height: 6),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 216),
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: quickModels.length,
-                      itemBuilder: (context, index) {
-                        final m = quickModels[index];
-                        final isCurrent =
-                            m.filename == inf.loadedModelName.value;
-                        final isLoadingThis =
-                            m.filename == inf.loadingModelName.value;
-                        return InkWell(
-                          borderRadius: BorderRadius.circular(10),
-                          onTap: isCurrent || isLoadingThis
-                              ? null
-                              : () {
-                                  Navigator.pop(ctx);
-                                  models.switchModel(m.filename);
-                                },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                                vertical: 9, horizontal: 4),
-                            child: Row(children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.start,
-                                  children: [
-                                    Text(_prettyModelName(m.filename),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: GoogleFonts.inter(
-                                            fontSize: 14,
-                                            fontWeight: isCurrent
-                                                ? FontWeight.w600
-                                                : FontWeight.w400,
-                                            color: text)),
-                                    Text(models.modelSizeLabel(m),
-                                        style: GoogleFonts.inter(
-                                            fontSize: 12, color: muted)),
-                                  ],
-                                ),
-                              ),
-                              if (isLoadingThis)
-                                SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: _appleBlue(ctx),
-                                  ),
-                                )
-                              else if (isCurrent)
-                                Icon(Icons.check_rounded,
-                                    size: 18, color: _appleBlue(ctx)),
-                            ]),
-                          ),
-                        );
-                      },
+                  Text(info.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.3,
+                          color: text)),
+                  const SizedBox(height: 4),
+                  Row(children: [
+                    Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                            shape: BoxShape.circle, color: info.dot)),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(info.meta,
+                          style: GoogleFonts.inter(fontSize: 13, color: muted)),
                     ),
-                  ),
-                ],
-                const SizedBox(height: 24),
-                Row(children: [
-                  Expanded(
-                    child: TonalButton.neutral(ctx, label: 'All models',
-                        onTap: () {
-                      Navigator.pop(ctx);
-                      Get.find<HomeController>().changeTab(1);
-                    }),
-                  ),
-                  if (info.canUnload) ...[
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TonalButton.destructive(ctx, label: 'Unload',
-                          onTap: () {
-                        Navigator.pop(ctx);
-                        Get.find<ModelController>().unloadModel();
-                      }),
-                    ),
-                  ],
-                ]),
-                const SizedBox(height: 24),
-                Text('Phone tools',
-                    style: GoogleFonts.inter(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: muted)),
-                const SizedBox(height: 6),
-                Text(
-                    'Let the chat model tap the screen and use wireless debugging.',
-                    style: GoogleFonts.inter(fontSize: 12.5, color: muted)),
-                const SizedBox(height: 8),
-                Row(children: [
-                  Expanded(
-                    child: Text('Phone tools',
-                        style: GoogleFonts.inter(
-                            fontSize: 14, color: text)),
-                  ),
-                  Switch(
-                    value: agent?.toolsEnabled.value ?? false,
-                    onChanged: agent == null
-                        ? null
-                        : (v) => agent.setToolsEnabled(v),
-                  ),
-                ]),
-                const SizedBox(height: 4),
-                Row(children: [
-                  for (final entry in const [
-                    ('both', 'Both'),
-                    ('local', 'Local'),
-                    ('cloud', 'Cloud'),
-                  ])
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(entry.$2),
-                        selected: agent?.brainMode.value == entry.$1,
-                        onSelected: agent == null
-                            ? null
-                            : (_) => agent.setBrainMode(entry.$1),
+                  ]),
+                  if (usage != null) ...[
+                    const SizedBox(height: 22),
+                    Row(children: [
+                      Expanded(
+                        child: Text('Context',
+                            style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: muted)),
+                      ),
+                      Text(
+                          '${_fmtK(usage.used)} / ${_fmtK(usage.total)} tokens',
+                          style: GoogleFonts.inter(
+                              fontSize: 13,
+                              color: warn ? const Color(0xFFFF9500) : muted,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures()
+                              ])),
+                    ]),
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: LinearProgressIndicator(
+                        value: usage.pct,
+                        minHeight: 5,
+                        backgroundColor: isDark
+                            ? Colors.white.withValues(alpha: 0.08)
+                            : Colors.black.withValues(alpha: 0.06),
+                        color: warn ? const Color(0xFFFF9500) : _appleBlue(ctx),
                       ),
                     ),
-                ]),
-              ],
+                    if (warn) ...[
+                      const SizedBox(height: 8),
+                      Text('Almost full. Start a new chat for best results.',
+                          style:
+                              GoogleFonts.inter(fontSize: 12.5, color: muted)),
+                    ],
+                  ],
+                  if (quickModels.isNotEmpty) ...[
+                    const SizedBox(height: 22),
+                    Text('Downloaded models',
+                        style: GoogleFonts.inter(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: muted)),
+                    const SizedBox(height: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 216),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: quickModels.length,
+                        itemBuilder: (context, index) {
+                          final m = quickModels[index];
+                          final isCurrent =
+                              m.filename == inf.loadedModelName.value;
+                          final isLoadingThis =
+                              m.filename == inf.loadingModelName.value;
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: isCurrent || isLoadingThis
+                                ? null
+                                : () {
+                                    Navigator.pop(ctx);
+                                    models.switchModel(m.filename);
+                                  },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: 9, horizontal: 4),
+                              child: Row(children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(_prettyModelName(m.filename),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.inter(
+                                              fontSize: 14,
+                                              fontWeight: isCurrent
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w400,
+                                              color: text)),
+                                      Text(models.modelSizeLabel(m),
+                                          style: GoogleFonts.inter(
+                                              fontSize: 12, color: muted)),
+                                    ],
+                                  ),
+                                ),
+                                if (isLoadingThis)
+                                  SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: _appleBlue(ctx),
+                                    ),
+                                  )
+                                else if (isCurrent)
+                                  Icon(Icons.check_rounded,
+                                      size: 18, color: _appleBlue(ctx)),
+                              ]),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
+                  Row(children: [
+                    Expanded(
+                      child: TonalButton.neutral(ctx, label: 'All models',
+                          onTap: () {
+                        Navigator.pop(ctx);
+                        Get.find<HomeController>().changeTab(1);
+                      }),
+                    ),
+                    if (info.canUnload) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TonalButton.destructive(ctx, label: 'Unload',
+                            onTap: () {
+                          Navigator.pop(ctx);
+                          Get.find<ModelController>().unloadModel();
+                        }),
+                      ),
+                    ],
+                  ]),
+                  const SizedBox(height: 24),
+                  Text('Phone tools',
+                      style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: muted)),
+                  const SizedBox(height: 6),
+                  Text(
+                      'Let the chat model tap the screen and use wireless debugging.',
+                      style: GoogleFonts.inter(fontSize: 12.5, color: muted)),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(
+                      child: Text('Phone tools',
+                          style: GoogleFonts.inter(fontSize: 14, color: text)),
+                    ),
+                    Switch(
+                      value: agent?.toolsEnabled.value ?? false,
+                      onChanged: agent == null
+                          ? null
+                          : (v) => agent.setToolsEnabled(v),
+                    ),
+                  ]),
+                  const SizedBox(height: 4),
+                  Row(children: [
+                    for (final entry in const [
+                      ('both', 'Both'),
+                      ('local', 'Local'),
+                      ('cloud', 'Cloud'),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text(entry.$2),
+                          selected: agent?.brainMode.value == entry.$1,
+                          onSelected: agent == null
+                              ? null
+                              : (_) => agent.setBrainMode(entry.$1),
+                        ),
+                      ),
+                  ]),
+                ],
+              ),
             );
           }),
         ),

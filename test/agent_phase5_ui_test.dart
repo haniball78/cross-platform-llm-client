@@ -51,7 +51,7 @@ void main() {
       expect(parseAgentCard('Hello, how are you?'), isNull);
       expect(
           parseAgentCard(
-              '🔧 used tool [local]: guestShell "ls" → exit=0'),
+              'Used tool [local]: guestShell "ls" → exit=0'),
           isNull);
       // A final answer that merely mentions a step is not a card:
       // the whole message must be the line.
@@ -97,7 +97,11 @@ void main() {
         toolDescription: 'guestRead "notes.md"',
         summary: normalized.summary,
       );
-      expect(line, startsWith('🔧 used tool [cloud/Groq]:'));
+      expect(line, startsWith('Used tool [cloud/Groq]:'));
+      // No emoji in the stored line: it enters the model-visible
+      // history, and the model imitates emoji-prefixed tool lines
+      // in its own prose (live proof 2026-12-03: 🤖 tokens).
+      expect(line.contains('🔧'), isFalse);
       expect(line.contains('exit=1'), isTrue);
       expect(line.contains('cannot access'), isFalse);
       expect(line.contains('\n'), isFalse);
@@ -205,7 +209,7 @@ void main() {
         plan.doneLine(0),
         plan.failedLine(1),
         '↻ Step 2 failed — retrying once: Share notes.md',
-        '🔧 used tool [local]: guestShell "ls" → exit=0',
+        'Used tool [local]: guestShell "ls" → exit=0',
       ];
       for (final line in lines) {
         final parts = splitThoughtTags(line);

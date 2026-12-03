@@ -417,11 +417,16 @@ void main() {
       // The parse-level retry fixed it before the step machinery:
       // no step-failure retry line for the write step.
       expect(result.toolUses.join('\n'), isNot(contains('retrying')));
-      // The step prompt gave the write step its concrete target.
+      // The step prompt no longer names the target file: that
+      // sentence was a prompt duplicate of the code rule, removed
+      // 2026-12-03 (architecture cycle). The enforcement lives in
+      // code — rewriteWriteCallPath rewrites the path at execution
+      // time, and the validation retry above names the file — and
+      // the write still lands on notes.docx, proven by 'wrote 1034'.
       expect(
         prompts.any((p) => p.contains(
             'The file for this step is "notes.docx"')),
-        isTrue,
+        isFalse,
       );
       // Probe, step 1, step 2, invalid-args retry, step 3, plan-done.
       expect(prompts.length, 6);

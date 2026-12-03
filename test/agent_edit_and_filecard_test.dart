@@ -7,7 +7,7 @@ import 'package:hive/hive.dart';
 import 'package:privatelm/services/agent_service.dart';
 import 'package:privatelm/services/hive_service.dart';
 import 'package:privatelm/services/inference_service.dart';
-import 'package:privatelm/services/tool_availability.dart';
+import 'package:privatelm/services/tool_registry.dart';
 import 'package:privatelm/utils/file_marker.dart';
 
 /// Scripted brain that returns the queued replies in order and records
@@ -44,7 +44,7 @@ void main() {
   const agentChannel = MethodChannel('com.orailnoor.privatelm/agent');
 
   group('AgentService.appendFileMarkers', () {
-    const line = '🔧 used tool [local]: guestShare "notes.md" → '
+    const line = 'Used tool [local]: guestShare "notes.md" → '
         'Shared notes.md (18 B) → /storage/emulated/0/Download/PrivateLM/notes.md';
 
     test('a share result carries its marker into the stored line', () {
@@ -76,27 +76,22 @@ void main() {
     });
   });
 
-  group('method guide: edit back to the same file', () {
-    test('the rule is in the prompt when the guest is ready', () {
-      final suffix = AgentService.buildToolsSuffix(
-        const ToolAvailability(guestReady: true),
-      );
+  group('edit-same-file is code, not prompt (2026-12-03)', () {
+    test('the rule is nowhere in the load-time prompt', () {
+      final prompt = AgentService.agentSystemPrompt('sys');
       expect(
-        suffix,
-        contains(
-            'write the new content back to that same file'),
+        prompt,
+        isNot(contains('write the new content back')),
       );
-    });
-
-    test('the rule is absent when the method guide is off', () {
-      final suffix = AgentService.buildToolsSuffix(
-        const ToolAvailability(guestReady: true),
-        methodGuide: false,
-      );
+      expect(prompt, isNot(contains('How to work:')));
+      // The prompt carries no tool definitions at all any more —
+      // the write tools live saved in the registry, and the
+      // enforcement is rewritePlanEditPaths +
+      // rewriteWriteCallPath, covered by their own tests.
+      expect(prompt, isNot(contains('"tool":"guestWriteDocx"')));
       expect(
-        suffix,
-        isNot(contains(
-            'write the new content back to that same file')),
+        ToolRegistry.byName('guestWriteDocx')?.requiredArgs,
+        ['path'],
       );
     });
   });
