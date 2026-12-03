@@ -242,6 +242,23 @@ class ChatController extends GetxController {
         .autoLoadLastModel(localMayBeUsed: true));
   }
 
+  /// Saves an explicit "remember …" request directly, without waiting
+  /// for the model to call the `remember` tool (it often does not).
+  /// Gated on the memory toggle, exactly like the tool — when memory
+  /// is off, nothing is saved. A save failure never breaks sending.
+  Future<void> _saveExplicitRememberRequest(String text) async {
+    final fact = extractRememberRequest(text);
+    if (fact == null) return;
+    if (!Get.isRegistered<AgentMemoryService>()) return;
+    final memory = Get.find<AgentMemoryService>();
+    if (!memory.enabled.value) return;
+    try {
+      await memory.remember(fact);
+    } catch (_) {
+      // A save failure must never break sending the message.
+    }
+  }
+
   void deleteChat(String sessionId) {
     if (currentSessionId.value == sessionId && isLoading.value) {
       stopGenerating();
@@ -613,6 +630,17 @@ class ChatController extends GetxController {
     final hasAttachment =
         selectedImagePath.value != null || selectedFileName.value != null;
     if (text.isEmpty && !hasAttachment) return;
+
+    // Deterministic memory save, before routing: when the user
+    // explicitly asks to remember something ("Remember …", "تذكر …"),
+    // save the fact directly via AgentMemoryService, independent of
+    // the model and the brain. The model often answers such a request
+    // in prose without ever calling the `remember` tool, so nothing
+    // was ever saved. Awaiting here means the fact is stored before
+    // the run starts, so this run's own context already includes it.
+    // A save failure never breaks sending.
+    await _saveExplicitRememberRequest(text);
+
     final fileName = selectedFileName.value;
     final fileContent = selectedFileContent.value;
     final filePath = selectedFilePath.value;

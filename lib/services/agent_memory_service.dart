@@ -13,6 +13,106 @@ import '../core/redact.dart';
 import 'hive_service.dart';
 import 'memory_facts.dart';
 
+/// Explicit "remember this" triggers, longest first so "remember that"
+/// wins over bare "remember". Matching is case-insensitive; Arabic
+/// triggers have no case. Kept small and explicit on purpose.
+const _rememberTriggers = <String>[
+  'remember that',
+  'remember this',
+  "don't forget",
+  'dont forget',
+  'keep in mind',
+  'note that',
+  'remember',
+  // Arabic.
+  'تذكر أن',
+  'تذكر',
+  'تذكري أن',
+  'تذكري',
+  'احفظ أن',
+  'احفظ',
+  'لا تنسى أن',
+  'لا تنسى',
+  'لا تنسي أن',
+  'لا تنسي',
+];
+
+/// Openings that make a message a RECALL question, not a save request.
+/// The trailing-'?' check below catches the punctuated form; these
+/// catch the unpunctuated one ("do you remember my test animal").
+const _recallQuestionPrefixes = <String>[
+  'do you remember',
+  'can you remember',
+  'did you remember',
+  'do you recall',
+  'can you recall',
+  'هل تذكر',
+  'هل تتذكر',
+  'هل تذكري',
+];
+
+/// Arabic diacritics (tashkeel) — stripped before matching so "تذكّر"
+/// matches the plain "تذكر" trigger. The stored fact keeps the
+/// stripped form; diacritics carry no meaning for recall.
+String _stripTashkeel(String text) =>
+    text.replaceAll(RegExp(r'[\u064B-\u0652\u0670]'), '');
+
+/// Extracts the fact from an explicit "remember this" request, or null
+/// when [text] is not one.
+///
+/// The agent loop only learns a fact when the model calls the `remember`
+/// tool — and it often answers a plain "Remember …" in prose instead,
+/// so nothing is ever saved. This helper is the deterministic side of
+/// the fix: the app saves the fact itself, independent of the model and
+/// the brain. It only fires on an explicit request to remember:
+/// questions ("do you remember …?") are recall, and "remember to
+/// <verb>" is a reminder, not a fact — both return null. The trigger
+/// phrasing and leading punctuation are stripped; the remaining fact
+/// must be non-empty. Length / duplicate limits stay with
+/// [AgentMemoryService.remember] — this helper just extracts.
+String? extractRememberRequest(String text) {
+  final trimmed = _stripTashkeel(text).trim();
+  if (trimmed.isEmpty) return null;
+  // A question is a recall request, never a save.
+  if (trimmed.endsWith('?') || trimmed.endsWith('؟')) return null;
+  var lower = trimmed.toLowerCase();
+  // A politeness wrapper does not change the request.
+  const please = 'please ';
+  var offset = 0;
+  if (lower.startsWith(please)) offset = please.length;
+  final body = trimmed.substring(offset);
+  lower = lower.substring(offset);
+  for (final prefix in _recallQuestionPrefixes) {
+    if (lower.startsWith(prefix)) return null;
+  }
+  for (final trigger in _rememberTriggers) {
+    if (!lower.startsWith(trigger)) continue;
+    final rest = lower.substring(trigger.length);
+    // The trigger must end at a word boundary ("rememberme" is not
+    // a request), and something must follow it.
+    if (rest.isNotEmpty &&
+        !rest.startsWith(' ') &&
+        !rest.startsWith(':') &&
+        !rest.startsWith('،') &&
+        !rest.startsWith(',')) {
+      continue;
+    }
+    var fact = body.substring(trigger.length).trim();
+    // Strip a leftover "that"/"أن" after a bare trigger ("keep in
+    // mind that X") and leading punctuation ("remember: X").
+    fact = fact
+        .replaceFirst(RegExp(r'^[\s:،,\-–—]+'), '')
+        .replaceFirst(RegExp(r'^(that|أن)\s+'), '')
+        .trim();
+    if (fact.isEmpty) return null;
+    // "remember to <verb>" / "don't forget to <verb>" is a reminder,
+    // not a fact to store.
+    if (RegExp(r'^to(\s|$)').hasMatch(fact.toLowerCase())) return null;
+    return fact;
+  }
+  return null;
+}
+
 class AgentMemoryStore {
   /// Max facts kept; the oldest drops off when the cap is reached.
   static const int maxFacts = 50;
