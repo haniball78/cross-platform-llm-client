@@ -529,6 +529,14 @@ class AgentService extends GetxService {
     // A cut-off plan fragment gets exactly one retry per run (see the
     // safety net below the adoption block) — never one per round.
     var cutOffPlanRetried = false;
+    // The most recent successful guestRead in this plan, kept so a
+    // read-then-write plan still has the content when the write step
+    // runs: the Phase 1 budget keeps only the last tool result, so
+    // without this the content is gone two steps later (live proof
+    // 2026-12-03 — the model said "I don't have the actual content
+    // from Step 1"). Cleared when a new plan is adopted: it belongs
+    // to one plan only. Capped like every tool result.
+    String? retainedRead;
 
     for (var round = 1; round <= maxToolRounds; round++) {
       if (shouldStop?.call() == true) {
@@ -551,7 +559,9 @@ class AgentService extends GetxService {
             plan.current!.status == AgentPlanStepStatus.doing;
         prompt = plan.isComplete
             ? _planDonePrompt(plan)
-            : (retrying ? lastUserTurn : _planStepPrompt(plan));
+            : (retrying
+                ? lastUserTurn
+                : _planStepPrompt(plan, retainedRead: retainedRead));
       }
       final reply = await askModel(
         prompt: prompt,
@@ -692,6 +702,9 @@ class AgentService extends GetxService {
           // later plans are parts of it.
           final firstPlan = plan == null;
           plan = parsed;
+          // A new plan starts with no read kept: the retained content
+          // belongs to the plan that read it.
+          retainedRead = null;
           // Phase 5: expose the adopted plan to the Inspector.
           activePlan.value = plan;
           _publishPlan();
@@ -708,7 +721,7 @@ class AgentService extends GetxService {
             details: planText,
           ));
           messages.add({'role': 'assistant', 'content': replyText});
-          lastUserTurn = _planStepPrompt(plan);
+          lastUserTurn = _planStepPrompt(plan, retainedRead: retainedRead);
           // Let the screen settle before the next step.
           await Future.delayed(const Duration(milliseconds: 700));
           continue;
@@ -774,17 +787,38 @@ class AgentService extends GetxService {
           !result.startsWith('error:')) {
         _logToolFailure('Tool $name failed', details: _tail(result));
       }
+      // Keep a successful guestRead for the rest of this plan: the
+      // next step prompts re-inject it (see _planStepPrompt), so a
+      // read-then-write plan keeps the content it is working on. A
+      // failed read never replaces a good one.
+      if (name == 'guestRead' && !result.startsWith('guestRead failed')) {
+        final path = '${call['path'] ?? ''}';
+        final content =
+            result.length <= AppConstants.contextMaxToolResultChars
+                ? result
+                : result.substring(
+                    0, AppConstants.contextMaxToolResultChars);
+        retainedRead = 'Previously read content of "$path" — use it for '
+            'the following steps, do not read the file again:\n$content';
+      }
       // Phase 5 — the visible tool line carries ONLY the normalized
       // one-line summary, never the full raw result. The raw result
       // stays in the model's message history (added below) and in the
       // Inspector event's evidence, and the model quotes what the user
-      // needs in its final answer.
-      final line = visibleToolLine(
-        brain: replyBrain,
-        cloudLabel:
-            replyBrain == 'cloud' ? _cloudLabel(_lastCloudProvider) : null,
-        toolDescription: _describeTool(call),
-        summary: normalized.summary,
+      // needs in its final answer. One exception: a [FILE:…] marker
+      // in the raw result (guestShare) is appended to the stored line,
+      // so the chat bubble can render the file card — without it the
+      // marker never reaches a stored message and no card ever appears
+      // (live proof 2026-12-03: zero markers in the whole chat).
+      final line = appendFileMarkers(
+        visibleToolLine(
+          brain: replyBrain,
+          cloudLabel:
+              replyBrain == 'cloud' ? _cloudLabel(_lastCloudProvider) : null,
+          toolDescription: _describeTool(call),
+          summary: normalized.summary,
+        ),
+        result,
       );
       toolUses.add(line);
       onToolUse?.call(line);
@@ -891,10 +925,12 @@ class AgentService extends GetxService {
           lastUserTurn = _planStepPrompt(
             plan,
             failedSummary: AgentPlan.summarizeResult(result),
+            retainedRead: retainedRead,
           );
         } else {
-          lastUserTurn =
-              plan.isComplete ? _planDonePrompt(plan) : _planStepPrompt(plan);
+          lastUserTurn = plan.isComplete
+              ? _planDonePrompt(plan)
+              : _planStepPrompt(plan, retainedRead: retainedRead);
         }
       } else {
         messages.add({'role': 'assistant', 'content': replyText});
@@ -1017,21 +1053,29 @@ class AgentService extends GetxService {
       ' First think briefly (1–2 sentences inside <think>…</think>): '
       'what does this step need, and what did the previous step show?';
 
-  String _planStepPrompt(AgentPlan plan, {String? failedSummary}) {
+  /// [retainedRead] is the content of the file this plan read earlier
+  /// (see runToolLoop): it is re-injected here because the Phase 1
+  /// budget keeps only the last tool result, and a read-then-write
+  /// plan would otherwise lose the content two steps later.
+  String _planStepPrompt(AgentPlan plan,
+      {String? failedSummary, String? retainedRead}) {
     final step = plan.current!;
     final n = plan.currentIndex + 1;
     final hint = step.toolHint != null && step.toolHint!.isNotEmpty
         ? ' Suggested tool: ${step.toolHint}.'
         : '';
+    final read = retainedRead != null && retainedRead.isNotEmpty
+        ? '\n\n$retainedRead'
+        : '';
     if (failedSummary != null) {
       return 'Step $n of ${plan.steps.length} ("${step.text}") — the last '
           'attempt failed: $failedSummary. Do not repeat the exact failed '
           'call — change the command or use a different tool, then try '
-          'once more.$_stepThinkLine$hint';
+          'once more.$_stepThinkLine$hint$read';
     }
     return 'Step $n of ${plan.steps.length}: "${step.text}".'
         '$_stepThinkLine Then reply with exactly one JSON tool call for '
-        'this step, no other text.$hint';
+        'this step, no other text.$hint$read';
   }
 
   /// Prompt once every step is done or failed: a new plan when parts
@@ -1594,6 +1638,11 @@ class AgentService extends GetxService {
       '- One tool per step; check the result before the next. A step '
       'that fails gets one different try, then ask the user — never '
       'say a step is done when its tool failed.\n',
+    );
+    buffer.write(
+      '- If the user asked to edit a file, write the new content back '
+      'to that same file — never create a new file with a different '
+      'name unless the user asked for one.\n',
     );
     final explore = <String>[
       if (availability.accessibility) 'dumpScreen for the screen',
@@ -2605,6 +2654,27 @@ class AgentService extends GetxService {
         : '${toolDescription.substring(0, 100)}…';
     return '🔧 used tool [$label]: $tool → $summary'
         .replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  /// Appends any [FILE:…] markers from a raw tool result to the stored
+  /// visible line, so the chat bubble can render the file card for a
+  /// shared file. The marker is machine-readable: the bubble strips it
+  /// from the displayed text and renders a card instead. A result with
+  /// no marker comes back unchanged. Pure, so tests can assert the
+  /// stored line carries the marker.
+  static String appendFileMarkers(String line, String rawResult) {
+    final files = parseFileMarkers(rawResult);
+    if (files.isEmpty) return line;
+    final markers = files
+        .map((f) => formatFileMarker(
+              name: f.name,
+              size: f.size,
+              path: f.path,
+              uri: f.uri,
+              preview: f.preview,
+            ))
+        .join('\n');
+    return '$line\n$markers';
   }
 
   /// First [max] chars of a command or argument, for a log line.
