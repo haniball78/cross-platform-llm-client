@@ -63,6 +63,47 @@ void main() {
     });
   });
 
+  group('collectChatFiles', () {
+    test('collects markers from every message, newest first', () {
+      final files = collectChatFiles([
+        'here\n[FILE:a.md|1|/d/a.md||]',
+        'and\n[FILE:b.md|2|/d/b.md||]',
+      ]);
+      expect(files.map((f) => f.name), ['b.md', 'a.md']);
+    });
+
+    test('a re-shared path keeps only its latest occurrence', () {
+      final files = collectChatFiles([
+        '[FILE:a.md|1|/d/a.md||old]',
+        '[FILE:a.md|2|/d/a.md||new]',
+      ]);
+      expect(files.length, 1);
+      expect(files.single.size, 2);
+      expect(files.single.preview, 'new');
+    });
+
+    test('a later message wins even when an earlier one lists more files',
+        () {
+      final files = collectChatFiles([
+        '[FILE:a.md|1|/d/a.md||] [FILE:b.md|2|/d/b.md||]',
+        '[FILE:b.md|3|/d/b.md||re-shared]',
+      ]);
+      expect(files.map((f) => f.name), ['b.md', 'a.md']);
+      expect(files.first.size, 3);
+    });
+
+    test('malformed markers are skipped', () {
+      final files = collectChatFiles(
+          ['[FILE:]', 'no markers here', '[FILE:a.md|1|/d/a.md||]']);
+      expect(files.map((f) => f.name), ['a.md']);
+    });
+
+    test('empty input gives an empty list', () {
+      expect(collectChatFiles([]), isEmpty);
+      expect(collectChatFiles(['hello', '']), isEmpty);
+    });
+  });
+
   group('sanitizeFilePreview', () {
     test('collapses newlines and caps at 500 chars', () {
       final preview = sanitizeFilePreview('line one\nline two\nline three');

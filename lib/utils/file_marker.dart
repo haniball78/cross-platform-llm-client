@@ -138,6 +138,26 @@ List<SharedFileInfo> parseFileMarkers(String text) {
   return out;
 }
 
+/// Every file shared anywhere in a chat, newest first.
+///
+/// [contents] is the chat's message contents in order, oldest first.
+/// Markers are collected from every message; a path shared twice
+/// keeps only its LATEST occurrence (the re-share may carry a new
+/// size, URI or preview), and the list is ordered newest first so
+/// the most recently shared file is on top. Malformed markers are
+/// skipped by [parseFileMarkers], never thrown on.
+List<SharedFileInfo> collectChatFiles(List<String> contents) {
+  final seen = <String>{};
+  final out = <SharedFileInfo>[];
+  for (var i = contents.length - 1; i >= 0; i--) {
+    final files = parseFileMarkers(contents[i]);
+    for (var j = files.length - 1; j >= 0; j--) {
+      if (seen.add(files[j].path)) out.add(files[j]);
+    }
+  }
+  return out;
+}
+
 /// [text] with every marker removed. A line that held only a marker
 /// vanishes entirely; a line with text keeps its text; genuinely
 /// blank lines survive (at most one in a row), so plain-text

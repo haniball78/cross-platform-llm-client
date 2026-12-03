@@ -16,12 +16,14 @@ import '../services/cluster_service.dart';
 import '../services/inference_service.dart';
 import '../services/local_image_service.dart';
 import '../ffi/sd_ffi_bindings.dart';
+import '../utils/file_marker.dart';
 import '../utils/thought_parser.dart';
 import '../widgets/attachment_preview.dart';
 import '../widgets/agent_inspector.dart';
 import '../widgets/chat_bubble.dart';
 import '../widgets/chat_drawer.dart';
 import '../widgets/home_empty_state.dart';
+import '../widgets/shared_file_card.dart';
 import '../core/ui.dart';
 import '../widgets/thought_disclosure.dart';
 import '../core/haptics.dart';
@@ -195,6 +197,15 @@ class ChatView extends GetView<ChatController> {
             icon: Icon(Icons.smart_toy_outlined,
                 size: 20, color: isDark ? Colors.white : Colors.black),
             onPressed: () => showAgentInspector(context),
+          );
+        }),
+        Obx(() {
+          if (controller.messages.isEmpty) return const SizedBox.shrink();
+          return IconButton(
+            tooltip: 'Files',
+            icon: Icon(Icons.folder_outlined,
+                size: 20, color: isDark ? Colors.white : Colors.black),
+            onPressed: () => _showFilesSheet(context),
           );
         }),
         Obx(() {
@@ -780,6 +791,63 @@ class ChatView extends GetView<ChatController> {
               ),
             );
           }),
+        ),
+      ),
+    );
+  }
+
+  // ── Files sheet ──
+  /// Every file the agent shared into this chat, newest first.
+  /// Markers only: a file written in the guest but never shared is
+  /// not "of the chat". Scrollable like the model sheet (a plain
+  /// Column overflows once the cards exceed the viewport).
+  void _showFilesSheet(BuildContext context) {
+    Haptics.selectionClick();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final files = collectChatFiles(
+        controller.messages.map((m) => m.content).toList());
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                        color: _sep(ctx).withValues(alpha: 0.3),
+                        borderRadius: BorderRadius.circular(2)),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text('Files (${files.length})',
+                    style: GoogleFonts.inter(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -0.3,
+                        color: isDark ? Colors.white : const Color(0xFF0B0B0C))),
+                const SizedBox(height: 12),
+                if (files.isEmpty)
+                  Text(
+                      'No files in this chat yet — ask the agent to share a file.',
+                      style: GoogleFonts.inter(
+                          fontSize: 14, color: Theme.of(ctx).hintColor))
+                else
+                  for (final file in files) SharedFileCard(file: file),
+                const SizedBox(height: 12),
+              ],
+            ),
+          ),
         ),
       ),
     );
