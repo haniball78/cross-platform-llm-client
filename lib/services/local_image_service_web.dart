@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:typed_data';
 import 'package:get/get.dart';
@@ -7,6 +6,7 @@ import 'package:web/web.dart' as web;
 import '../core/constants.dart';
 import '../ffi/sd_ffi_bindings.dart'
     if (dart.library.html) '../ffi/sd_ffi_bindings_web.dart';
+import '../utils/base64_lenient.dart';
 import 'hive_service.dart';
 
 // ── JS interop types for the WebGPU engine ──
@@ -108,11 +108,12 @@ class LocalImageService extends GetxService {
       print('[WebGPU Image] Result received, length=${s.length}');
       Uint8List? bytes;
       if (s.startsWith('data:image/png;base64,')) {
-        bytes = base64Decode(s.substring('data:image/png;base64,'.length));
+        bytes = base64DecodeLenient(
+            s.substring('data:image/png;base64,'.length));
       } else if (s.startsWith('data:image/')) {
         final commaIdx = s.indexOf(',');
         if (commaIdx > 0) {
-          bytes = base64Decode(s.substring(commaIdx + 1));
+          bytes = base64DecodeLenient(s.substring(commaIdx + 1));
         }
       }
       _generateCompleter?.complete(bytes);

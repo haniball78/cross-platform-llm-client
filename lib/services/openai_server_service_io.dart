@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../controllers/settings_controller.dart';
 import '../core/constants.dart';
+import '../utils/base64_lenient.dart';
 import 'inference_service.dart';
 
 class OpenAiServerService {
@@ -472,7 +473,9 @@ class OpenAiServerService {
     }
     late List<int> bytes;
     try {
-      bytes = base64Decode(encoded);
+      // Lenient: a client may send wrapped base64 (MIME-style newlines);
+      // Dart's strict decoder would reject it as invalid.
+      bytes = base64DecodeLenient(encoded);
     } catch (_) {
       return _TempFileResult.error('$kind input has invalid base64');
     }

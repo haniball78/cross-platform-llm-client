@@ -17,6 +17,19 @@ import 'package:privatelm/services/hive_service.dart';
 /// (agentGuestReadBytes → GuestDocx.extractText) replaces it, and a
 /// document with no readable text fails the read instead of
 /// succeeding with garbage.
+/// Mimics android.util.Base64.encodeToString(bytes, Base64.DEFAULT):
+/// a newline every 76 characters plus a trailing newline.
+String _androidDefaultBase64(List<int> bytes) {
+  final flat = base64Encode(bytes);
+  final out = StringBuffer();
+  for (var i = 0; i < flat.length; i += 76) {
+    final end = (i + 76 < flat.length) ? i + 76 : flat.length;
+    out.write(flat.substring(i, end));
+    out.write('\n');
+  }
+  return out.toString();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -51,6 +64,13 @@ void main() {
           final path = '${(call.arguments as Map)['path'] ?? ''}';
           if (path.endsWith('garbage.docx')) {
             return base64Encode(garbageBytes);
+          }
+          if (path.endsWith('wrapped.docx')) {
+            // Exactly what Android's Base64.DEFAULT produces: a '\n'
+            // every 76 chars plus a trailing newline. Live proof
+            // 2026-12-03: the real phone returns this, and Dart's
+            // base64Decode throws on the newlines.
+            return _androidDefaultBase64(docxBytes);
           }
           return base64Encode(docxBytes);
         default:
@@ -92,6 +112,13 @@ void main() {
     expect(result, contains('no readable text'));
     // looksFailed must catch it: the step is failed, never "done".
     expect(AgentPlan.looksFailed(result), isTrue);
+  });
+
+  test('a .docx returned as Android-DEFAULT wrapped base64 still reads',
+      () async {
+    final text = await agent.guestRead('wrapped.docx');
+    expect(text, 'AI Report\nFirst paragraph\nSecond paragraph');
+    expect(text, isNot(contains('guestRead failed')));
   });
 
   test('a plain text file still uses the text path unchanged',

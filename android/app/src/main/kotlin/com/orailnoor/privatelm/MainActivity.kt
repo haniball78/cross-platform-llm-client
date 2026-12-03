@@ -396,8 +396,10 @@ class MainActivity : FlutterActivity() {
                         "guestRead failed: not found, unreadable, or over "
                             "100 KB ($path)"
                     } else {
+                        // NO_WRAP: Dart's base64Decode throws on the
+                        // newlines DEFAULT inserts every 76 chars.
                         android.util.Base64.encodeToString(
-                            bytes, android.util.Base64.DEFAULT)
+                            bytes, android.util.Base64.NO_WRAP)
                     }
                     mainHandler.post { result.success(output) }
                 }

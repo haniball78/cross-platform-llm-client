@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import '../core/constants.dart';
 import '../core/redact.dart';
 import '../models/task_run.dart';
+import '../utils/base64_lenient.dart';
 import '../utils/file_marker.dart';
 import '../utils/thought_parser.dart';
 import 'agent_events.dart';
@@ -2295,7 +2296,9 @@ class AgentService extends GetxService {
     }
     final Uint8List bytes;
     try {
-      bytes = base64Decode(out);
+      // Lenient: the phone may return wrapped base64 (see
+      // base64DecodeLenient).
+      bytes = base64DecodeLenient(out);
     } catch (_) {
       return fail('the phone returned unreadable data');
     }
