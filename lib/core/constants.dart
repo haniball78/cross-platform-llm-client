@@ -11,6 +11,10 @@ class AppConstants {
   static const String keyInferenceMode = 'inference_mode'; // 'local' or 'cloud'
   static const String keyAgentBrainMode =
       'agent_brain_mode'; // 'both' | 'local' | 'cloud'
+  // The cloud provider the user picked as their cloud model (set by the
+  // model picker). The agent brain's cloud calls use it first when its
+  // key is saved; unset means the old Groq-first rule applies.
+  static const String keyAgentCloudProvider = 'agent_cloud_provider';
   static const String keyChatToolsEnabled = 'chat_tools_enabled';
   static const String keyAgentMemoryEnabled = 'agent_memory_enabled';
   static const String keyAgentMemoryFacts = 'agent_memory_facts';

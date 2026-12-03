@@ -144,11 +144,11 @@ void main() {
     final uses = result.toolUses.join('\n');
     // Two plans, not one: the second was adopted after the first
     // finished, and both ran to completion.
-    expect('📋 Plan ('.allMatches(uses).length, 2);
+    expect('Plan ('.allMatches(uses).length, 2);
     expect(uses, contains('Create notes.md with the shopping list'));
     expect(uses, contains('Share notes.md in the chat'));
-    expect('✓ Step 1 done'.allMatches(uses).length, 2);
-    expect('✓ Step 2 done'.allMatches(uses).length, 2);
+    expect('Step 1 done'.allMatches(uses).length, 2);
+    expect('Step 2 done'.allMatches(uses).length, 2);
     // Ends with a plain-text answer, never raw JSON.
     expect(result.finalText, contains('Done'));
     expect(result.finalText, isNot(contains('{"goal"')));

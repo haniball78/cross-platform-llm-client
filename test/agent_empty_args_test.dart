@@ -500,7 +500,7 @@ void main() {
       expect(result.finalText, isNot(contains('{"goal"')));
       // The plan was adopted once, never again.
       expect(
-        '📋 Plan'.allMatches(result.toolUses.join('\n')).length,
+        'Plan ('.allMatches(result.toolUses.join('\n')).length,
         1,
       );
       // The write never executed.

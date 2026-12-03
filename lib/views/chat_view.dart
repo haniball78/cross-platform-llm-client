@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../controllers/chat_controller.dart';
+import '../controllers/cloud_model_controller.dart';
 import '../controllers/settings_controller.dart';
 import '../controllers/model_controller.dart';
 import '../controllers/home_controller.dart';
@@ -345,6 +346,13 @@ class ChatView extends GetView<ChatController> {
             final models = Get.find<ModelController>();
             final quickModels = models.quickSwitchModels;
             final inf = Get.find<InferenceService>();
+            final settings = Get.find<SettingsController>();
+            // The cloud picker needs the provider lists and key state;
+            // absent only in tests that do not register it — then the
+            // sheet shows the local sections only, never a crash.
+            final cloud = Get.isRegistered<CloudModelController>()
+                ? Get.find<CloudModelController>()
+                : null;
             // Scrollable so the lower sections ("Phone tools" and the
             // brain-mode chips) stay reachable when the content is
             // taller than the viewport: a plain Column overflows
@@ -431,7 +439,7 @@ class ChatView extends GetView<ChatController> {
                   ],
                   if (quickModels.isNotEmpty) ...[
                     const SizedBox(height: 22),
-                    Text('Downloaded models',
+                    Text('Local models',
                         style: GoogleFonts.inter(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -454,7 +462,17 @@ class ChatView extends GetView<ChatController> {
                                 ? null
                                 : () {
                                     Navigator.pop(ctx);
-                                    models.switchModel(m.filename);
+                                    // One tap switches everything: the
+                                    // local model loads and the brain
+                                    // follows it when it was Cloud.
+                                    // Without an agent (tests), the old
+                                    // behaviour — load only — applies.
+                                    if (agent != null) {
+                                      agent.pickChatModel(
+                                          localFilename: m.filename);
+                                    } else {
+                                      models.switchModel(m.filename);
+                                    }
                                   },
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
@@ -498,6 +516,204 @@ class ChatView extends GetView<ChatController> {
                         },
                       ),
                     ),
+                  ],
+                  // ── Cloud models: one tap picks the provider + the
+                  // model and switches the brain to Cloud with it, so
+                  // the picked model is the one that answers. A
+                  // provider without a saved key shows its models
+                  // greyed out; tapping one opens the Models tab,
+                  // where the key is added — never a silent failure.
+                  if (cloud != null) ...[
+                    const SizedBox(height: 22),
+                    Text('Cloud models',
+                        style: GoogleFonts.inter(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: muted)),
+                    for (final providerId
+                        in AgentService.cloudPickerProviders) ...[
+                      Builder(builder: (context) {
+                        final provider = cloud.providers
+                            .firstWhereOrNull((p) => p.id == providerId);
+                        if (provider == null) {
+                          return const SizedBox.shrink();
+                        }
+                        final configured =
+                            cloud.isConfigured(providerId);
+                        final active = cloud.activeModelFor(providerId);
+                        final shown = <String>[
+                          if (active.isNotEmpty &&
+                              !CloudModelController.defaultModelsFor(
+                                      providerId)
+                                  .contains(active))
+                            active,
+                          ...CloudModelController.defaultModelsFor(
+                              providerId),
+                        ];
+                        return Column(
+                          crossAxisAlignment:
+                              CrossAxisAlignment.stretch,
+                          children: [
+                            const SizedBox(height: 10),
+                            Row(children: [
+                              Expanded(
+                                child: Text(provider.name,
+                                    style: GoogleFonts.inter(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                        color: text)),
+                              ),
+                              Text(
+                                  configured ? 'Connected' : 'Needs key',
+                                  style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      color: configured
+                                          ? const Color(0xFF34C759)
+                                          : const Color(0xFFFF9500))),
+                            ]),
+                            if (!configured) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                  'Add a key in Models to use these models.',
+                                  style: GoogleFonts.inter(
+                                      fontSize: 12, color: muted)),
+                            ],
+                            for (final modelId in shown)
+                              _cloudModelRow(
+                                ctx: ctx,
+                                text: text,
+                                muted: muted,
+                                modelId: modelId,
+                                configured: configured,
+                                isCurrent: configured &&
+                                    settings.cloudProvider.value ==
+                                        providerId &&
+                                    active == modelId &&
+                                    settings.inferenceMode.value ==
+                                        'cloud',
+                                onTap: () {
+                                  Navigator.pop(ctx);
+                                  if (!configured) {
+                                    // Keys live in the Models tab
+                                    // (provider card → Add API key).
+                                    Get.find<HomeController>()
+                                        .changeTab(1);
+                                    return;
+                                  }
+                                  agent?.pickChatModel(
+                                    cloudProvider: providerId,
+                                    cloudModel: modelId,
+                                  );
+                                },
+                              ),
+                          ],
+                        );
+                      }),
+                    ],
+                  ],
+                  // ── All: every model in one list — locals first,
+                  // then cloud grouped by provider — for when he just
+                  // wants to pick from everything.
+                  if (quickModels.isNotEmpty || cloud != null) ...[
+                    const SizedBox(height: 22),
+                    Text('All',
+                        style: GoogleFonts.inter(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: muted)),
+                    const SizedBox(height: 6),
+                    // A plain Column, not a capped ListView: the list
+                    // is short and fixed (downloaded + 9 cloud
+                    // defaults), so every row is built and the sheet's
+                    // own scroll view does the scrolling — no nested
+                    // list scrolling inside the sheet.
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final m in quickModels)
+                          _pickerRow(
+                            ctx: ctx,
+                            text: text,
+                            muted: muted,
+                            title: _prettyModelName(m.filename),
+                            subtitle:
+                                '${models.modelSizeLabel(m)} · On device',
+                            isCurrent: m.filename ==
+                                inf.loadedModelName.value,
+                            isLoading: m.filename ==
+                                inf.loadingModelName.value,
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              if (agent != null) {
+                                agent.pickChatModel(
+                                    localFilename: m.filename);
+                              } else {
+                                models.switchModel(m.filename);
+                              }
+                            },
+                          ),
+                          if (cloud != null)
+                            for (final providerId in AgentService
+                                .cloudPickerProviders) ...[
+                              Builder(builder: (context) {
+                                final provider = cloud.providers
+                                    .firstWhereOrNull(
+                                        (p) => p.id == providerId);
+                                if (provider == null) {
+                                  return const SizedBox.shrink();
+                                }
+                                final configured =
+                                    cloud.isConfigured(providerId);
+                                final active =
+                                    cloud.activeModelFor(providerId);
+                                final shown = <String>[
+                                  if (active.isNotEmpty &&
+                                      !CloudModelController
+                                              .defaultModelsFor(providerId)
+                                          .contains(active))
+                                    active,
+                                  ...CloudModelController
+                                      .defaultModelsFor(providerId),
+                                ];
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    for (final modelId in shown)
+                                      _pickerRow(
+                                        ctx: ctx,
+                                        text: text,
+                                        muted: muted,
+                                        title: modelId,
+                                        subtitle:
+                                            'Cloud · ${provider.name}',
+                                        isCurrent: configured &&
+                                            settings.cloudProvider.value ==
+                                                providerId &&
+                                            active == modelId &&
+                                            settings.inferenceMode.value ==
+                                                'cloud',
+                                        isLoading: false,
+                                        enabled: configured,
+                                        onTap: () {
+                                          Navigator.pop(ctx);
+                                          if (!configured) {
+                                            Get.find<HomeController>()
+                                                .changeTab(1);
+                                            return;
+                                          }
+                                          agent?.pickChatModel(
+                                            cloudProvider: providerId,
+                                            cloudModel: modelId,
+                                          );
+                                        },
+                                      ),
+                                  ],
+                                );
+                              }),
+                            ],
+                        ],
+                      ),
                   ],
                   const SizedBox(height: 24),
                   Row(children: [
@@ -565,6 +781,109 @@ class ChatView extends GetView<ChatController> {
             );
           }),
         ),
+      ),
+    );
+  }
+
+  /// One cloud-model row inside its provider group in the 'Cloud
+  /// models' section. A keyless provider's rows are greyed out and
+  /// tapping one opens the Models tab (where the key is added);
+  /// the current model shows a check and is not tappable.
+  Widget _cloudModelRow({
+    required BuildContext ctx,
+    required Color text,
+    required Color muted,
+    required String modelId,
+    required bool configured,
+    required bool isCurrent,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: isCurrent ? null : onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+        child: Row(children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(modelId,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight:
+                            isCurrent ? FontWeight.w600 : FontWeight.w400,
+                        color: configured ? text : muted)),
+                Text(
+                    isCurrent
+                        ? 'Active'
+                        : (configured ? 'Cloud' : 'Needs key'),
+                    style:
+                        GoogleFonts.inter(fontSize: 12, color: muted)),
+              ],
+            ),
+          ),
+          if (isCurrent)
+            Icon(Icons.check_rounded, size: 18, color: _appleBlue(ctx)),
+        ]),
+      ),
+    );
+  }
+
+  /// One row in the 'All' section: a local or a cloud model with a
+  /// tag saying which kind it is. [enabled] only greys the title
+  /// (a keyless cloud row still navigates to the Models tab on tap);
+  /// the current or loading row is not tappable.
+  Widget _pickerRow({
+    required BuildContext ctx,
+    required Color text,
+    required Color muted,
+    required String title,
+    required String subtitle,
+    required bool isCurrent,
+    required bool isLoading,
+    bool enabled = true,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: (isCurrent || isLoading) ? null : onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+        child: Row(children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight:
+                            isCurrent ? FontWeight.w600 : FontWeight.w400,
+                        color: enabled ? text : muted)),
+                Text(subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(fontSize: 12, color: muted)),
+              ],
+            ),
+          ),
+          if (isLoading)
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: _appleBlue(ctx),
+              ),
+            )
+          else if (isCurrent)
+            Icon(Icons.check_rounded, size: 18, color: _appleBlue(ctx)),
+        ]),
       ),
     );
   }

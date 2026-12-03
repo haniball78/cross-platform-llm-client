@@ -391,7 +391,7 @@ class InferenceService extends GetxService {
           loadedModelName.value.toLowerCase().contains('gemma')) {
         final isTensor = _getIsTensorSoC();
         if (isTensor) {
-          return '⚠️ This Gemma model is incompatible with your Pixel\'s Google Tensor chip. '
+          return 'This Gemma model is incompatible with your Pixel\'s Google Tensor chip. '
               'The Q4_K_M quantization format has a known bug on Tensor SoC that produces empty responses.\n\n'
               'Try one of these fixes:\n'
               '1. Download a Q4_0 or Q5_K_M version of the same model\n'

@@ -43,7 +43,7 @@ AgentCardData? parseAgentCard(String text) {
   final plan = _parsePlanCard(trimmed);
   if (plan != null) return plan;
 
-  final done = RegExp(r'^✓ Step (\d+) done: (.+)$').firstMatch(trimmed);
+  final done = RegExp(r'^(?:✓ )?Step (\d+) done: (.+)$').firstMatch(trimmed);
   if (done != null) {
     return AgentCardData(
       kind: AgentCardKind.stepDone,
@@ -51,7 +51,8 @@ AgentCardData? parseAgentCard(String text) {
       stepText: done.group(2)!.trim(),
     );
   }
-  final failed = RegExp(r'^✗ Step (\d+) failed: (.+)$').firstMatch(trimmed);
+  final failed =
+      RegExp(r'^(?:✗ )?Step (\d+) failed: (.+)$').firstMatch(trimmed);
   if (failed != null) {
     return AgentCardData(
       kind: AgentCardKind.stepFailed,
@@ -59,8 +60,9 @@ AgentCardData? parseAgentCard(String text) {
       stepText: failed.group(2)!.trim(),
     );
   }
-  final retry = RegExp(r'^↻ Step (\d+) failed — retrying once: (.+)$')
-      .firstMatch(trimmed);
+  final retry =
+      RegExp(r'^(?:↻ )?Step (\d+) failed — retrying once: (.+)$')
+          .firstMatch(trimmed);
   if (retry != null) {
     return AgentCardData(
       kind: AgentCardKind.stepRetry,
@@ -72,11 +74,15 @@ AgentCardData? parseAgentCard(String text) {
 }
 
 AgentCardData? _parsePlanCard(String text) {
-  // '📋 Plan (N step[s]):' then one numbered line per step — exactly
-  // what AgentPlan.planLine() emits.
+  // 'Plan (N step[s]):' then one numbered line per step — exactly
+  // what AgentPlan.planLine() emits. The leading 📋 is optional:
+  // older stored messages carry it, new ones are plain text (the
+  // emoji was stripped because stored lines re-enter the model's
+  // context — live proof 2026-12-03: a 🤖 token leaked into
+  // generated prose after emoji tool lines).
   final lines = text.split('\n');
-  final header =
-      RegExp(r'^📋 Plan \((\d+) steps?\)\s*:\s*$').firstMatch(lines.first);
+  final header = RegExp(r'^(?:📋 )?Plan \((\d+) steps?\)\s*:\s*$')
+      .firstMatch(lines.first);
   if (header == null) return null;
   final count = int.tryParse(header.group(1)!);
   if (count == null || count < 1 || count > AgentPlan.maxSteps) return null;

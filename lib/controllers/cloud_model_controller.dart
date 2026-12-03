@@ -313,6 +313,14 @@ class CloudModelController extends GetxController {
     await _settings.setApiKey(provider, value);
   }
 
+  /// The curated (built-in) model ids for one provider — the short
+  /// list the model picker shows. The full live list (fetched models
+  /// included) lives in [filteredModelsFor] and stays in the Models
+  /// tab; the picker shows the curated list plus the active model so
+  /// each provider group stays short enough to scan at a glance.
+  static List<String> defaultModelsFor(String provider) =>
+      List<String>.unmodifiable(_defaultModelsByProvider[provider] ?? const <String>[]);
+
   void ensureDefaultModels(String provider) {
     final defaults = _defaultModelsByProvider[provider];
     if (defaults == null || defaults.isEmpty) return;

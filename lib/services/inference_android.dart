@@ -564,7 +564,15 @@ class InferenceEngine {
           buffer.write(text);
           onToken?.call(text);
           // LiteRT has no native token limit; enforce it here.
+          // Log the cut: a reply that stops at the cap returns
+          // silently as if complete (no 'stream done' line), so
+          // without this a truncated final answer looks like a
+          // model failure instead of a budget cut (live proof
+          // 2026-12-03: the 6th stream ended mid-sentence with no
+          // 'stream done' line).
           if (tokenCount >= maxTokens) {
+            print(
+                '[Inference] LiteRT-LM multimodal token cap reached - $tokenCount chunks');
             finish(buffer.toString());
             return;
           }
@@ -624,7 +632,15 @@ class InferenceEngine {
         buffer.write(text);
         onToken?.call(text);
         // LiteRT has no native token limit; enforce it here.
+        // Log the cut: a reply that stops at the cap returns
+        // silently as if complete (no 'stream done' line), so
+        // without this a truncated final answer looks like a
+        // model failure instead of a budget cut (live proof
+        // 2026-12-03: the 6th stream ended mid-sentence with no
+        // 'stream done' line).
         if (tokenCount >= maxTokens) {
+          print(
+              '[Inference] LiteRT-LM token cap reached - $tokenCount chunks');
           finish(buffer.toString());
           return;
         }
@@ -785,8 +801,10 @@ class InferenceEngine {
   static Duration _hardTimeout(int maxTokens, {int minSeconds = 180}) =>
       Duration(seconds: maxTokens > minSeconds ? maxTokens : minSeconds);
 
+  // Plain text, no emoji: this note is appended to a reply that is
+  // stored and re-enters the model's context on later turns.
   static const _timeLimitNote =
-      '\n\n⚠️ Stopped: this reply hit the time limit for one response.';
+      '\n\nStopped: this reply hit the time limit for one response.';
 
   String _runtimeFor(String modelPath, String? modelRuntime) {
     final runtime = modelRuntime?.toLowerCase();

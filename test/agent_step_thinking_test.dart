@@ -131,8 +131,8 @@ void main() {
     expect(thinkLines[1],
         contains('Notes are written, so list the folder'));
     // And the plan still executed to completion.
-    expect(uses.any((u) => u.contains('✓ Step 1 done')), isTrue);
-    expect(uses.any((u) => u.contains('✓ Step 2 done')), isTrue);
+    expect(uses.any((u) => u.contains('Step 1 done')), isTrue);
+    expect(uses.any((u) => u.contains('Step 2 done')), isTrue);
     expect(result.finalText, contains('Done'));
     expect(result.finalText, isNot(contains('<think>')));
   });
@@ -160,7 +160,7 @@ void main() {
       onToolUse: uses.add,
     );
     expect(uses.where((u) => u.startsWith('<think>')).length, 0);
-    expect(uses.any((u) => u.contains('✓ Step 1 done')), isTrue);
+    expect(uses.any((u) => u.contains('Step 1 done')), isTrue);
     expect(result.finalText, contains('Done'));
   });
 }

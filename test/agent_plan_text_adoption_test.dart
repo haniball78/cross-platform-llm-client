@@ -134,11 +134,11 @@ void main() {
       onToolUse: uses.add,
     );
     // Both plans rendered, the second plan's steps ran.
-    expect('📋 Plan ('.allMatches(uses.join('\n')).length, 2);
+    expect('Plan ('.allMatches(uses.join('\n')).length, 2);
     expect(uses.any((u) => u.contains('Share notes.md with the user')),
         isTrue);
     expect(
-        '✓ Step 1 done'.allMatches(uses.join('\n')).length, 2);
+        'Step 1 done'.allMatches(uses.join('\n')).length, 2);
     expect(sharedPaths, contains('/home/agent/notes.md'));
     // The PLAN: text was adopted, never displayed raw.
     expect(result.finalText, contains('Done'));
@@ -177,8 +177,8 @@ void main() {
         .where((p) => p.contains('Reply with the complete plan'))
         .length, 1);
     // The complete re-sent plan executed.
-    expect('📋 Plan ('.allMatches(uses.join('\n')).length, 1);
-    expect(uses.any((u) => u.contains('✓ Step 1 done')), isTrue);
+    expect('Plan ('.allMatches(uses.join('\n')).length, 1);
+    expect(uses.any((u) => u.contains('Step 1 done')), isTrue);
     expect(result.finalText, contains('Done'));
     // The raw fragment never reached the user.
     expect(result.finalText, isNot(contains('Draft the content for')));

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'tool_registry.dart';
+
 /// A short plan the agent writes before acting on a multi-step request.
 ///
 /// Lightweight planner layer on top of the existing tool loop: the model
@@ -81,9 +83,13 @@ class AgentPlan {
       steps.every((s) => s.status == AgentPlanStepStatus.done);
 
   /// The visible line that shows the whole plan in the chat.
+  /// Plain text, no emoji: this line is stored and re-enters the
+  /// model's context on later turns, and the model imitates emoji it
+  /// sees in its history (live proof 2026-12-03: a 🤖 token leaked
+  /// into generated prose after emoji tool lines).
   String planLine() {
     final buffer = StringBuffer(
-        '📋 Plan (${steps.length} ${steps.length == 1 ? 'step' : 'steps'}):');
+        'Plan (${steps.length} ${steps.length == 1 ? 'step' : 'steps'}):');
     for (var i = 0; i < steps.length; i++) {
       buffer.writeln();
       buffer.write('${i + 1}. ${steps[i].text}');
@@ -91,12 +97,46 @@ class AgentPlan {
     return buffer.toString();
   }
 
-  /// Visible line for a finished step, e.g. '✓ Step 2 done: ...'.
-  String doneLine(int index) => '✓ Step ${index + 1} done: ${steps[index].text}';
+  /// Visible line for a finished step, e.g. 'Step 2 done: ...'.
+  /// Plain text, like [planLine]: stored lines feed the model's
+  /// context, so no emoji here either.
+  String doneLine(int index) => 'Step ${index + 1} done: ${steps[index].text}';
 
   /// Visible line for a step that failed after its one retry.
+  /// Plain text, like [planLine].
   String failedLine(int index) =>
-      '✗ Step ${index + 1} failed: ${steps[index].text}';
+      'Step ${index + 1} failed: ${steps[index].text}';
+
+  /// Tool names this plan names that do not exist in
+  /// [ToolRegistry], from two places: a JSON plan's `toolHint`, and
+  /// a step that names its tool in quotes — "Use the 'Word' tool to
+  /// open …" is how a hallucinated tool reaches a text plan (live
+  /// proof 2026-12-03: four steps in a row called a 'Word' tool).
+  ///
+  /// Only a Capitalized quoted word counts as a tool name: a
+  /// lowercase word is descriptive ('the "file" tool'), a capitalized
+  /// one is a product name the model invented ('Word', 'Excel').
+  /// A quoted name that IS a registry tool ('guestRead') is never
+  /// reported. Pure — the adoption site calls this before adopting.
+  List<String> unknownToolNames() {
+    final found = <String>{};
+    for (final step in steps) {
+      final hint = step.toolHint;
+      if (hint != null &&
+          hint.trim().isNotEmpty &&
+          ToolRegistry.byName(hint.trim()) == null) {
+        found.add(hint.trim());
+      }
+      final quoted =
+          RegExp(r'''['"]([A-Z][A-Za-z0-9_]*)['"]\s+tool\b''')
+              .allMatches(step.text);
+      for (final match in quoted) {
+        final name = match.group(1)!;
+        if (ToolRegistry.byName(name) == null) found.add(name);
+      }
+    }
+    return found.toList();
+  }
 
   /// Parses a plan from a model reply, or null when the reply holds no
   /// usable plan. Accepts the asked-for format:
@@ -236,9 +276,34 @@ class AgentPlan {
         // (accessibility) or "… is not available" (unpaired, guest
         // not set up, memory off) — that is a failed step, not a done
         // one: before this the loop marked a tap with the service off
-        // as "✓ Step 1 done" (video proof 2026-12-01).
+        // as "Step 1 done" (video proof 2026-12-01).
         first.contains('is not enabled') ||
-        first.contains('not available');
+        first.contains('not available') ||
+        // A hallucinated tool name reports 'Unknown tool "X".
+        // Available tools: …' — that is a failed step, not a done
+        // one: live proof 2026-12-03, four steps in a row called a
+        // 'Word' tool that does not exist and were all marked done,
+        // so the model believed the document was open.
+        first.contains('unknown tool');
+  }
+
+  /// True when [result] is executeTool's unknown-tool error
+  /// ('Unknown tool "X". Available tools: …'). The precise detector
+  /// for the forced listTools re-probe: [looksFailed] decides the
+  /// verdict, this decides the trigger. First line only, like
+  /// [looksFailed] — a later line may legitimately mention it.
+  static bool isUnknownToolResult(String result) {
+    final first = result.split('\n').first.trim().toLowerCase();
+    return first.contains('unknown tool');
+  }
+
+  /// The invented name from an unknown-tool result, or null when the
+  /// result is not one. Used to name the hallucination in the
+  /// re-probe prompt ('The tool "Word" does not exist…').
+  static String? unknownToolName(String result) {
+    final match =
+        RegExp(r'''Unknown tool "([^"]+)"''').firstMatch(result);
+    return match?.group(1);
   }
 
   /// One-line summary of a tool result: the first non-empty line,

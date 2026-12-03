@@ -100,7 +100,7 @@ void main() {
     test('planLine lists every step', () {
       final plan = AgentPlan(
           [AgentPlanStep('Do this'), AgentPlanStep('Then that')]);
-      expect(plan.planLine(), startsWith('📋 Plan (2 steps):'));
+      expect(plan.planLine(), startsWith('Plan (2 steps):'));
       expect(plan.planLine(), contains('1. Do this'));
       expect(plan.planLine(), contains('2. Then that'));
     });
@@ -108,8 +108,8 @@ void main() {
     test('doneLine and failedLine name the step', () {
       final plan = AgentPlan(
           [AgentPlanStep('Do this'), AgentPlanStep('Then that')]);
-      expect(plan.doneLine(0), '✓ Step 1 done: Do this');
-      expect(plan.failedLine(1), '✗ Step 2 failed: Then that');
+      expect(plan.doneLine(0), 'Step 1 done: Do this');
+      expect(plan.failedLine(1), 'Step 2 failed: Then that');
     });
   });
 
@@ -265,7 +265,7 @@ void main() {
           '{"goal": "g", "steps": [{"title": "only"}]}');
       expect(plan, isNotNull);
       expect(plan!.steps.length, 1);
-      expect(plan.planLine(), startsWith('📋 Plan (1 step):'));
+      expect(plan.planLine(), startsWith('Plan (1 step):'));
     });
 
     test('zero steps still rejects the plan', () {

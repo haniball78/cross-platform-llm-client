@@ -20,8 +20,13 @@ class CloudService extends GetxService {
               defaultValue: 'openrouter') ??
           'openrouter');
 
-  String get _apiKey {
-    switch (_provider) {
+  String get _apiKey => _keyForProvider(_provider);
+
+  /// The saved key for one provider id, or '' when none is saved.
+  /// The same switch backs [_apiKey] so the two can never disagree
+  /// about which Hive key belongs to which provider.
+  String _keyForProvider(String provider) {
+    switch (provider) {
       case 'anthropic':
         return _hive.getSetting(AppConstants.keyAnthropicKey) ?? '';
       case 'google':
@@ -96,10 +101,33 @@ class CloudService extends GetxService {
     return _apiKey.isNotEmpty;
   }
 
-  /// The cloud provider the agent brain escalates to: Groq when its key
-  /// is saved, otherwise the provider selected in Settings. Null when
-  /// neither has a saved key — the agent then reports that plainly.
+  /// The cloud provider the user picked as their cloud model in the
+  /// model picker, or null when they never picked one. Persisted, so
+  /// the pick survives restarts.
+  String? get agentPickedProvider {
+    final picked =
+        _hive.getSetting(AppConstants.keyAgentCloudProvider) ?? '';
+    return picked.isEmpty ? null : picked;
+  }
+
+  /// Remember the user's picked cloud provider. The agent brain's
+  /// cloud calls use it first (when its key is saved); picking a
+  /// local model leaves it alone, so the pick is still there when
+  /// the user goes back to cloud.
+  Future<void> setAgentProvider(String provider) async {
+    await _hive.setSetting(AppConstants.keyAgentCloudProvider, provider);
+  }
+
+  /// The cloud provider the agent brain escalates to: the provider
+  /// the user picked as their cloud model when its key is saved,
+  /// otherwise Groq when its key is saved, otherwise the provider
+  /// selected in Settings. Null when none has a saved key — the
+  /// agent then reports that plainly.
   String? get agentCloudProvider {
+    final picked = agentPickedProvider;
+    if (picked != null && _keyForProvider(picked).isNotEmpty) {
+      return picked;
+    }
     final groqKey = _hive.getSetting(AppConstants.keyGroqKey) ?? '';
     if (groqKey.isNotEmpty) return 'groq';
     return isConfigured ? _provider : null;

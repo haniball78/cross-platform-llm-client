@@ -214,6 +214,12 @@ String providerLabel(SettingsController s) {
       return 'Anthropic';
     case 'google':
       return 'Google';
+    case 'groq':
+      return 'Groq';
+    case 'cerebras':
+      return 'Cerebras';
+    case 'mistral':
+      return 'Mistral';
     case 'stability':
       return 'Stability AI';
     case 'nvidia':

@@ -6,6 +6,9 @@ import 'package:get/get.dart';
 
 import '../core/constants.dart';
 import '../core/redact.dart';
+import '../controllers/cloud_model_controller.dart';
+import '../controllers/model_controller.dart';
+import '../controllers/settings_controller.dart';
 import '../models/task_run.dart';
 import '../utils/base64_lenient.dart';
 import '../utils/file_marker.dart';
@@ -293,6 +296,89 @@ class AgentService extends GetxService {
         .setSetting(AppConstants.keyAgentBrainMode, mode);
   }
 
+  /// Cloud providers the model picker offers, in sheet order. The
+  /// agent brain's cloud providers: each has a saved key in Settings
+  /// and a curated model list. The Models tab offers every provider;
+  /// the quick picker offers these three.
+  static const cloudPickerProviders = ['groq', 'cerebras', 'mistral'];
+
+  /// Pure decision for [pickChatModel]: which modes change when the
+  /// user picks a model, given the brain mode right now. [brainMode]
+  /// is null when the pick leaves the brain mode untouched.
+  ///
+  /// The rule, in one place, so the brain and the model can never
+  /// disagree about what answers next:
+  /// - A cloud pick always makes the brain Cloud: the picked cloud
+  ///   model must be the one that answers, in plain chat and in the
+  ///   agent, so both switches go to cloud.
+  /// - A local pick makes plain chat local; the brain only changes
+  ///   when it was Cloud (otherwise the newly loaded local model
+  ///   would never answer). A brain of 'both' stays 'both' — it
+  ///   already answers locally first, with cloud as escalation — and
+  ///   'local' stays 'local'.
+  static ({String inferenceMode, String? brainMode}) resolveChatModelPick({
+    required bool cloud,
+    required String currentBrainMode,
+  }) {
+    if (cloud) return (inferenceMode: 'cloud', brainMode: 'cloud');
+    return (
+      inferenceMode: 'local',
+      brainMode: currentBrainMode == 'cloud' ? 'local' : null,
+    );
+  }
+
+  /// One tap switches everything that needs switching, so the model
+  /// the user picked is the one that answers next — in plain chat
+  /// (inferenceMode) and in the agent brain (brainMode).
+  ///
+  /// Pass exactly one of [localFilename] (a downloaded local model)
+  /// or [cloudProvider] + [cloudModel]. Returns false and switches
+  /// nothing when the pick cannot run: a cloud model whose key is
+  /// not saved (the sheet navigates to the Models tab instead, where
+  /// the key is added), or an empty/invalid pick. A cloud pick also
+  /// records the provider as the agent's cloud provider, so the
+  /// agent brain's cloud calls use the picked provider instead of
+  /// the old Groq-first rule; picking a local model leaves that
+  /// record alone.
+  Future<bool> pickChatModel({
+    String? localFilename,
+    String? cloudProvider,
+    String? cloudModel,
+  }) async {
+    if (cloudProvider != null || cloudModel != null) {
+      if (cloudProvider == null ||
+          cloudProvider.isEmpty ||
+          cloudModel == null ||
+          cloudModel.isEmpty) {
+        return false;
+      }
+      final cloud = Get.find<CloudModelController>();
+      if (!cloud.canSelectModel(cloudProvider)) return false;
+      final decision = resolveChatModelPick(
+        cloud: true,
+        currentBrainMode: brainMode.value,
+      );
+      await cloud.selectModel(cloudProvider, cloudModel);
+      await Get.find<CloudService>().setAgentProvider(cloudProvider);
+      if (decision.brainMode != null) {
+        await setBrainMode(decision.brainMode!);
+      }
+      return true;
+    }
+    if (localFilename == null || localFilename.isEmpty) return false;
+    final decision = resolveChatModelPick(
+      cloud: false,
+      currentBrainMode: brainMode.value,
+    );
+    await Get.find<SettingsController>()
+        .setInferenceMode(decision.inferenceMode);
+    if (decision.brainMode != null) {
+      await setBrainMode(decision.brainMode!);
+    }
+    await Get.find<ModelController>().switchModel(localFilename);
+    return true;
+  }
+
   Future<void> setToolsEnabled(bool value) async {
     toolsEnabled.value = value;
     await Get.find<HiveService>()
@@ -577,6 +663,15 @@ class AgentService extends GetxService {
     // the free-form branch below): after the model sees the list it
     // is asked for a plan once, not on every listing.
     var listToolsReprobed = false;
+    // An unknown-tool failure gets exactly one forced listTools
+    // re-probe per run (see the retry branch below): after the model
+    // invents a tool, the retry prompt names the hallucination and
+    // tells it to list the real tools first, instead of letting it
+    // invent another name on the retry.
+    var unknownToolReprobed = false;
+    // A plan naming invented tools gets exactly one corrected re-plan
+    // per run (see the adoption block below) — never one per round.
+    var inventedToolPlanRetried = false;
     // The most recent successful guestRead in this plan, kept so a
     // read-then-write plan still has the content when the write step
     // runs: the Phase 1 budget keeps only the last tool result, so
@@ -742,6 +837,52 @@ class AgentService extends GetxService {
                 'cut off twice — please ask again in smaller parts.';
             replyBrain = retryReply.brain;
           }
+        }
+        // Guard: a plan naming tools that do not exist is a
+        // hallucination, not a plan (live proof 2026-12-03: a 4-step
+        // plan framed around a 'Word' tool that does not exist, and
+        // all four steps failed with 'Unknown tool'). Refuse it and
+        // ask once for a corrected plan with the real tool names
+        // named; a second invented plan ends with an honest note
+        // instead of running doomed steps. Mirrors the cut-off net:
+        // one retry, then a plain note, never the fragment.
+        var invented = parsed?.unknownToolNames() ?? <String>[];
+        if (parsed != null && invented.isNotEmpty && !inventedToolPlanRetried) {
+          inventedToolPlanRetried = true;
+          final retryReply = await askModel(
+            prompt: '$lastUserText\n\nThe plan you wrote names tools '
+                'that do not exist: ${invented.join(', ')}. Use only '
+                'these real tools: ${availability.toolNames.join(', ')}. '
+                'Reply with the complete plan as JSON, no other text.',
+            systemPrompt: agentPrompt,
+            history: messages,
+            maxTokens: planReplyMaxTokens,
+          );
+          parsed = AgentPlan.tryParseJson(retryReply.text) ??
+              AgentPlan.parse(retryReply.text);
+          if (parsed != null) {
+            replyText = retryReply.text;
+            replyBrain = retryReply.brain;
+            invented = parsed.unknownToolNames();
+          } else {
+            // Coherent retry (a tool call or plain text) — use it as
+            // this round's reply instead of the discarded plan.
+            replyText = retryReply.text;
+            replyBrain = retryReply.brain;
+            invented = <String>[];
+          }
+        }
+        if (parsed != null && invented.isNotEmpty) {
+          _recordAgentEvent(AgentEvent(
+            kind: AgentEventKind.note,
+            text: 'Plan refused: names tools that do not exist '
+                '(${invented.join(', ')})',
+            details: parsed.steps.map((s) => s.text).join(' | '),
+          ));
+          replyText = 'The plan I wrote named tools that do not exist '
+              '(${invented.join(', ')}) — please ask again in smaller '
+              'parts, or rephrase the request.';
+          parsed = null;
         }
         // Guard: a new plan identical to the just-finished one, whose
         // every step failed, is a loop, not progress (live proof
@@ -1067,7 +1208,28 @@ class AgentService extends GetxService {
       onToolUse?.call(line);
 
       final step = plan?.current;
-      if (plan != null && step != null) {
+      // A listTools call is discovery, not a step attempt: listing
+      // the tools must not consume the step. The load-time pointer
+      // tells the model to list tools when it does not know a name,
+      // and a mid-plan listing used to be verdict-checked like a
+      // real attempt — the list is not a failure, so the step was
+      // marked done for merely listing. The step stays as-is; the
+      // next round re-asks it with the list in history.
+      final isDiscoveryCall =
+          plan != null && step != null && name == 'listTools';
+      if (isDiscoveryCall) {
+        messages.add({'role': 'assistant', 'content': replyText});
+        messages.add({
+          'role': 'user',
+          'content': 'Tool listTools result:\n$result',
+        });
+        rawResultIndex = messages.length - 1;
+        rawResultSummary =
+            'Tools listed (${availability.toolNames.length} available)';
+        lastUserTurn = 'Tool listTools result:\n$result\n\n'
+            '${_planStepPrompt(plan, retainedRead: retainedRead)}';
+      }
+      if (plan != null && step != null && !isDiscoveryCall) {
         // ── Plan mode: one tool call is one attempt at the step. ──
         final stepIndex = plan.currentIndex;
         // Phase 3: deterministic verification first (exit code, plus
@@ -1121,8 +1283,11 @@ class AgentService extends GetxService {
           step.status = AgentPlanStepStatus.doing;
           step.retried = true;
           lastFailedCallJson = _canonicalCallJson(call);
+          // Plain text, no emoji: this line is stored and re-enters
+          // the model's context on later turns, like planLine and
+          // doneLine/failedLine (see AgentPlan).
           final retryLine =
-              '↻ Step ${stepIndex + 1} failed — retrying once: ${step.text}';
+              'Step ${stepIndex + 1} failed — retrying once: ${step.text}';
           toolUses.add(retryLine);
           onToolUse?.call(retryLine);
           _recordAgentEvent(AgentEvent(
@@ -1170,17 +1335,29 @@ class AgentService extends GetxService {
         // Next round's prompt: retry the step, move to the next one,
         // or ask for the final answer when the plan is over.
         if (failed && step.status == AgentPlanStepStatus.doing) {
+          // Forced re-probe: the step failed because the model called
+          // a tool that does not exist. Name the hallucination and
+          // tell it to list the real tools first, once per run — the
+          // reply should be a listTools call, which the discovery
+          // branch above re-asks as the step with the list in
+          // history instead of consuming the step.
+          String? unknownName;
+          if (!unknownToolReprobed) {
+            unknownName = AgentPlan.unknownToolName(result);
+            if (unknownName != null) unknownToolReprobed = true;
+          }
           lastUserTurn = _planStepPrompt(
             plan,
             failedSummary: AgentPlan.summarizeResult(result),
             retainedRead: retainedRead,
+            unknownToolName: unknownName,
           );
         } else {
           lastUserTurn = plan.isComplete
               ? _planDonePrompt(plan)
               : _planStepPrompt(plan, retainedRead: retainedRead);
         }
-      } else {
+      } else if (!isDiscoveryCall) {
         messages.add({'role': 'assistant', 'content': replyText});
         // After listing the tools the model still has no plan: ask
         // for one again, once per run, now that the definitions are
@@ -1196,6 +1373,18 @@ class AgentService extends GetxService {
           listToolsReprobed = true;
           lastUserTurn = 'Tool $name result:\n$result\n\n'
               '$lastUserText\n\n$_planProbeInstruction';
+        } else if (!unknownToolReprobed &&
+            AgentPlan.isUnknownToolResult(result)) {
+          // Free-form unknown tool: the same forced re-probe as the
+          // plan retry — name the hallucination, list the real tools
+          // first, once per run.
+          unknownToolReprobed = true;
+          final hallucinated =
+              AgentPlan.unknownToolName(result) ?? 'that tool';
+          lastUserTurn = 'Tool $name result:\n$result\n\n'
+              'The tool "$hallucinated" does not exist — reply with '
+              '{"tool":"listTools"} first to see the real tools, then '
+              'continue with a real tool.';
         } else {
           lastUserTurn = 'Tool $name result:\n$result\n'
               'When done, reply with your final answer as plain text.';
@@ -1339,7 +1528,7 @@ class AgentService extends GetxService {
   /// the repeat guard before executeTool blocks an identical retry
   /// in code.
   String _planStepPrompt(AgentPlan plan,
-      {String? failedSummary, String? retainedRead}) {
+      {String? failedSummary, String? retainedRead, String? unknownToolName}) {
     final step = plan.current!;
     final n = plan.currentIndex + 1;
     final hint = step.toolHint != null && step.toolHint!.isNotEmpty
@@ -1349,8 +1538,18 @@ class AgentService extends GetxService {
         ? '\n\n$retainedRead'
         : '';
     if (failedSummary != null) {
+      // Forced re-probe (unknown-tool failure only): name the
+      // hallucination and tell the model to list the real tools
+      // first. The reply should be a listTools call, which the
+      // discovery branch re-asks as the step with the list in
+      // history instead of consuming the step.
+      final reProbe = unknownToolName != null && unknownToolName.isNotEmpty
+          ? ' The tool "$unknownToolName" does not exist — reply with '
+              '{"tool":"listTools"} first to see the real tools, then '
+              'retry this step with a real tool.'
+          : '';
       return 'Step $n of ${plan.steps.length} ("${step.text}") — the last '
-          'attempt failed: $failedSummary. Try once more.'
+          'attempt failed: $failedSummary. Try once more.$reProbe'
           '$_stepThinkLine$hint$read';
     }
     return 'Step $n of ${plan.steps.length}: "${step.text}".'
