@@ -113,6 +113,14 @@ class AgentService extends GetxService {
   /// [stepReplyMaxTokens]).
   static const planReplyMaxTokens = 640;
 
+  /// Cap for the raw model reply kept when a tool call cannot be
+  /// parsed or is missing arguments (see the loop): a huge reply must
+  /// never flood the Inspector event or the app log. Live proof
+  /// 2026-12-03: every tool call in chat b405973a had an empty
+  /// path/command, and the raw replies were stored nowhere, so why
+  /// the model emitted them could not be established.
+  static const rawReplyLogMaxChars = 2000;
+
   /// 'both' | 'local' | 'cloud'. Default 'both'.
   final brainMode = 'both'.obs;
 
@@ -544,6 +552,10 @@ class AgentService extends GetxService {
     // (see the safety net below the plan-adoption block) — never one
     // per round.
     var cutOffToolCallRetried = false;
+    // A tool call missing required arguments gets exactly one retry
+    // per run (see the validation below the cut-off net) — never one
+    // per round.
+    var invalidArgsRetried = false;
     // The most recent successful guestRead in this plan, kept so a
     // read-then-write plan still has the content when the write step
     // runs: the Phase 1 budget keeps only the last tool result, so
@@ -552,6 +564,10 @@ class AgentService extends GetxService {
     // from Step 1"). Cleared when a new plan is adopted: it belongs
     // to one plan only. Capped like every tool result.
     String? retainedRead;
+    // The file the user asked to edit, if any: a write step that
+    // names no file gets it in its step prompt (see _planStepPrompt),
+    // so the model does not have to guess the "path" argument.
+    final editTarget = editedFileFrom(lastUserText);
 
     for (var round = 1; round <= maxToolRounds; round++) {
       if (shouldStop?.call() == true) {
@@ -576,7 +592,8 @@ class AgentService extends GetxService {
             ? _planDonePrompt(plan)
             : (retrying
                 ? lastUserTurn
-                : _planStepPrompt(plan, retainedRead: retainedRead));
+                : _planStepPrompt(plan,
+                    retainedRead: retainedRead, editTarget: editTarget));
       }
       final reply = await askModel(
         prompt: prompt,
@@ -702,6 +719,27 @@ class AgentService extends GetxService {
             replyBrain = retryReply.brain;
           }
         }
+        // Guard: a new plan identical to the just-finished one, whose
+        // every step failed, is a loop, not progress (live proof
+        // 2026-12-03: the loop re-adopted the same failed plan via
+        // multi-plan chaining, and every call failed again with an
+        // empty path). Refuse it and end with an honest note instead
+        // of running the same doomed steps again. Setting parsed to
+        // null falls through to the final-answer path below, so the
+        // note — not the plan JSON — becomes the final answer.
+        if (parsed != null &&
+            plan != null &&
+            isIdenticalFailedReplan(plan, parsed)) {
+          _recordAgentEvent(AgentEvent(
+            kind: AgentEventKind.note,
+            text: 'Identical plan refused: every step already failed',
+            details: plan.steps.map((s) => s.text).join(' | '),
+          ));
+          replyText = 'I tried these steps already and they all '
+              'failed — please ask again in smaller parts, or '
+              'rephrase the request.';
+          parsed = null;
+        }
         if (parsed != null) {
           // Fold the finished plan's steps into the run totals
           // before it is replaced, so the session summary at the end
@@ -744,7 +782,8 @@ class AgentService extends GetxService {
             details: planText,
           ));
           messages.add({'role': 'assistant', 'content': replyText});
-          lastUserTurn = _planStepPrompt(plan, retainedRead: retainedRead);
+          lastUserTurn = _planStepPrompt(plan,
+              retainedRead: retainedRead, editTarget: editTarget);
           // Let the screen settle before the next step.
           await Future.delayed(const Duration(milliseconds: 700));
           continue;
@@ -791,9 +830,77 @@ class AgentService extends GetxService {
           replyBrain = retryReply.brain;
         }
       }
-      final call = _parseToolCall(replyText);
+      var call = _parseToolCall(replyText);
+      // Validate the arguments before executing: a call missing a
+      // required argument (live proof 2026-12-03: every tool call in
+      // chat b405973a had an empty path/command) must never run as a
+      // doomed call that burns the step's retry. It is treated as an
+      // unparseable call: one retry per run with the required fields
+      // restated explicitly for that tool.
+      var missing = call == null
+          ? null
+          : missingToolArgs(call, exampleFile: editTarget);
+      if (call != null && missing != null && !invalidArgsRetried) {
+        invalidArgsRetried = true;
+        _recordAgentEvent(AgentEvent(
+          kind: AgentEventKind.error,
+          text: 'Tool call missing required arguments: $missing',
+          details: _head(replyText, rawReplyLogMaxChars),
+          tool: '${call['tool'] ?? call['action'] ?? ''}',
+          round: round,
+        ));
+        _logToolFailure('Tool call missing required arguments',
+            details: _tail(replyText, 200));
+        final retryReply = await askModel(
+          prompt: '$prompt\n\nYour tool call was missing required '
+              'arguments: $missing. Reply with the complete tool call '
+              'as JSON, with all required arguments filled in — '
+              '$missing. No other text.',
+          systemPrompt:
+              _toolsSystemPrompt(effectiveSystemPrompt, availability),
+          history: messages,
+          sessionSummary: summaryText,
+          maxTokens: stepReplyMaxTokens,
+        );
+        final retryCall = _parseToolCall(retryReply.text);
+        if (retryCall != null &&
+            missingToolArgs(retryCall, exampleFile: editTarget) == null) {
+          replyText = retryReply.text;
+          replyBrain = retryReply.brain;
+          call = retryCall;
+          missing = null;
+        } else if (retryCall == null &&
+            !_looksLikeToolCall(retryReply.text)) {
+          // Coherent retry (plain text) — use it as this round's
+          // reply instead of the discarded call.
+          replyText = retryReply.text;
+          replyBrain = retryReply.brain;
+          call = null;
+          missing = null;
+        }
+        // Otherwise the retry is still invalid (or cut off): the
+        // failed-result path below reports it without executing.
+      }
       if (call == null) {
-        finalText = replyText;
+        // A reply that tried to call a tool but did not parse is a
+        // model-format failure: keep its raw text (capped) in the
+        // Inspector event and the app log, so it is diagnosable from
+        // the device. A plain-text final answer is not a failure and
+        // is not logged.
+        if (_looksLikeToolCall(replyText)) {
+          _recordAgentEvent(AgentEvent(
+            kind: AgentEventKind.error,
+            text: 'Could not parse a tool call from the model reply',
+            details: _head(replyText, rawReplyLogMaxChars),
+            round: round,
+          ));
+          _logToolFailure('Could not parse a tool call',
+              details: _tail(replyText, 200));
+        }
+        // A think-only reply strips to nothing: end with an honest
+        // note instead of an empty message (same principle as the
+        // cut-off nets).
+        finalText = honestFinalText(replyText);
         break;
       }
       final name = '${call['tool'] ?? call['action'] ?? ''}';
@@ -820,14 +927,29 @@ class AgentService extends GetxService {
           onToolUse?.call(thinkLine);
         }
       }
-      final result = await executeTool(call, availability: availability);
+      // A call still missing arguments after the one retry is never
+      // executed: report the failure as the tool result, in the same
+      // wording executeTool uses ("<tool> failed: …"), so the step
+      // machinery retries with the failure summary — which names the
+      // required fields — and the doomed call never runs. The wording
+      // matters: a guestRead failure must start with "guestRead
+      // failed", or the retained-read logic below would keep it as
+      // read content.
+      final result = missing != null
+          ? '$name failed: missing required arguments: $missing'
+          : await executeTool(call, availability: availability);
       final toolDurationMs =
           DateTime.now().difference(toolStartedAt).inMilliseconds;
       final normalized = ResultNormalizer.normalize(result);
       _recordAgentEvent(AgentEvent(
         kind: AgentEventKind.tool,
         text: '$name: ${normalized.summary}',
-        details: normalized.evidence,
+        // The raw reply the tool call came from (capped): a
+        // model-format failure is diagnosable from the device. The
+        // cloud check reads event text only, never details, so this
+        // never reaches a cloud prompt.
+        details: '${normalized.evidence}\nRaw tool call: '
+            '${_head(replyText, rawReplyLogMaxChars)}',
         tool: name,
         round: round,
         durationMs: toolDurationMs,
@@ -990,11 +1112,13 @@ class AgentService extends GetxService {
             plan,
             failedSummary: AgentPlan.summarizeResult(result),
             retainedRead: retainedRead,
+            editTarget: editTarget,
           );
         } else {
           lastUserTurn = plan.isComplete
               ? _planDonePrompt(plan)
-              : _planStepPrompt(plan, retainedRead: retainedRead);
+              : _planStepPrompt(plan,
+                  retainedRead: retainedRead, editTarget: editTarget);
         }
       } else {
         messages.add({'role': 'assistant', 'content': replyText});
@@ -1121,8 +1245,11 @@ class AgentService extends GetxService {
   /// (see runToolLoop): it is re-injected here because the Phase 1
   /// budget keeps only the last tool result, and a read-then-write
   /// plan would otherwise lose the content two steps later.
+  /// [editTarget] is the file the user asked to edit, if any.
   String _planStepPrompt(AgentPlan plan,
-      {String? failedSummary, String? retainedRead}) {
+      {String? failedSummary,
+      String? retainedRead,
+      String? editTarget}) {
     final step = plan.current!;
     final n = plan.currentIndex + 1;
     final hint = step.toolHint != null && step.toolHint!.isNotEmpty
@@ -1131,15 +1258,33 @@ class AgentService extends GetxService {
     final read = retainedRead != null && retainedRead.isNotEmpty
         ? '\n\n$retainedRead'
         : '';
+    // The concrete file for a write step: a step that names no file
+    // ("Write the content for the 3-page AI report") leaves the
+    // model to guess the "path" argument — live proof 2026-12-03,
+    // every tool call in chat b405973a had an empty path. When the
+    // user asked to edit a file, name it here. Only when the step
+    // names no other file: a step naming a different file was left
+    // alone deliberately (see rewritePlanEditPaths).
+    var target = '';
+    if (editTarget != null &&
+        editTarget.isNotEmpty &&
+        _isWriteStep(step)) {
+      final files = _fileTokens(step.text);
+      final lowerTarget = editTarget.toLowerCase();
+      if (files.every((f) => f.toLowerCase() == lowerTarget)) {
+        target = ' The file for this step is "$editTarget" — use it as '
+            'the "path" argument.';
+      }
+    }
     if (failedSummary != null) {
       return 'Step $n of ${plan.steps.length} ("${step.text}") — the last '
           'attempt failed: $failedSummary. Do not repeat the exact failed '
           'call — change the command or use a different tool, then try '
-          'once more.$_stepThinkLine$hint$read';
+          'once more.$_stepThinkLine$hint$read$target';
     }
     return 'Step $n of ${plan.steps.length}: "${step.text}".'
         '$_stepThinkLine Then reply with exactly one JSON tool call for '
-        'this step, no other text.$hint$read';
+        'this step, no other text.$hint$read$target';
   }
 
   /// Prompt once every step is done or failed: a new plan when parts
@@ -2761,6 +2906,150 @@ class AgentService extends GetxService {
         .replaceAll(RegExp(r'\s+'), ' ');
   }
 
+  /// Required arguments per tool, in one place: the JSON key for each
+  /// argument the tool cannot run without. A key is satisfied by a
+  /// non-empty string (trimmed), a non-empty list, or any non-null
+  /// number. Tools not listed take no required arguments (guestList
+  /// defaults its path; back/home/recents/dumpScreen/wirelessStatus
+  /// take none). guestWriteDocx also needs its content — a non-empty
+  /// title or paragraphs — see [missingToolArgs].
+  static const _requiredToolArgs = <String, List<String>>{
+    'guestRead': ['path'],
+    'guestWrite': ['path', 'content'],
+    'guestWriteDocx': ['path'],
+    'guestShare': ['path'],
+    'guestDownload': ['url', 'path'],
+    'guestShell': ['command'],
+    'wirelessShell': ['command'],
+    'backgroundShell': ['command'],
+    'tap': ['x', 'y'],
+    'swipe': ['x1', 'y1', 'x2', 'y2'],
+    'clickText': ['text'],
+    'remember': ['fact'],
+    'guestSearch': ['query'],
+  };
+
+  /// Human-readable hint for one required argument, for the retry
+  /// prompt. [exampleFile] is the file the user asked to edit, when
+  /// known, so the path hint can name it.
+  static String _argHint(String key, {String? exampleFile}) {
+    switch (key) {
+      case 'path':
+        return 'path (the file name'
+            '${exampleFile != null ? ', e.g. $exampleFile' : ''})';
+      case 'command':
+        return 'command (the shell command to run)';
+      case 'content':
+        return 'content (the file text)';
+      case 'url':
+        return 'url (the download link)';
+      case 'query':
+        return 'query (the search text)';
+      case 'fact':
+        return 'fact (the fact to remember)';
+      case 'text':
+        return 'text (the text to click)';
+      case 'x':
+      case 'y':
+      case 'x1':
+      case 'y1':
+      case 'x2':
+      case 'y2':
+        return '$key (a screen coordinate, a number)';
+      default:
+        return key;
+    }
+  }
+
+  static bool _isEmptyArg(dynamic value) {
+    if (value == null) return true;
+    if (value is String) return value.trim().isEmpty;
+    if (value is List) return value.isEmpty;
+    if (value is Map) return value.isEmpty;
+    return false;
+  }
+
+  /// Which required arguments [call] is missing, as a human-readable
+  /// list ("path (the file name, e.g. notes.docx), content (the file
+  /// text)"), or null when the call is complete. Pure, so tests can
+  /// assert the validation. A call to an unknown tool has no known
+  /// requirements and is never rejected here — executeTool reports it
+  /// as unknown. Live proof 2026-12-03: every tool call in chat
+  /// b405973a had an empty path/command, and each burned the step's
+  /// retry as a doomed execution.
+  static String? missingToolArgs(Map<String, dynamic> call,
+      {String? exampleFile}) {
+    final name = '${call['tool'] ?? call['action'] ?? ''}';
+    final required = _requiredToolArgs[name];
+    if (required == null) return null;
+    final missing = <String>[];
+    for (final key in required) {
+      if (_isEmptyArg(call[key])) {
+        missing.add(_argHint(key, exampleFile: exampleFile));
+      }
+    }
+    if (name == 'guestWriteDocx') {
+      final title = '${call['title'] ?? ''}'.trim();
+      final paragraphs = call['paragraphs'];
+      final hasContent = title.isNotEmpty ||
+          (paragraphs is List &&
+              paragraphs.any((p) => '$p'.trim().isNotEmpty));
+      if (!hasContent) {
+        missing.add('title or paragraphs (the document text)');
+      }
+    }
+    if (missing.isEmpty) return null;
+    return missing.join(', ');
+  }
+
+  /// The final answer to show, or an honest note when the reply
+  /// strips to nothing: a think-only reply (live proof 2026-12-03 —
+  /// the run in chat b405973a ended with a <think> block cut off
+  /// mid-sentence and no answer text) must never reach the user as
+  /// an empty message. Same principle as the cut-off nets: say
+  /// plainly the step could not be finished. A reply with a real
+  /// answer comes back unchanged, think tags included — the chat
+  /// bubble splits them for display.
+  static String honestFinalText(String reply) {
+    if (splitThoughtTags(reply).answer.trim().isEmpty) {
+      return 'I could not finish this step — please ask again in '
+          'smaller parts.';
+    }
+    return reply;
+  }
+
+  /// True when [next] re-plans exactly the work [previous] already
+  /// failed at: the previous plan is complete with every step failed,
+  /// and the new plan's steps match the old ones in order. Step
+  /// texts are compared with file names normalized out, so a plan
+  /// the mechanical edit enforcement rewrote (ai_report_3page.docx
+  /// → random_info.docx) still counts as identical. Pure, so tests
+  /// can assert the guard.
+  static bool isIdenticalFailedReplan(AgentPlan previous, AgentPlan next) {
+    if (!previous.isComplete) return false;
+    if (previous.steps.isEmpty || next.steps.isEmpty) return false;
+    if (!previous.steps
+        .every((s) => s.status == AgentPlanStepStatus.failed)) {
+      return false;
+    }
+    if (previous.steps.length != next.steps.length) return false;
+    for (var i = 0; i < previous.steps.length; i++) {
+      if (_normalizedStepText(previous.steps[i].text) !=
+          _normalizedStepText(next.steps[i].text)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static String _normalizedStepText(String text) {
+    var normalized = text.toLowerCase();
+    for (final file in _fileTokens(normalized)) {
+      normalized = normalized.replaceAll(file, '<file>');
+    }
+    return normalized.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
   /// Appends any [FILE:…] markers from a raw tool result to the stored
   /// visible line, so the chat bubble can render the file card for a
   /// shared file. The marker is machine-readable: the bubble strips it
@@ -2880,6 +3169,11 @@ class AgentService extends GetxService {
   /// never full guest output.
   String _tail(String text, [int max = 500]) =>
       text.length <= max ? text : text.substring(text.length - max);
+
+  /// First [max] chars of [text]: the start of a model reply (tool
+  /// name, first arguments) is what diagnoses a format failure.
+  String _head(String text, [int max = 500]) =>
+      text.length <= max ? text : '${text.substring(0, max)}…';
 
   String _describeTool(Map<String, dynamic> call) {
     final name = '${call['tool'] ?? call['action'] ?? ''}';
