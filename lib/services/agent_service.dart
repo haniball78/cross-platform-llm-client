@@ -117,6 +117,33 @@ class AgentService extends GetxService {
   /// [stepReplyMaxTokens]).
   static const planReplyMaxTokens = 640;
 
+  /// Max time one tool execution may run before the loop gives up on
+  /// it instead of waiting forever. Live proof 2026-12-04 (A1
+  /// retest, Groq cloud brain): the run emitted a plan + step-1
+  /// thought, then froze silently 5+ min — hive frozen, app log
+  /// frozen, guest idle, no error, no stop button, no final answer —
+  /// because the loop awaited a native channel call that never
+  /// replied, with no Dart-side bound. Longest legitimate tool:
+  /// guestShell, whose Dart side clamps the timeout to 120s
+  /// (`timeout.clamp(1, 120)` in [guestShell]; the native
+  /// GuestSession cap is 300s, so the Dart clamp is the binding
+  /// limit) — every other tool is quicker (wirelessShell's native
+  /// timeout is 30s; accessibility calls answer at once). 180s sits
+  /// 60s above that maximum. Not const so tests can shorten it,
+  /// like [CloudService.streamIdleTimeout].
+  static Duration toolExecutionTimeout = const Duration(seconds: 180);
+
+  /// Max time one whole brain round may take before the loop gets
+  /// an ERROR reply instead of waiting forever. Same live proof as
+  /// [toolExecutionTimeout] (2026-12-04 A1 stall). Longest
+  /// legitimate chain inside one [askModel] call: a local reply of
+  /// 1024 tokens at ~24 tok/s is ~45s plus prompt processing, one
+  /// unparseable local retry ~45s, then a cloud escalation bounded
+  /// by the cloud 120s response timeout — ~210s in all. 300s sits
+  /// ~90s above that. Not const so tests can shorten it, like
+  /// [CloudService.streamIdleTimeout].
+  static Duration brainReplyTimeout = const Duration(seconds: 300);
+
   /// Cap for the raw model reply kept when a tool call cannot be
   /// parsed or is missing arguments (see the loop): a huge reply must
   /// never flood the Inspector event or the app log. Live proof
@@ -1135,7 +1162,8 @@ class AgentService extends GetxService {
           ? '$name failed: missing required arguments: $missing'
           : repeated
               ? '$name failed: repeated the exact failed call'
-              : await executeTool(call, availability: availability);
+              : await _executeToolTimed(call,
+                  availability: availability, name: name);
       final toolDurationMs =
           DateTime.now().difference(toolStartedAt).inMilliseconds;
       final normalized = ResultNormalizer.normalize(result);
@@ -1175,7 +1203,13 @@ class AgentService extends GetxService {
       // next step prompts re-inject it (see _planStepPrompt), so a
       // read-then-write plan keeps the content it is working on. A
       // failed read never replaces a good one.
-      if (name == 'guestRead' && !result.startsWith('guestRead failed')) {
+      // failed read never replaces a good one. An 'error:' result
+      // (a timed-out guestRead, or a native error) is a failure
+      // too, never content: without this the timeout string would
+      // be retained as the file's content for the rest of the plan.
+      if (name == 'guestRead' &&
+          !result.startsWith('guestRead failed') &&
+          !result.startsWith('error:')) {
         final path = '${call['path'] ?? ''}';
         final content =
             result.length <= AppConstants.contextMaxToolResultChars
@@ -1624,7 +1658,46 @@ class AgentService extends GetxService {
   /// run-context turn ([runContextTurn]) inside [history], so the
   /// system prompt stays frozen. Memory facts likewise reach the
   /// model through that turn, not through this call.
+  /// One brain round, bounded by [brainReplyTimeout]: the whole call
+  /// — local reply, its one unparseable retry, and a cloud
+  /// escalation — must answer in time, or the loop gets an ERROR
+  /// reply and ends honestly instead of freezing with no log line
+  /// and no UI update. The ERROR text reuses the loop's existing
+  /// ERROR branch (app-log line + error event + final text + break),
+  /// so no new branch is needed and the stall leaves a trail. The
+  /// timeout cannot cancel the brain itself — a hung local
+  /// generation or native call keeps running underneath — but the
+  /// loop no longer waits on it, so the run always ends.
   Future<_BrainReply> askModel({
+    required String prompt,
+    required String systemPrompt,
+    List<Map<String, String>>? history,
+    String sessionSummary = '',
+    int maxTokens = stepReplyMaxTokens,
+  }) async {
+    final mode = brainMode.value;
+    try {
+      return await _askModelUntimed(
+        prompt: prompt,
+        systemPrompt: systemPrompt,
+        history: history,
+        sessionSummary: sessionSummary,
+        maxTokens: maxTokens,
+      ).timeout(brainReplyTimeout);
+    } on TimeoutException {
+      // The label is best-effort: in 'both' mode the stalled leg
+      // could have been local or cloud. The text is what the loop
+      // and the user see; it names the bound that was hit.
+      return _BrainReply(
+        mode == 'local' ? 'local' : 'cloud',
+        'ERROR: The brain did not answer within '
+        '${brainReplyTimeout.inSeconds}s — the run stopped instead of '
+        'waiting forever. Try again, or switch brain mode.',
+      );
+    }
+  }
+
+  Future<_BrainReply> _askModelUntimed({
     required String prompt,
     required String systemPrompt,
     List<Map<String, String>>? history,
@@ -2590,6 +2663,32 @@ class AgentService extends GetxService {
         }
     }
     return null;
+  }
+
+  /// One tool execution, bounded by [toolExecutionTimeout]: a native
+  /// channel call that never replies (the 2026-12-04 A1 stall — the
+  /// loop awaited a bare `invokeMethod` forever) becomes a failure
+  /// string instead of a silent freeze. The wording starts with
+  /// 'error:' and says 'timed out', so [AgentPlan.looksFailed]
+  /// catches it (first line, both patterns) and the step machinery
+  /// retries once, then fails honestly. The 'error:' prefix also
+  /// keeps the loop's generic log line from firing — the failure is
+  /// logged once, here, via [_logToolFailure], so the stall leaves
+  /// a trail in app-log.txt (the A1 stall left none).
+  Future<String> _executeToolTimed(
+    Map<String, dynamic> call, {
+    required ToolAvailability availability,
+    required String name,
+  }) async {
+    try {
+      return await executeTool(call, availability: availability)
+          .timeout(toolExecutionTimeout);
+    } on TimeoutException {
+      final failure = 'error: $name timed out after '
+          '${toolExecutionTimeout.inSeconds}s — the phone did not answer';
+      _logToolFailure('Tool $name timed out', details: failure);
+      return failure;
+    }
   }
 
   /// Executes one parsed tool call and returns a short result string
