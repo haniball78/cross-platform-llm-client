@@ -197,7 +197,26 @@ class ModelController extends GetxController {
     );
   }
 
-  Future<void> refreshDownloaded() async {
+  /// In-flight download-list refresh. [onInit] fires [refreshDownloaded]
+  /// unawaited, so at launch a second caller (e.g. the auto-load below)
+  /// would otherwise run a second concurrent scan — and two scans can
+  /// each add the same imported model to [availableModels]. Concurrent
+  /// callers share the one scan instead.
+  Future<void>? _refreshDownloadedFuture;
+
+  Future<void> refreshDownloaded() {
+    final inFlight = _refreshDownloadedFuture;
+    if (inFlight != null) return inFlight;
+    final future = _refreshDownloaded();
+    _refreshDownloadedFuture = future;
+    return future.whenComplete(() {
+      if (identical(_refreshDownloadedFuture, future)) {
+        _refreshDownloadedFuture = null;
+      }
+    });
+  }
+
+  Future<void> _refreshDownloaded() async {
     await _deletePartialImports();
     final allFiles = await _download.getDownloadedModels();
     visionFiles
@@ -400,21 +419,42 @@ class ModelController extends GetxController {
 
   /// Loads the last model when [shouldAutoLoad] says so. Returns true
   /// only when a load was started; false is a silent no-op.
+  ///
+  /// The downloaded list is populated asynchronously ([onInit] fires
+  /// [refreshDownloaded] unawaited), so the decision must wait for the
+  /// scan first: reading [canLoadLastModel] on the still-empty list at
+  /// launch always said "nothing downloaded" and the auto-load silently
+  /// never fired. A failed scan leaves the last known list in place and
+  /// the gates below decide on that, exactly as before. The decision
+  /// itself is best-effort too: any failure after the scan is a silent
+  /// no-op, never an uncaught error on the launch path.
   Future<bool> autoLoadLastModel({required bool localMayBeUsed}) async {
-    final isLoaded =
-        _inference.isModelLoaded.value || _localImage.isModelLoaded.value;
-    final isLoading =
-        _inference.isLoadingModel.value || _localImage.isLoadingModel.value;
-    if (!shouldAutoLoad(
-      isLoaded: isLoaded,
-      isLoading: isLoading,
-      canLoadLast: canLoadLastModel,
-      localMayBeUsed: localMayBeUsed,
-    )) {
+    try {
+      await refreshDownloaded();
+    } catch (_) {
+      // Fall through to the gates on the last known list.
+    }
+    try {
+      final isLoaded = _inference.isModelLoaded.value ||
+          _localImage.isModelLoaded.value;
+      final isLoading = _inference.isLoadingModel.value ||
+          _localImage.isLoadingModel.value;
+      if (!shouldAutoLoad(
+        isLoaded: isLoaded,
+        isLoading: isLoading,
+        canLoadLast: canLoadLastModel,
+        localMayBeUsed: localMayBeUsed,
+      )) {
+        return false;
+      }
+      await switchModel(lastLoadedModelName);
+      return true;
+    } catch (_) {
+      // Best-effort launch path: a gate or load that fails after the
+      // scan (e.g. storage closing under it) is a silent no-op, never
+      // an uncaught error — the user can still load by hand.
       return false;
     }
-    await switchModel(lastLoadedModelName);
-    return true;
   }
 
   DownloadProgress? getDownloadProgress(String filename) =>
