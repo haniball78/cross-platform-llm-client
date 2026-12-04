@@ -492,8 +492,66 @@ void main() {
       expect(keys[0]['params']['type'], 'rawKeyDown');
       expect(keys[0]['params']['windowsVirtualKeyCode'], 13);
       expect(keys[1]['params']['type'], 'keyUp');
-      expect(await service.pressKey('Tab'),
-          contains('only Enter and Backspace'));
+    });
+
+    test('pressKey sends Tab and Escape with their virtual-key codes',
+        () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      expect(await service.pressKey('Tab'), 'Pressed Tab');
+      expect(await service.pressKey('Escape'), 'Pressed Escape');
+      final keys = server.received
+          .where((m) => m['method'] == 'Input.dispatchKeyEvent')
+          .toList();
+      expect(keys.length, 4);
+      expect(keys[0]['params']['key'], 'Tab');
+      expect(keys[0]['params']['code'], 'Tab');
+      expect(keys[0]['params']['windowsVirtualKeyCode'], 9);
+      expect(keys[2]['params']['key'], 'Escape');
+      expect(keys[2]['params']['code'], 'Escape');
+      expect(keys[2]['params']['windowsVirtualKeyCode'], 27);
+    });
+
+    test('pressKey rejects an unsupported key', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      expect(await service.pressKey('F5'),
+          contains('only Enter, Tab, Escape and Backspace'));
+      expect(
+          server.received
+              .where((m) => m['method'] == 'Input.dispatchKeyEvent'),
+          isEmpty);
+    });
+
+    test('setZoom evaluates the zoom style and reports the percent',
+        () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      final result = await service.setZoom(1.25);
+      expect(result, 'Zoom 125%');
+      final evaluate = server.received.firstWhere(
+          (m) => m['method'] == 'Runtime.evaluate');
+      expect(evaluate['params']['expression'],
+          "document.documentElement.style.zoom = '1.25'");
+    });
+
+    test('setZoom clamps the factor to 0.5–2.0', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      expect(await service.setZoom(3.0), 'Zoom 200%');
+      expect(await service.setZoom(0.1), 'Zoom 50%');
+      final evaluates = server.received
+          .where((m) => m['method'] == 'Runtime.evaluate')
+          .toList();
+      expect(evaluates.length, 2);
+      expect(evaluates[0]['params']['expression'],
+          "document.documentElement.style.zoom = '2.0'");
+      expect(evaluates[1]['params']['expression'],
+          "document.documentElement.style.zoom = '0.5'");
     });
 
     test('scrollBy sends a wheel event with the delta', () async {

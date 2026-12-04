@@ -697,17 +697,25 @@ class GuestBrowserService extends GetxService {
     }
   }
 
-  /// Presses Enter or Backspace (the only keys the browser needs).
+  /// Presses one of the four keys the browser pane offers: Enter
+  /// (submit a form), Tab (move between fields), Escape (dismiss
+  /// a dialog) and Backspace (delete). Sent as rawKeyDown + keyUp
+  /// with the standard virtual-key codes, the same Input
+  /// dispatch the pane's tap/scroll path already uses.
   Future<String> pressKey(String key) async {
     final int code;
     switch (key) {
       case 'Enter':
         code = 13;
+      case 'Tab':
+        code = 9;
+      case 'Escape':
+        code = 27;
       case 'Backspace':
         code = 8;
       default:
-        return 'Browser key failed: only Enter and Backspace are '
-            'supported';
+        return 'Browser key failed: only Enter, Tab, Escape and '
+            'Backspace are supported';
     }
     try {
       for (final type in ['rawKeyDown', 'keyUp']) {
@@ -724,6 +732,37 @@ class GuestBrowserService extends GetxService {
       return 'Browser key failed: ${e.message}';
     } on TimeoutException {
       return 'Browser key failed: the browser did not answer';
+    }
+  }
+
+  /// Zooms the page view to [factor] (1.0 = 100%).
+  ///
+  /// CSS zoom on the document element, applied through
+  /// Runtime.evaluate — the same proven call the dump and the
+  /// history navigation use. No new CDP method is invented:
+  /// Emulation.setPageScaleFactor was NOT used — it is unproven
+  /// in this tree, and a wrong CDP method name fails at runtime
+  /// with -32601 (the Page.goBack lesson). Taps keep mapping
+  /// correctly with zoom: clicks are dispatched at page-viewport
+  /// coordinates and the browser hit-tests against the zoomed
+  /// layout, so the element shown at a tapped point is the one
+  /// that gets clicked and [mapTapToPage] needs no change. The
+  /// factor is clamped to 0.5–2.0; a navigation loads a fresh
+  /// document and drops the style, so the pane resets its factor
+  /// when the URL changes.
+  Future<String> setZoom(double factor) async {
+    final f = factor.clamp(0.5, 2.0);
+    try {
+      await _send('Runtime.evaluate', {
+        'expression': "document.documentElement.style.zoom = '$f'",
+        'returnByValue': true,
+      });
+      await refreshScreenshot();
+      return 'Zoom ${(f * 100).round()}%';
+    } on CdpException catch (e) {
+      return 'Browser zoom failed: ${e.message}';
+    } on TimeoutException {
+      return 'Browser zoom failed: the browser did not answer';
     }
   }
 

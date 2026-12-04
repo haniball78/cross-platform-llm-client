@@ -183,7 +183,7 @@ void main() {
     await tester.tap(find.text('Browser'));
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byType(TextField), 'example.com');
+    await tester.enterText(find.byType(TextField).first, 'example.com');
     await tester.tap(find.text('Go'));
     await tester.pumpAndSettle();
 
@@ -193,6 +193,94 @@ void main() {
     );
     expect(navigate['params'], {'url': 'https://example.com'});
     expect(browser.currentUrl.value, 'https://example.com');
+  });
+
+  testWidgets('typing in the type field and tapping Type sends '
+      'Input.insertText and clears the field', (tester) async {
+    await pumpTerminal(tester);
+    await tester.tap(find.text('Browser'));
+    await tester.pumpAndSettle();
+
+    // Two TextFields now: the URL bar first, the type field second.
+    cdpSocket.received.clear();
+    await tester.enterText(
+        find.byType(TextField).at(1), 'hello world');
+    await tester.tap(find.text('Type'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final insert = cdpSocket.received.firstWhere(
+      (m) => m['method'] == 'Input.insertText',
+    );
+    expect(insert['params'], {'text': 'hello world'});
+    expect(find.text('hello world'), findsNothing);
+  });
+
+  testWidgets('tapping Type with an empty type field sends nothing',
+      (tester) async {
+    await pumpTerminal(tester);
+    await tester.tap(find.text('Browser'));
+    await tester.pumpAndSettle();
+
+    cdpSocket.received.clear();
+    await tester.tap(find.text('Type'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(
+        cdpSocket.received
+            .where((m) => m['method'] == 'Input.insertText'),
+        isEmpty);
+  });
+
+  testWidgets('tapping the Tab key button sends Tab key events',
+      (tester) async {
+    await pumpTerminal(tester);
+    await tester.tap(find.text('Browser'));
+    await tester.pumpAndSettle();
+
+    cdpSocket.received.clear();
+    await tester.tap(find.text('Tab'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final keys = cdpSocket.received
+        .where((m) => m['method'] == 'Input.dispatchKeyEvent')
+        .toList();
+    expect(keys.length, 2);
+    expect(keys[0]['params']['key'], 'Tab');
+    expect(keys[0]['params']['windowsVirtualKeyCode'], 9);
+    expect(keys[1]['params']['type'], 'keyUp');
+  });
+
+  testWidgets('zoom in applies the zoom style, updates the label, '
+      'and tapping the label resets it', (tester) async {
+    await pumpTerminal(tester);
+    await tester.tap(find.text('Browser'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('100%'), findsOneWidget);
+    cdpSocket.received.clear();
+    await tester.tap(find.byTooltip('Zoom in'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('125%'), findsOneWidget);
+    final zooms = cdpSocket.received
+        .where((m) => m['method'] == 'Runtime.evaluate')
+        .toList();
+    expect(zooms.last['params']['expression'],
+        "document.documentElement.style.zoom = '1.25'");
+
+    await tester.tap(find.text('125%'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('100%'), findsOneWidget);
+    final resets = cdpSocket.received
+        .where((m) => m['method'] == 'Runtime.evaluate')
+        .toList();
+    expect(resets.last['params']['expression'],
+        "document.documentElement.style.zoom = '1.0'");
   });
 
   testWidgets('toggling back to Terminal shows the terminal area',

@@ -223,6 +223,12 @@ class _BrowserArea extends StatefulWidget {
 class _BrowserAreaState extends State<_BrowserArea> {
   late final TextEditingController _urlController;
   late final FocusNode _urlFocus;
+  late final TextEditingController _typeController;
+  // The page zoom the user picked (1.0 = 100%). Lives here, not in
+  // the service: the style is per-document, so it is reset when the
+  // URL changes (see build).
+  double _zoomFactor = 1.0;
+  String _zoomUrl = '';
   DateTime _lastScrollSent = DateTime.fromMillisecondsSinceEpoch(0);
 
   GuestBrowserService get _browser => widget.browser;
@@ -232,6 +238,7 @@ class _BrowserAreaState extends State<_BrowserArea> {
     super.initState();
     _urlController = TextEditingController(text: _browser.currentUrl.value);
     _urlFocus = FocusNode();
+    _typeController = TextEditingController();
     // Prepare on first open: prove Chromium is installed, start it
     // when it is not already running. The service is idempotent —
     // a running browser is left alone and only the screenshot is
@@ -245,6 +252,7 @@ class _BrowserAreaState extends State<_BrowserArea> {
   void dispose() {
     _urlController.dispose();
     _urlFocus.dispose();
+    _typeController.dispose();
     super.dispose();
   }
 
@@ -254,6 +262,31 @@ class _BrowserAreaState extends State<_BrowserArea> {
     FocusScope.of(context).unfocus();
     _browser.navigate(url);
   }
+
+  /// Types the field's text into the page, exactly like the agent's
+  /// guestBrowserType tool — same service call, Input.insertText into
+  /// whatever page field is currently focused in Chromium. There is
+  /// no focus detection: the user taps the page field first (which
+  /// focuses it), then types here. Detecting the focused field via
+  /// CDP is future work. Empty text sends nothing; typeText already
+  /// refreshes the screenshot, so the user sees what was typed.
+  void _type() {
+    final text = _typeController.text;
+    if (text.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    _browser.typeText(text);
+    _typeController.clear();
+  }
+
+  void _setZoom(double factor) {
+    final clamped = factor.clamp(0.5, 2.0);
+    setState(() => _zoomFactor = clamped);
+    _browser.setZoom(clamped);
+  }
+
+  void _zoomIn() => _setZoom(_zoomFactor + 0.25);
+  void _zoomOut() => _setZoom(_zoomFactor - 0.25);
+  void _resetZoom() => _setZoom(1.0);
 
   void _onTapDown(TapDownDetails details, Size size) {
     final point = GuestBrowserService.mapTapToPage(
@@ -287,6 +320,13 @@ class _BrowserAreaState extends State<_BrowserArea> {
           !_urlFocus.hasFocus) {
         _urlController.text = current;
       }
+      // A navigation loads a fresh document, which drops the CSS
+      // zoom style — reset the factor so the label never claims a
+      // zoom the page no longer has.
+      if (current != _zoomUrl) {
+        _zoomUrl = current;
+        _zoomFactor = 1.0;
+      }
       return Container(
         margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
         child: Column(
@@ -313,6 +353,54 @@ class _BrowserAreaState extends State<_BrowserArea> {
                 FilledButton(
                   onPressed: _go,
                   child: const Text('Go'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _typeController,
+                    decoration: const InputDecoration(
+                      hintText: 'Type into the page',
+                      border: OutlineInputBorder(),
+                      contentPadding: EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      isDense: true,
+                    ),
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _type(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _type,
+                  child: const Text('Type'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                FilledButton(
+                  onPressed: () => browser.pressKey('Enter'),
+                  child: const Text('Enter'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () => browser.pressKey('Tab'),
+                  child: const Text('Tab'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () => browser.pressKey('Escape'),
+                  child: const Text('Esc'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () => browser.pressKey('Backspace'),
+                  child: const Text('Backspace'),
                 ),
               ],
             ),
@@ -346,6 +434,31 @@ class _BrowserAreaState extends State<_BrowserArea> {
                     height: 16,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                IconButton(
+                  tooltip: 'Zoom out',
+                  icon: const Icon(Icons.zoom_out_rounded),
+                  onPressed: _zoomOut,
+                ),
+                Tooltip(
+                  message: 'Reset zoom',
+                  child: GestureDetector(
+                    onTap: _resetZoom,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text('${(_zoomFactor * 100).round()}%'),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Zoom in',
+                  icon: const Icon(Icons.zoom_in_rounded),
+                  onPressed: _zoomIn,
+                ),
               ],
             ),
             const SizedBox(height: 4),
