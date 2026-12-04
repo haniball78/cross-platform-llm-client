@@ -308,7 +308,11 @@ class ToolRegistry {
       description: 'lists the in-app browser page: title, URL, and '
           'every clickable element with page coordinates and its '
           '"click at" point to copy into guestBrowserClick — use it '
-          'first when you need to see the page',
+          'first when you need to see the page. A large page reads '
+          'in batches: pass offset/limit (defaults 0/50); each batch '
+          'lists its element range and the page total, and earlier '
+          'batches stay kept for the click — dump the next batch '
+          'instead of re-dumping from 0',
       example: '{"tool":"guestBrowserDump"}',
       keywords: ['browser', 'web', 'page'],
       need: ToolNeed.browserReady,

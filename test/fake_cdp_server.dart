@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 /// A fake Chromium DevTools endpoint for tests: serves /json/version
 /// and /json/list over HTTP and upgrades /devtools/page/1 to a
@@ -25,6 +26,51 @@ class FakeCdpServer {
       '{"title":"Example","url":"https://example.com","elements":['
       '{"text":"More information","x":10,"y":20,"w":120,"h":18,"tag":"a"},'
       '{"text":"Sign in","x":200,"y":20,"w":60,"h":18,"tag":"button"}]}';
+
+  /// The canned page elements for the paginated dump: the dump
+  /// script slices this list by the offset/limit in its expression,
+  /// so pagination is testable end to end.
+  static const kDumpElements = [
+    {
+      'text': 'More information',
+      'x': 10,
+      'y': 20,
+      'w': 120,
+      'h': 18,
+      'tag': 'a',
+    },
+    {
+      'text': 'Sign in',
+      'x': 200,
+      'y': 20,
+      'w': 60,
+      'h': 18,
+      'tag': 'button',
+    },
+    {
+      'text': 'Search the web',
+      'x': 10,
+      'y': 60,
+      'w': 200,
+      'h': 24,
+      'tag': 'input',
+    },
+    {
+      'text': 'About',
+      'x': 300,
+      'y': 20,
+      'w': 50,
+      'h': 18,
+      'tag': 'a',
+    },
+  ];
+
+  /// Override for Runtime.evaluate calls that ask for the live page
+  /// info (location.href + body text, the navigate error check):
+  /// when set, those calls return this JSON string instead of the
+  /// default live-page JSON. Null means the default (a healthy
+  /// example.com page).
+  String? pageInfoOverride;
 
   /// The canned HTTP response body for [uri], without any network.
   /// flutter_test mocks HttpClient (every request returns 400), so
@@ -82,7 +128,10 @@ class FakeCdpServer {
           final method = msg['method'] as String? ?? '';
           socket.add(jsonEncode({
             'id': msg['id'],
-            'result': fake._resultFor(method),
+            'result': fake._resultFor(
+              method,
+              msg['params'] as Map<String, dynamic>?,
+            ),
           }));
         });
       } else {
@@ -99,11 +148,58 @@ class FakeCdpServer {
     request.response.close();
   }
 
-  Map<String, dynamic> _resultFor(String method) {
+  Map<String, dynamic> _resultFor(
+    String method,
+    Map<String, dynamic>? params,
+  ) {
     switch (method) {
       case 'Page.captureScreenshot':
         return {'data': kScreenshotBase64};
       case 'Runtime.evaluate':
+        final expression = (params?['expression'] as String?) ?? '';
+        if (expression.contains('document.body.innerText')) {
+          // The navigate error check: location.href + body text.
+          return {
+            'result': {
+              'type': 'string',
+              'value': pageInfoOverride ??
+                  '{"url":"https://example.com","text":""}',
+            },
+          };
+        }
+        if (expression.contains('getBoundingClientRect')) {
+          // The dump script: slice the canned elements by the
+          // offset/limit in the expression (defaults 0/50), so the
+          // paginated dump is testable end to end.
+          final offset = int.tryParse(
+                RegExp(r'seen < (\d+)').firstMatch(expression)?.group(1) ??
+                    '',
+              ) ??
+              0;
+          final limit = int.tryParse(
+                RegExp(r'out\.length >= (\d+)')
+                        .firstMatch(expression)
+                        ?.group(1) ??
+                    '',
+              ) ??
+              50;
+          final end =
+              math.min(offset + limit, kDumpElements.length);
+          final slice = offset >= kDumpElements.length
+              ? const <Map<String, dynamic>>[]
+              : kDumpElements.sublist(offset, end);
+          return {
+            'result': {
+              'type': 'string',
+              'value': jsonEncode({
+                'title': 'Example',
+                'url': 'https://example.com',
+                'total': kDumpElements.length,
+                'elements': slice,
+              }),
+            },
+          };
+        }
         return {
           'result': {'type': 'string', 'value': kDumpJson},
         };
@@ -152,7 +248,10 @@ class FakeCdpSocket implements WebSocket {
       if (_closed) return;
       _incoming.add(jsonEncode({
         'id': msg['id'],
-        'result': _server._resultFor(method),
+        'result': _server._resultFor(
+          method,
+          msg['params'] as Map<String, dynamic>?,
+        ),
       }));
     });
   }

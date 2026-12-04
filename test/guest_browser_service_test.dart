@@ -367,6 +367,37 @@ void main() {
       expect(navigate['params'], {'url': 'https://example.com'});
     });
 
+    test('navigate surfaces the browser error code when the page '
+        'fails to load', () async {
+      // Live proof 2026-12-04: duckduckgo.com navigated to a
+      // chrome-error page and the old 'Opened <url>' result let the
+      // agent confabulate a DDG homepage. The error page's body
+      // text carries the code; the first line of the result says
+      // 'failed', so the step fails honestly.
+      final service = makeService();
+      await service.ensureStarted();
+      server.pageInfoOverride =
+          '{"url":"chrome-error://chromewebdata/","text":'
+          '"This site can\'t be reached\\nduckduckgo.com\\n'
+          'ERR_NAME_NOT_RESOLVED"}';
+      final result = await service.navigate('duckduckgo.com');
+      expect(result, startsWith('Opened https://duckduckgo.com'));
+      expect(result, contains('failed to load'));
+      expect(result, contains('ERR_NAME_NOT_RESOLVED'));
+    });
+
+    test('navigate still reports Opened when the error page has no '
+        'readable code', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.pageInfoOverride =
+          '{"url":"chrome-error://chromewebdata/","text":""}';
+      final result = await service.navigate('duckduckgo.com');
+      expect(result,
+          'Opened https://duckduckgo.com — the page failed to load '
+          '(browser error)');
+    });
+
     test('click sends press + release at the page coordinates',
         () async {
       final service = makeService();
@@ -442,10 +473,38 @@ void main() {
       expect(service.currentUrl.value, 'https://example.com');
     });
 
+    test('dump paginates: offset skips elements and the header '
+        'names the range and the total', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      // Batch 1: elements 0–1 of 4.
+      final first = await service.dump(offset: 0, limit: 2);
+      expect(first,
+          contains('Page: Example — https://example.com '
+              '(elements 0–2 of 4)'));
+      expect(first, contains('* More information'));
+      expect(first, contains('* Sign in'));
+      expect(first, isNot(contains('* Search the web')));
+      // Batch 2: elements 2–3 of 4 — the continuation, not a
+      // re-dump from 0.
+      final second = await service.dump(offset: 2, limit: 2);
+      expect(second,
+          contains('Page: Example — https://example.com '
+              '(elements 2–4 of 4)'));
+      expect(second, contains('* Search the web'));
+      expect(second, contains('* About'));
+      expect(second, isNot(contains('* More information')));
+      // Past the end: an empty batch, still self-locating.
+      final past = await service.dump(offset: 4, limit: 2);
+      expect(past, contains('(elements 4–4 of 4)'));
+      expect(past, contains('No clickable elements on this page.'));
+    });
+
     test('the dump script caps the element list at 50', () async {
       // A 100-element dump is ~6 KB — past the 4000-char tool-result
       // budget, so the tail (with the elements the model needs) is
       // truncated before it ever reaches the model. 50 lines fit.
+      // The cap is now the limit parameter, not a hard-coded break.
       final service = makeService();
       await service.ensureStarted();
       server.received.clear();
@@ -453,6 +512,14 @@ void main() {
       final evaluate = server.received.firstWhere(
           (m) => m['method'] == 'Runtime.evaluate');
       expect(evaluate['params']['expression'],
+          contains('out.length >= 50'));
+      expect(evaluate['params']['expression'], contains('seen < 0'));
+      // A limit past 50 clamps to 50 in the sent script.
+      server.received.clear();
+      await service.dump(offset: 0, limit: 500);
+      final clamped = server.received.firstWhere(
+          (m) => m['method'] == 'Runtime.evaluate');
+      expect(clamped['params']['expression'],
           contains('out.length >= 50'));
     });
 

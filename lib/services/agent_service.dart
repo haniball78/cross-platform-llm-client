@@ -253,6 +253,27 @@ class AgentService extends GetxService {
   /// the screen doubles as the progress / retry UI.
   bool get showFirstRun => !firstRunDismissed.value && !guestReady;
 
+  /// The last browser page dump, kept across runs so a click in a
+  /// later message can use its coordinates (live proof 2026-12-04:
+  /// the dump's element lines never reached the next run — the
+  /// stored tool line is a one-line summary and retainedRead keeps
+  /// only guestRead results). Chunks accumulate: a dump with
+  /// offset > 0 for the same URL appends its element lines instead
+  /// of replacing them, so a large page read in sequential batches
+  /// stays connected — each chunk carries the thread of the one
+  /// before it. A dump from offset 0, a different URL, or a
+  /// navigate to a different URL replaces or clears it: the
+  /// coordinates belong to one page only. Capped at twice the
+  /// per-tool-result budget (two full chunks): beyond that the
+  /// oldest chunk drops, the newest chunk always kept whole.
+  /// In-memory only, like retainedRead — a fresh app start has no
+  /// dump to click. NOTE: deliberately NOT cleared when a new plan
+  /// is adopted (unlike retainedRead): the cross-message case IS a
+  /// new plan in the next run, and clearing there would delete
+  /// exactly the coordinates the click step needs.
+  String? _retainedDumpUrl;
+  final List<String> _retainedDumpChunks = [];
+
   String? _lastCloudProvider;
 
   @override
@@ -748,7 +769,9 @@ class AgentService extends GetxService {
             ? _planDonePrompt(plan)
             : (retrying
                 ? lastUserTurn
-                : _planStepPrompt(plan, retainedRead: retainedRead));
+                : _planStepPrompt(plan,
+                    retainedRead: retainedRead,
+                    retainedDump: _retainedDumpText()));
       }
       final reply = await askModel(
         prompt: prompt,
@@ -983,8 +1006,9 @@ class AgentService extends GetxService {
             details: planText,
           ));
           messages.add({'role': 'assistant', 'content': replyText});
-          lastUserTurn =
-              _planStepPrompt(plan, retainedRead: retainedRead);
+          lastUserTurn = _planStepPrompt(plan,
+              retainedRead: retainedRead,
+              retainedDump: _retainedDumpText());
           // Let the screen settle before the next step.
           await Future.delayed(const Duration(milliseconds: 700));
           continue;
@@ -1269,6 +1293,50 @@ class AgentService extends GetxService {
         retainedRead = 'Previously read content of "$path" — use it for '
             'the following steps, do not read the file again:\n$content';
       }
+      // Keep the last browser dump the same way, across runs: a dump
+      // in one message must still be clickable in the next, and a
+      // chunked dump must accumulate instead of replacing. Only a
+      // dump with clickable elements is kept — an error/empty page
+      // never replaces good coordinates. A failed dump never
+      // replaces one either. The offset comes from the call itself;
+      // the URL from the browser (set by dump()) or the chunk header.
+      if (name == 'guestBrowserDump' &&
+          result.contains('\n* ') &&
+          !result.startsWith('error:')) {
+        final currentUrl = _browser?.currentUrl.value ?? '';
+        final url =
+            currentUrl.isNotEmpty ? currentUrl : dumpChunkUrl(result);
+        final offset = _optionalInt(call['offset']) ?? 0;
+        final merged = accumulateDumpChunks(
+          retained: _retainedDumpChunks,
+          chunk: result,
+          offset: offset < 0 ? 0 : offset,
+          url: url,
+          retainedUrl: _retainedDumpUrl,
+        );
+        _retainedDumpChunks
+          ..clear()
+          ..addAll(merged);
+        _retainedDumpUrl = url;
+      }
+      // A navigate to a different page, or going back, invalidates
+      // the retained dump: its coordinates belong to the old page.
+      // A failed navigate (result not starting with 'Opened ')
+      // leaves it alone — the browser never left the page — and a
+      // back with no history ('Nothing to go back to') changes
+      // nothing either.
+      if (_retainedDumpUrl != null &&
+          ((name == 'guestBrowserNavigate' &&
+                  result.startsWith('Opened ')) ||
+              (name == 'guestBrowserBack' && result == 'Went back'))) {
+        final leftPage = name == 'guestBrowserBack' ||
+            result.substring('Opened '.length).split(' ').first !=
+                _retainedDumpUrl;
+        if (leftPage) {
+          _retainedDumpUrl = null;
+          _retainedDumpChunks.clear();
+        }
+      }
       // Phase 5 — the visible tool line carries ONLY the normalized
       // one-line summary, never the full raw result. The raw result
       // stays in the model's message history (added below) and in the
@@ -1311,7 +1379,7 @@ class AgentService extends GetxService {
         rawResultSummary =
             'Tools listed (${availability.toolNames.length} available)';
         lastUserTurn = 'Tool listTools result:\n$result\n\n'
-            '${_planStepPrompt(plan, retainedRead: retainedRead)}';
+            '${_planStepPrompt(plan, retainedRead: retainedRead, retainedDump: _retainedDumpText())}';
       }
       if (plan != null && step != null && !isDiscoveryCall) {
         // ── Plan mode: one tool call is one attempt at the step. ──
@@ -1434,12 +1502,15 @@ class AgentService extends GetxService {
             plan,
             failedSummary: AgentPlan.summarizeResult(result),
             retainedRead: retainedRead,
+            retainedDump: _retainedDumpText(),
             unknownToolName: unknownName,
           );
         } else {
           lastUserTurn = plan.isComplete
               ? _planDonePrompt(plan)
-              : _planStepPrompt(plan, retainedRead: retainedRead);
+              : _planStepPrompt(plan,
+                  retainedRead: retainedRead,
+                  retainedDump: _retainedDumpText());
         }
       } else if (!isDiscoveryCall) {
         messages.add({'role': 'assistant', 'content': replyText});
@@ -1604,6 +1675,9 @@ class AgentService extends GetxService {
   /// budget keeps only the last tool result, and a read-then-write
   /// plan would otherwise lose the content two steps later. It is
   /// DATA — the content the step works on — not an instruction.
+  /// [retainedDump] is the same idea for the browser: the last
+  /// dumped page (possibly several accumulated chunks), re-injected
+  /// so a click in a later message still has its coordinates.
   /// The file the user asked to edit is NOT named here: the loop
   /// enforces it in code (rewritePlanEditPaths on the plan,
   /// rewriteWriteCallPath before execution), and the prompt
@@ -1612,7 +1686,10 @@ class AgentService extends GetxService {
   /// the repeat guard before executeTool blocks an identical retry
   /// in code.
   String _planStepPrompt(AgentPlan plan,
-      {String? failedSummary, String? retainedRead, String? unknownToolName}) {
+      {String? failedSummary,
+      String? retainedRead,
+      String? retainedDump,
+      String? unknownToolName}) {
     final step = plan.current!;
     final n = plan.currentIndex + 1;
     final hint = step.toolHint != null && step.toolHint!.isNotEmpty
@@ -1620,6 +1697,9 @@ class AgentService extends GetxService {
         : '';
     final read = retainedRead != null && retainedRead.isNotEmpty
         ? '\n\n$retainedRead'
+        : '';
+    final dump = retainedDump != null && retainedDump.isNotEmpty
+        ? '\n\n$retainedDump'
         : '';
     if (failedSummary != null) {
       // Forced re-probe (unknown-tool failure only): name the
@@ -1634,11 +1714,11 @@ class AgentService extends GetxService {
           : '';
       return 'Step $n of ${plan.steps.length} ("${step.text}") — the last '
           'attempt failed: $failedSummary. Try once more.$reProbe'
-          '$_stepThinkLine$hint$read';
+          '$_stepThinkLine$hint$read$dump';
     }
     return 'Step $n of ${plan.steps.length}: "${step.text}".'
         '$_stepThinkLine Then reply with exactly one JSON tool call for '
-        'this step, no other text.$hint$read';
+        'this step, no other text.$hint$read$dump';
   }
 
   /// Prompt once every step is done or failed: a new plan when parts
@@ -3116,7 +3196,12 @@ class AgentService extends GetxService {
                 'browser is not running. Open the Terminal tab → '
                 'Browser to start it.';
           }
-          return await dumpBrowser.dump();
+          // Pagination (offset/limit) is optional: a bare dump reads
+          // from 0 with the 50-element default. A numeric string
+          // parses too — the model sometimes quotes numbers.
+          final offset = _optionalInt(call['offset']) ?? 0;
+          final limit = _optionalInt(call['limit']) ?? 50;
+          return await dumpBrowser.dump(offset: offset, limit: limit);
         case 'guestBrowserBack':
           final backBrowser = _browser;
           if (backBrowser == null) {
@@ -3737,6 +3822,69 @@ class AgentService extends GetxService {
         : '${toolDescription.substring(0, 100)}…';
     return 'Used tool [$label]: $tool → $summary'
         .replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  /// An optional integer tool argument: a number, or a numeric
+  /// string (the model sometimes quotes numbers). Null when the
+  /// argument is absent or unparseable, so the caller falls back
+  /// to its default. Pure — unit-tested.
+  static int? _optionalInt(Object? value) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim());
+    return null;
+  }
+
+  /// The URL a dump chunk belongs to, read from its header line
+  /// ('Page: <title> — <url> (elements …)'), or '' when the chunk
+  /// has no parseable header. Pure — unit-tested.
+  static String dumpChunkUrl(String chunk) {
+    final match = RegExp(r' — (\S+) \(elements \d+–\d+ of \d+\)')
+        .firstMatch(chunk.split('\n').first);
+    return match?.group(1) ?? '';
+  }
+
+  /// Merges a fresh dump chunk into the retained chunks. Offset 0
+  /// or a different URL replaces; a later chunk for the same URL
+  /// appends, so a page read in sequential batches stays connected
+  /// — each chunk carries the thread of the one before it. A
+  /// re-dump of an already-kept window is skipped by its header
+  /// line. Past [maxChars] the oldest chunk drops; the newest chunk
+  /// is always kept whole. Pure — unit-tested.
+  static List<String> accumulateDumpChunks({
+    required List<String> retained,
+    required String chunk,
+    required int offset,
+    required String url,
+    required String? retainedUrl,
+    int maxChars = AppConstants.contextMaxToolResultChars * 2,
+  }) {
+    if (chunk.isEmpty) return retained;
+    if (offset <= 0 || retainedUrl == null || url != retainedUrl) {
+      return [chunk];
+    }
+    final header = chunk.split('\n').first;
+    if (retained.any((c) => c.split('\n').first == header)) {
+      return retained;
+    }
+    final merged = [...retained, chunk];
+    var total = merged.fold<int>(0, (sum, c) => sum + c.length + 1);
+    while (merged.length > 1 && total > maxChars) {
+      total -= merged.first.length + 1;
+      merged.removeAt(0);
+    }
+    return merged;
+  }
+
+  /// The retained dump as the model sees it in step prompts, or
+  /// null when nothing was dumped yet. The label names the page so
+  /// the model can tell whether the coordinates match the page it
+  /// is working on.
+  String? _retainedDumpText() {
+    if (_retainedDumpChunks.isEmpty) return null;
+    return 'Previously dumped browser page "${_retainedDumpUrl ?? ''}" — '
+        'use these "click at" coordinates for click/type steps; dump '
+        'again only if the page changed or you need elements past '
+        'the ones listed:\n${_retainedDumpChunks.join('\n')}';
   }
 
   /// Required arguments per tool: read from the registry

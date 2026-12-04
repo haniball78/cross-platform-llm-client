@@ -587,6 +587,14 @@ class GuestBrowserService extends GetxService {
 
   /// Opens [rawUrl] (a missing scheme becomes https://) and
   /// refreshes the screenshot so the user sees the new page.
+  /// A failed navigation still lands somewhere: Chromium shows a
+  /// chrome-error page with the error code in its body text, but
+  /// the old code reported 'Opened <url>' either way — so the
+  /// agent described a page that never loaded (live proof
+  /// 2026-12-04: duckduckgo.com navigated to chrome-error, the
+  /// agent confabulated a DDG homepage). The error code is surfaced
+  /// instead; the first line carries 'failed', so the step fails
+  /// honestly instead of passing on a black page.
   Future<String> navigate(String rawUrl) async {
     final url = normalizeUrl(rawUrl);
     loading.value = true;
@@ -595,6 +603,23 @@ class GuestBrowserService extends GetxService {
       currentUrl.value = url;
       await Future<void>.delayed(
           const Duration(milliseconds: navigateSettleMs));
+      final info = await _currentPageInfo();
+      if (info != null && info.url.startsWith('chrome-error://')) {
+        final lines = info.text
+            .split('\n')
+            .map((l) => l.trim())
+            .where((l) => l.isNotEmpty)
+            .toList();
+        final code = lines.firstWhere(
+          (l) => l.startsWith('ERR_'),
+          orElse: () => lines.isEmpty ? '' : lines.first,
+        );
+        await refreshScreenshot();
+        return code.isEmpty
+            ? 'Opened $url — the page failed to load (browser error)'
+            : 'Opened $url — the page failed to load '
+                '(browser error: $code)';
+      }
       await refreshScreenshot();
       return 'Opened $url';
     } on CdpException catch (e) {
@@ -603,6 +628,30 @@ class GuestBrowserService extends GetxService {
       return 'Browser navigate failed: the browser did not answer';
     } finally {
       loading.value = false;
+    }
+  }
+
+  /// The live page URL + visible body text, or null when the page
+  /// does not answer. Never throws: a failed read leaves navigate
+  /// on its plain 'Opened <url>' result.
+  Future<({String url, String text})?> _currentPageInfo() async {
+    try {
+      final result = await _send('Runtime.evaluate', {
+        'expression': 'JSON.stringify({url: location.href, text: '
+            '(document.body ? document.body.innerText : "")'
+            '.slice(0, 500)})',
+        'returnByValue': true,
+      });
+      final value = result['result']?['result']?['value'] as String?;
+      if (value == null || value.isEmpty) return null;
+      final parsed = jsonDecode(value);
+      if (parsed is! Map<String, dynamic>) return null;
+      return (
+        url: '${parsed['url'] ?? ''}',
+        text: '${parsed['text'] ?? ''}',
+      );
+    } catch (_) {
+      return null;
     }
   }
 
@@ -748,10 +797,18 @@ class GuestBrowserService extends GetxService {
   /// copies the point straight into guestBrowserClick instead of
   /// doing rect arithmetic. The agent never sees the image; this is
   /// its eyes.
-  Future<String> dump() async {
+  /// A large page reads in batches: [offset] skips that many
+  /// visible elements and [limit] caps the batch (at most 50 — 50
+  /// lines fit the 4000-char tool-result budget; 100 did not, and
+  /// the tail was truncated away). The header names the batch range
+  /// and the page total, so each batch is self-locating and the
+  /// agent reads the next batch instead of re-dumping from 0.
+  Future<String> dump({int offset = 0, int limit = 50}) async {
+    final start = offset < 0 ? 0 : offset;
+    final count = limit < 1 ? 1 : (limit > 50 ? 50 : limit);
     try {
       final result = await _send('Runtime.evaluate', {
-        'expression': _dumpScript,
+        'expression': _dumpScript(offset: start, limit: count),
         'returnByValue': true,
       });
       final value = result['result']?['result']?['value'] as String?;
@@ -765,8 +822,12 @@ class GuestBrowserService extends GetxService {
       final title = '${parsed['title'] ?? ''}';
       final url = '${parsed['url'] ?? ''}';
       if (url.isNotEmpty) currentUrl.value = url;
-      final buffer = StringBuffer('Page: $title — $url\n');
       final elements = parsed['elements'];
+      final total =
+          (parsed['total'] as num?)?.toInt() ?? _countElements(elements);
+      final buffer = StringBuffer(
+          'Page: $title — $url (elements $start–'
+          '${start + _countElements(elements)} of $total)\n');
       if (elements is List && elements.isEmpty) {
         buffer.write('No clickable elements on this page.');
       } else if (elements is List) {
@@ -793,6 +854,13 @@ class GuestBrowserService extends GetxService {
     } on TimeoutException {
       return 'Browser dump failed: the browser did not answer';
     }
+  }
+
+  /// Element maps in a parsed dump payload (tolerates a payload
+  /// from before [total] existed, where the count is the list).
+  static int _countElements(Object? elements) {
+    if (elements is! List) return 0;
+    return elements.whereType<Map<String, dynamic>>().length;
   }
 
   /// Takes a fresh screenshot into [screenshot]. Never throws.
@@ -868,15 +936,18 @@ class GuestBrowserService extends GetxService {
 
   /// The DOM dump: every visible clickable element — links, buttons,
   /// inputs, selects, textareas, role=button — with trimmed text
-  /// (80 chars) and bounding box, capped at 50 elements. 50 lines
-  /// fit the 4000-char tool-result budget; 100 did not, and the tail
-  /// — the elements the model needs — was truncated away. Returns
-  /// a JSON string: {title, url, elements:[{text,x,y,w,h,tag}]}.
-  static const String _dumpScript = '''
+  /// (80 chars) and bounding box. The window is [offset] visible
+  /// elements in, [limit] long; [total] counts every visible
+  /// element on the page, so the caller knows how many batches the
+  /// page holds. Returns a JSON string:
+  /// {title, url, total, elements:[{text,x,y,w,h,tag}]}.
+  static String _dumpScript({required int offset, required int limit}) =>
+      '''
 (() => {
   const els = [...document.querySelectorAll(
       'a,button,input,select,textarea,[role=button]')];
   const out = [];
+  let seen = 0;
   for (const el of els) {
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) continue;
@@ -884,6 +955,9 @@ class GuestBrowserService extends GetxService {
     if (style.visibility === 'hidden' || style.display === 'none') {
       continue;
     }
+    if (seen < $offset) { seen++; continue; }
+    seen++;
+    if (out.length >= $limit) continue;
     let text = (el.innerText || el.value ||
         el.getAttribute('aria-label') ||
         el.getAttribute('placeholder') || '')
@@ -892,10 +966,9 @@ class GuestBrowserService extends GetxService {
     out.push({text: text, x: Math.round(r.x), y: Math.round(r.y),
         w: Math.round(r.width), h: Math.round(r.height),
         tag: el.tagName.toLowerCase()});
-    if (out.length >= 50) break;
   }
   return JSON.stringify({title: document.title, url: location.href,
-      elements: out});
+      total: seen, elements: out});
 })()''';
 
   @override
