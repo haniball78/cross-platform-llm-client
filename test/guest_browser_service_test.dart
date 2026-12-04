@@ -704,6 +704,94 @@ void main() {
       }
     });
 
+    test('toolAvailability starts installed-but-dead Chromium', () async {
+      // 2026-12-04: after an app restart the browser service is
+      // fresh (chromeInstalled false) and the old passive read hid
+      // all six browser tools. The snapshot now starts Chromium.
+      final browser = GuestBrowserService(
+        guestShell: launchingShell,
+        httpGet: (uri) async => server.responseFor(uri),
+        cdpPort: server.port,
+      );
+      Get.put<GuestBrowserService>(browser);
+      service.guestSetupState.value = 'ready';
+      final avail = await service.toolAvailability();
+      expect(avail.guestReady, isTrue);
+      expect(avail.browserReady, isTrue);
+      expect(avail.browserInstalled, isTrue);
+      expect(await browser.isReady, isTrue);
+    });
+
+    test('toolAvailability stays false when Chromium is not installed',
+        () async {
+      Future<String> noChromeShell(String command, {int timeout = 30}) async {
+        return 'exit=1\n';
+      }
+
+      final browser = GuestBrowserService(
+        guestShell: noChromeShell,
+        httpGet: (uri) async => server.responseFor(uri),
+        cdpPort: server.port,
+      );
+      Get.put<GuestBrowserService>(browser);
+      service.guestSetupState.value = 'ready';
+      final avail = await service.toolAvailability();
+      expect(avail.guestReady, isTrue);
+      expect(avail.browserReady, isFalse);
+      expect(avail.browserInstalled, isFalse);
+    });
+
+    test('browser tool runs from a stale snapshot after the gate '
+        'retries the start', () async {
+      // A retained plan may carry a snapshot from before Chromium
+      // died; the gate must retry the start instead of refusing.
+      final browser = GuestBrowserService(
+        guestShell: launchingShell,
+        httpGet: (uri) async => server.responseFor(uri),
+        cdpPort: server.port,
+      );
+      Get.put<GuestBrowserService>(browser);
+      expect(await browser.isReady, isFalse);
+      final result = await service.executeTool(
+        {'tool': 'guestBrowserNavigate', 'url': 'example.com'},
+        availability: const ToolAvailability(guestReady: true),
+      );
+      expect(result, 'Opened https://example.com');
+      expect(await browser.isReady, isTrue);
+      expect(
+        server.received.map((m) => m['method']).contains('Page.navigate'),
+        isTrue,
+      );
+    });
+
+    test('browser tool stays honest when Chromium is not installed',
+        () async {
+      Future<String> noChromeShell(String command, {int timeout = 30}) async {
+        return 'exit=1\n';
+      }
+
+      final browser = GuestBrowserService(
+        guestShell: noChromeShell,
+        httpGet: (uri) async => server.responseFor(uri),
+        cdpPort: server.port,
+      );
+      Get.put<GuestBrowserService>(browser);
+      for (final tool in ['guestBrowserNavigate', 'guestBrowserClick']) {
+        final result = await service.executeTool(
+          {
+            'tool': tool,
+            'url': 'https://example.com',
+            'x': 1,
+            'y': 2,
+          },
+          availability: const ToolAvailability(guestReady: true),
+        );
+        expect(result, contains('is not available'), reason: tool);
+        expect(result, contains('not installed'), reason: tool);
+        expect(result, contains('Terminal tab'), reason: tool);
+      }
+    });
+
     test('navigate runs through the real browser service', () async {
       await startedBrowser();
       final result = await service.executeTool(

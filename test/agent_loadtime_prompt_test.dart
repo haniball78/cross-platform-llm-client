@@ -245,6 +245,8 @@ void main() {
       // definitions (4,544 chars of suffix) live saved in the
       // registry and arrive only on a listTools call (2,912 chars
       // unfiltered, 1,376 filtered to 'file').
+      // 2026-12-04: +149 chars for the one browser line ("never say
+      // the browser is unavailable when they are listed") — 827.
       final frozen = AgentService.agentSystemPrompt('sys');
       // ignore: avoid_print
       print('frozen system prompt chars: ${frozen.length}');
@@ -259,6 +261,10 @@ void main() {
       expect(frozen, contains('{"tool":"listTools"}'));
       expect(frozen, isNot(contains('"tool":"guestWriteDocx"')));
       expect(frozen, contains('Plans — if a request needs more than one'));
+      expect(
+        frozen,
+        contains('never say the browser is unavailable when they are listed'),
+      );
     });
   });
 }

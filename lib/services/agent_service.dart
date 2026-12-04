@@ -2349,7 +2349,10 @@ class AgentService extends GetxService {
       '{"tool":"listTools"} — or with '
       '{"tool":"listTools","filter":"<word>"} to narrow the list '
       '(e.g. "file", "screen", "shell"). Use a tool by replying with '
-      'exactly one JSON object and no other text.\n';
+      'exactly one JSON object and no other text.\n'
+      'For web requests, use the in-app browser tools — they are real '
+      'tools listed by listTools; never say the browser is unavailable '
+      'when they are listed.\n';
 
   /// The plan format, part of the load-time prompt: the round-1 probe
   /// only has to ask for a plan, the shape is already known.
@@ -2402,8 +2405,16 @@ class AgentService extends GetxService {
         'screen control (accessibility is off)',
       if (!availability.wirelessPaired) 'phone shell (not paired)',
       if (!availability.guestReady) 'Linux guest (not set up)',
-      if (availability.guestReady && !availability.browserReady)
-        'in-app browser (not started — open the Terminal tab → Browser)',
+      // Only a genuinely missing install is named, and only it
+      // sends the user to the Browser pane: when Chromium is
+      // installed but not running, the agent starts it on demand
+      // (see [toolAvailability]), so there is nothing to send the
+      // user to do — and when a start fails, the honest fact is
+      // that the tools are absent, which listTools already says.
+      if (availability.guestReady &&
+          !availability.browserReady &&
+          !availability.browserInstalled)
+        'in-app browser (not installed — open the Terminal tab → Browser to install Chromium)',
     ];
     // The availability line only appears when something is missing:
     // when every group is available the schema alone says enough,
@@ -2435,6 +2446,11 @@ class AgentService extends GetxService {
     await refreshGuestSetup();
     final memory = _memory;
     final bg = _bgTasks;
+    // The browser is started on demand here (see [_browserIsReady]):
+    // a fresh snapshot never reads a stale "not running" — when
+    // Chromium is installed but dead, this run starts it and the
+    // browser tools are listed.
+    final browserReady = guestReady && await _browserIsReady();
     return ToolAvailability(
       accessibility: await _accessibilityEnabled(),
       wirelessPaired: await _wirelessPaired(),
@@ -2442,18 +2458,39 @@ class AgentService extends GetxService {
       memoryEnabled: memory != null && memory.enabled.value,
       extraGuestTools: extraGuestToolsEnabled.value,
       backgroundTasks: bg != null && bg.enabled.value,
-      browserReady: guestReady && await _browserIsReady(),
+      browserReady: browserReady,
+      // Running implies installed; otherwise the probe inside
+      // [_browserIsReady] has just set the flag (or left it false
+      // when Chromium is genuinely absent).
+      browserInstalled: browserReady || _browserInstalled,
     );
   }
 
-  /// The in-app browser is usable right now: the browser service
-  /// says Chromium is installed and its DevTools endpoint answers.
-  /// No service registered (tests, or a build without the browser)
+  /// The in-app browser is usable right now — and started on demand
+  /// when it is not: Chromium installed but dead after an app
+  /// restart used to hide all six browser tools from the model,
+  /// which then said they "do not exist" (live proof 2026-12-04).
+  /// [GuestBrowserService.ensureStarted] is cheap when Chromium is
+  /// already running (one localhost GET) and launches it otherwise;
+  /// it returns false with an honest reason when Chromium is not
+  /// installed (never auto-installed here) or never answers. No
+  /// service registered (tests, or a build without the browser)
   /// reads as not ready — fail-closed, never assumed on.
   Future<bool> _browserIsReady() async {
     final browser = _browser;
     if (browser == null) return false;
-    return browser.isReady;
+    return browser.ensureStarted();
+  }
+
+  /// Whether Chromium is proven installed, for the honest
+  /// run-context line: only a genuinely missing install sends the
+  /// user to the Browser pane. Read after [_browserIsReady], so the
+  /// probe inside ensureStarted has already set the flag. No service
+  /// registered reads as not installed.
+  bool get _browserInstalled {
+    final browser = _browser;
+    if (browser == null) return false;
+    return browser.chromeInstalled.value;
   }
 
   /// True when our accessibility service is enabled in the system
@@ -2880,8 +2917,11 @@ class AgentService extends GetxService {
   /// hand-written JSON) is rejected with the same "not enabled /
   /// not available" wording looksFailed treats as a failed step —
   /// never with a silent success, never by running a weaker fallback
-  /// the model was not told about.
-  String? _unavailableReason(ToolAvailability availability, String name) {
+  /// the model was not told about. The browser branch first retries
+  /// the start ([_browserIsReady]) — a stale snapshot must not
+  /// refuse a call the agent could run.
+  Future<String?> _unavailableReason(
+      ToolAvailability availability, String name) async {
     switch (name) {
       case 'tap':
       case 'swipe':
@@ -2936,9 +2976,18 @@ class AgentService extends GetxService {
       case 'guestBrowserDump':
       case 'guestBrowserBack':
         if (!availability.browserReady) {
-          return '$name is not available — the in-app browser is not '
-              'running. Open the Terminal tab → Browser to start it '
-              '(it installs Chromium on first use).';
+          // A stale snapshot (a retained plan, a hand-written call)
+          // may say "not ready" after Chromium died — retry the
+          // start before refusing, exactly as toolAvailability does
+          // for a fresh snapshot. Only when it cannot start is the
+          // call refused, honestly.
+          if (await _browserIsReady()) return null;
+          if (_browserInstalled) {
+            return '$name is not available — the in-app browser could '
+                'not be started.';
+          }
+          return '$name is not available — Chromium is not installed. '
+              'Open the Terminal tab → Browser to install it.';
         }
       case 'remember':
         if (!availability.memoryEnabled) {
@@ -2988,8 +3037,12 @@ class AgentService extends GetxService {
   }) async {
     final name = '${call['tool'] ?? call['action'] ?? ''}';
     final avail = availability ?? await toolAvailability();
-    final blocked = _unavailableReason(avail, name);
+    final blocked = await _unavailableReason(avail, name);
     if (blocked != null) return blocked;
+    // Audit trail: what the model actually asked for (e.g. the
+    // coordinates of a browser click) — a later retest reads this
+    // from app-log.txt instead of guessing from the result line.
+    _logToolCall(name, call);
     try {
       switch (name) {
         case 'listTools':
@@ -3773,6 +3826,44 @@ class AgentService extends GetxService {
   void _logToolFailure(String message, {String? details}) {
     if (!Get.isRegistered<AppLogService>()) return;
     Get.find<AppLogService>().error(message, details: details);
+  }
+
+  /// One executed tool call (name + arguments) as a single app-log
+  /// line, so a later retest can audit what the model actually asked
+  /// for — e.g. the coordinates of a browser click, which the hive
+  /// result line does not carry. Arguments are capped at 200 chars
+  /// with whitespace collapsed (one line, always), and values under
+  /// secret-looking keys are redacted — never log a key, token or
+  /// password. Pure, so tests can assert the redaction and the cap.
+  /// Successes only: a call the gate rejects never reaches here.
+  static String toolCallLogLine(String name, Map<String, dynamic> call) {
+    final args = <String, String>{};
+    for (final entry in call.entries) {
+      if (entry.key == 'tool' || entry.key == 'action') continue;
+      final text = '${entry.value}'.replaceAll(RegExp(r'\s+'), ' ');
+      args[entry.key] = _looksLikeSecretKey(entry.key)
+          ? '[redacted]'
+          : (text.length > 200 ? '${text.substring(0, 200)}…' : text);
+    }
+    return 'Tool call: $name $args';
+  }
+
+  static bool _looksLikeSecretKey(String key) {
+    final lower = key.toLowerCase();
+    return lower.contains('password') ||
+        lower.contains('passwd') ||
+        lower.contains('token') ||
+        lower.contains('secret') ||
+        lower.contains('api_key') ||
+        lower.contains('apikey') ||
+        lower.contains('auth');
+  }
+
+  /// Logs one executed tool call to app-log (see [toolCallLogLine]).
+  /// No-op when the log service is not registered (tests).
+  void _logToolCall(String name, Map<String, dynamic> call) {
+    if (!Get.isRegistered<AppLogService>()) return;
+    Get.find<AppLogService>().info(toolCallLogLine(name, call));
   }
 
   /// Logs a local reply that tried to call a tool but did not parse.

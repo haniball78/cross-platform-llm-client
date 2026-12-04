@@ -264,10 +264,12 @@ class GuestBrowserService extends GetxService {
 
   /// True when the agent may use the browser tools: Chromium is
   /// proven installed AND its DevTools endpoint answers. Fail-closed
-  /// and cheap (one localhost GET) — [AgentService.toolAvailability]
-  /// reads this fresh on every run. The endpoint probe is the ground
-  /// truth: a running Chromium is what makes the tools usable, not
-  /// a cached flag.
+  /// and cheap (one localhost GET). A passive read only — the agent
+  /// path does not use this to decide (it starts Chromium on demand
+  /// via [ensureStarted]); the Browser pane and tests read it to
+  /// tell a running browser from a dead one. The endpoint probe is
+  /// the ground truth: a running Chromium is what makes the tools
+  /// usable, not a cached flag.
   Future<bool> get isReady async {
     if (!chromeInstalled.value) return false;
     return _cdpReachable();

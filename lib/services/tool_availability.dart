@@ -40,6 +40,13 @@ class ToolAvailability {
   /// guestBrowserDump / guestBrowserBack).
   final bool browserReady;
 
+  /// Chromium is proven installed (the binary answered `--version`),
+  /// whether or not it is running right now. Only used to word the
+  /// run-context line honestly: a missing install is the one case
+  /// where the model is sent to the Browser pane; a failed start of
+  /// an installed Chromium is not.
+  final bool browserInstalled;
+
   const ToolAvailability({
     this.accessibility = false,
     this.wirelessPaired = false,
@@ -48,6 +55,7 @@ class ToolAvailability {
     this.extraGuestTools = false,
     this.backgroundTasks = false,
     this.browserReady = false,
+    this.browserInstalled = false,
   });
 
   /// Every tool available — for tests and for the "unknown tool"
@@ -60,6 +68,7 @@ class ToolAvailability {
         extraGuestTools: true,
         backgroundTasks: true,
         browserReady: true,
+        browserInstalled: true,
       );
 
   /// True when at least one action tool is available (wirelessStatus

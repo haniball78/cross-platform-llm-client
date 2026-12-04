@@ -180,6 +180,20 @@ void main() {
       expect(prompt, contains('PLAN:\n1.'));
     });
 
+    test('says the in-app browser tools are real and must be used',
+        () {
+      // 2026-12-04: with the tools listed the model still refused
+      // in prose ("I cannot open a web browser") — the frozen
+      // prompt now says the browser tools are real.
+      final prompt = AgentService.agentSystemPrompt('sys');
+      expect(prompt, contains('in-app browser tools'));
+      expect(
+        prompt,
+        contains(
+            'never say the browser is unavailable when they are listed'),
+      );
+    });
+
     test('a different base gives a different prompt', () {
       expect(
         AgentService.agentSystemPrompt('one'),
@@ -217,6 +231,36 @@ void main() {
       expect(turn, contains('Available now: Linux guest tools'));
       expect(turn, contains('screen control (accessibility is off)'));
       expect(turn, isNot(contains('Linux guest (not set up)')));
+    });
+
+    test('browser line names a missing install only', () {
+      // Guest ready, browser not ready, Chromium not installed:
+      // the one case that sends the user to the Browser pane.
+      final missing = AgentService.runContextTurn(
+        availability: const ToolAvailability(guestReady: true),
+      );
+      expect(missing, contains('in-app browser (not installed'));
+      expect(missing, contains('Terminal tab → Browser'));
+      // Guest ready, browser not ready, Chromium installed (a
+      // start failed): no browser line at all — the agent already
+      // tried to start it, there is nothing to send the user to do.
+      final failed = AgentService.runContextTurn(
+        availability: const ToolAvailability(
+          guestReady: true,
+          browserInstalled: true,
+        ),
+      );
+      expect(failed, isNot(contains('in-app browser (not installed')));
+      // Browser ready: listed as available, never as missing.
+      final ready = AgentService.runContextTurn(
+        availability: const ToolAvailability(
+          guestReady: true,
+          browserReady: true,
+          browserInstalled: true,
+        ),
+      );
+      expect(ready, contains('in-app browser (navigate, click, type, dump)'));
+      expect(ready, isNot(contains('not installed')));
     });
 
     test('facts and summary ride in the turn, never as instructions',
@@ -273,6 +317,59 @@ void main() {
           'backgroundShell',
         ],
       );
+    });
+  });
+
+  group('AgentService.toolCallLogLine — audit trail', () {
+    test('records a browser call with its arguments', () {
+      // 2026-12-04: the type call's coordinates could not be
+      // audited post-hoc — the hive holds only the result line.
+      expect(
+        AgentService.toolCallLogLine(
+          'guestBrowserClick',
+          {'tool': 'guestBrowserClick', 'x': 632, 'y': 775},
+        ),
+        'Tool call: guestBrowserClick {x: 632, y: 775}',
+      );
+      expect(
+        AgentService.toolCallLogLine(
+          'guestBrowserNavigate',
+          {'tool': 'guestBrowserNavigate', 'url': 'https://example.com'},
+        ),
+        contains('https://example.com'),
+      );
+    });
+
+    test('redacts secret-looking values', () {
+      final line = AgentService.toolCallLogLine(
+        'guestWrite',
+        {
+          'tool': 'guestWrite',
+          'path': 'notes.md',
+          'api_key': 'SECRET-VALUE',
+          'password': 'hunter2',
+        },
+      );
+      expect(line, contains('[redacted]'));
+      expect(line, isNot(contains('SECRET-VALUE')));
+      expect(line, isNot(contains('hunter2')));
+      expect(line, contains('notes.md'));
+    });
+
+    test('caps long values and collapses newlines to one line', () {
+      final long = 'x' * 300;
+      final line = AgentService.toolCallLogLine(
+        'guestWrite',
+        {'tool': 'guestWrite', 'path': 'a.md', 'content': long},
+      );
+      expect(line.contains(long), isFalse);
+      expect(line, contains('…'));
+      final multi = AgentService.toolCallLogLine(
+        'guestWrite',
+        {'tool': 'guestWrite', 'path': 'a.md', 'content': 'a\nb\nc'},
+      );
+      expect(multi, isNot(contains('\n')));
+      expect(multi, contains('a b c'));
     });
   });
 
