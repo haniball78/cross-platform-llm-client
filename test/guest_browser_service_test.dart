@@ -575,13 +575,74 @@ void main() {
           contains('out.length >= 50'));
     });
 
-    test('goBack reports when there is no history', () async {
-      // The fake server answers Page.goBack with result:true, so
-      // this run goes back; the false branch is covered by the
-      // service code reading result['result'].
+    test('goBack evaluates history.back() — Page.goBack is not a '
+        'CDP method', () async {
+      // Live proof 2026-12-04: the device answered -32601 Method
+      // not found for Page.goBack, so history navigation goes
+      // through Runtime.evaluate('history.back()').
       final service = makeService();
       await service.ensureStarted();
+      server.received.clear();
       expect(await service.goBack(), 'Went back');
+      final evaluates = server.received
+          .where((m) => m['method'] == 'Runtime.evaluate')
+          .map((m) => m['params']['expression'] as String)
+          .toList();
+      expect(evaluates, contains('history.length'));
+      expect(evaluates, contains('history.back()'));
+      expect(server.received.map((m) => m['method']),
+          isNot(contains('Page.goBack')));
+      expect(server.received.map((m) => m['method']),
+          contains('Page.captureScreenshot'));
+    });
+
+    test('goBack reports nothing to go back to when the session '
+        'has a single history entry', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.historyLengthOverride = 1;
+      server.received.clear();
+      expect(await service.goBack(), 'Nothing to go back to');
+      final evaluates = server.received
+          .where((m) => m['method'] == 'Runtime.evaluate')
+          .map((m) => m['params']['expression'] as String)
+          .toList();
+      expect(evaluates, contains('history.length'));
+      expect(evaluates, isNot(contains('history.back()')));
+    });
+
+    test('goForward evaluates history.forward()', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      expect(await service.goForward(), 'Went forward');
+      final evaluates = server.received
+          .where((m) => m['method'] == 'Runtime.evaluate')
+          .map((m) => m['params']['expression'] as String)
+          .toList();
+      expect(evaluates, contains('history.length'));
+      expect(evaluates, contains('history.forward()'));
+      expect(server.received.map((m) => m['method']),
+          isNot(contains('Page.goForward')));
+    });
+
+    test('goForward reports nothing to go forward to when the '
+        'session has a single history entry', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.historyLengthOverride = 1;
+      expect(await service.goForward(), 'Nothing to go forward to');
+    });
+
+    test('goBack fails honestly when the page answers with a CDP '
+        'error', () async {
+      // The device-proof shape: -32601 Method not found, the
+      // error the old Page.goBack call died with.
+      final service = makeService();
+      await service.ensureStarted();
+      server.evaluateErrorExpression = 'history.back()';
+      expect(await service.goBack(),
+          "Browser back failed: 'Page.goBack' wasn't found (-32601)");
     });
   });
 

@@ -748,13 +748,29 @@ class GuestBrowserService extends GetxService {
   }
 
   /// Goes back in history.
+  ///
+  /// Page.goBack is NOT a CDP method — live proof 2026-12-04: the
+  /// device answered -32601 Method not found for it (and the same
+  /// for Page.goForward). History navigation goes through
+  /// Runtime.evaluate('history.back()') instead. Whether there is
+  /// anything to go back to is read from history.length first:
+  /// length <= 1 means a single-entry session, so there is
+  /// certainly no back entry. A length that cannot be read is
+  /// treated as unknown and the navigation is attempted anyway —
+  /// failing to read the length must not block a navigation that
+  /// might work.
   Future<String> goBack() async {
     try {
-      final result = await _send('Page.goBack');
+      final length = await _historyLength();
+      if (length != null && length <= 1) {
+        return 'Nothing to go back to';
+      }
+      await _send('Runtime.evaluate', {
+        'expression': 'history.back()',
+        'returnByValue': true,
+      });
       await refreshScreenshot();
-      return result['result'] == false
-          ? 'Nothing to go back to'
-          : 'Went back';
+      return 'Went back';
     } on CdpException catch (e) {
       return 'Browser back failed: ${e.message}';
     } on TimeoutException {
@@ -763,17 +779,51 @@ class GuestBrowserService extends GetxService {
   }
 
   /// Goes forward in history.
+  ///
+  /// Same shape as [goBack]: Page.goForward is not a CDP method
+  /// either (same -32601 device proof), so this evaluates
+  /// history.forward(). The history.length gate is approximate
+  /// here — the length cannot tell the current position, so a
+  /// length > 1 may still mean "already at the end". Only
+  /// length <= 1 is certain: a single-entry session has no
+  /// forward entry either. Otherwise the navigation is attempted
+  /// and reported.
   Future<String> goForward() async {
     try {
-      final result = await _send('Page.goForward');
+      final length = await _historyLength();
+      if (length != null && length <= 1) {
+        return 'Nothing to go forward to';
+      }
+      await _send('Runtime.evaluate', {
+        'expression': 'history.forward()',
+        'returnByValue': true,
+      });
       await refreshScreenshot();
-      return result['result'] == false
-          ? 'Nothing to go forward to'
-          : 'Went forward';
+      return 'Went forward';
     } on CdpException catch (e) {
       return 'Browser forward failed: ${e.message}';
     } on TimeoutException {
       return 'Browser forward failed: the browser did not answer';
+    }
+  }
+
+  /// The session-history entry count, or null when the page does
+  /// not answer with a number. history.length is the only honest
+  /// signal for "is there anything to go back to" — there is no
+  /// CDP call that asks. A non-numeric or missing answer is
+  /// unknown, not zero: the caller attempts the navigation
+  /// anyway.
+  Future<int?> _historyLength() async {
+    try {
+      final result = await _send('Runtime.evaluate', {
+        'expression': 'history.length',
+        'returnByValue': true,
+      });
+      final value = result['result']?['result']?['value'];
+      if (value is num) return value.toInt();
+      return null;
+    } catch (_) {
+      return null;
     }
   }
 

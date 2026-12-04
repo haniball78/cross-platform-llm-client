@@ -72,6 +72,19 @@ class FakeCdpServer {
   /// example.com page).
   String? pageInfoOverride;
 
+  /// Override for Runtime.evaluate calls that ask for the session
+  /// history length (history.length, the goBack/goForward gate):
+  /// when set, those calls return this number instead of the
+  /// default dump JSON. Null means the default (2 — a page with
+  /// history).
+  int? historyLengthOverride;
+
+  /// A CDP error to answer Runtime.evaluate with when the
+  /// expression contains [evaluateErrorExpression] — the
+  /// device-proof -32601 "method not found" shape. Null means
+  /// evaluate always succeeds.
+  String? evaluateErrorExpression;
+
   /// The canned HTTP response body for [uri], without any network.
   /// flutter_test mocks HttpClient (every request returns 400), so
   /// the service's injectable httpGet uses this in tests instead of
@@ -126,13 +139,11 @@ class FakeCdpServer {
           final msg = jsonDecode(data as String) as Map<String, dynamic>;
           fake.received.add(msg);
           final method = msg['method'] as String? ?? '';
-          socket.add(jsonEncode({
-            'id': msg['id'],
-            'result': fake._resultFor(
-              method,
-              msg['params'] as Map<String, dynamic>?,
-            ),
-          }));
+          socket.add(jsonEncode(fake.replyFor(
+            msg['id'] as int,
+            method,
+            msg['params'] as Map<String, dynamic>?,
+          )));
         });
       } else {
         request.response.statusCode = 404;
@@ -200,15 +211,58 @@ class FakeCdpServer {
             },
           };
         }
+        if (expression.contains('history.length')) {
+          // The goBack/goForward gate: the session-history entry
+          // count. history.back()/forward() do not contain this
+          // string, so they fall through to the default below.
+          return {
+            'result': {
+              'type': 'number',
+              'value': historyLengthOverride ?? 2,
+            },
+          };
+        }
         return {
           'result': {'type': 'string', 'value': kDumpJson},
         };
-      case 'Page.goBack':
-      case 'Page.goForward':
-        return {'result': true};
       default:
         return {};
     }
+  }
+
+  /// The full JSON-RPC reply for one CDP call: a normal `result`
+  /// reply, or an `error` reply when a test injects one (see
+  /// [evaluateErrorExpression]). One source of truth for both the
+  /// real-socket handler and [FakeCdpSocket].
+  Map<String, dynamic> replyFor(
+    int id,
+    String method,
+    Map<String, dynamic>? params,
+  ) {
+    final error = _errorFor(method, params);
+    if (error != null) return {'id': id, 'error': error};
+    return {'id': id, 'result': _resultFor(method, params)};
+  }
+
+  /// A CDP error reply for [method]/[params], or null for a normal
+  /// result. Test-only injection: when [evaluateErrorExpression]
+  /// is set, a Runtime.evaluate whose expression contains it is
+  /// answered with the device-proof -32601 "method not found"
+  /// error.
+  Map<String, dynamic>? _errorFor(
+    String method,
+    Map<String, dynamic>? params,
+  ) {
+    if (method == 'Runtime.evaluate' &&
+        evaluateErrorExpression != null &&
+        ((params?['expression'] as String?) ?? '')
+            .contains(evaluateErrorExpression!)) {
+      return {
+        'code': -32601,
+        'message': "'Page.goBack' wasn't found",
+      };
+    }
+    return null;
   }
 
   Future<void> close() => _server.close(force: true);
@@ -219,7 +273,7 @@ class FakeCdpServer {
 /// starves the handshake), so the widget test drives the real
 /// GuestBrowserService through this instead of a real socket. It
 /// answers CDP calls with the same canned results as the fake
-/// server — one source of truth, via [FakeCdpServer._resultFor].
+/// server — one source of truth, via [FakeCdpServer.replyFor].
 /// The service-level tests keep the real socket (plain test() lets
 /// real sockets through) and prove the wire protocol end to end.
 ///
@@ -246,13 +300,11 @@ class FakeCdpSocket implements WebSocket {
     // so the reply does not depend on the test's fake clock.
     scheduleMicrotask(() {
       if (_closed) return;
-      _incoming.add(jsonEncode({
-        'id': msg['id'],
-        'result': _server._resultFor(
-          method,
-          msg['params'] as Map<String, dynamic>?,
-        ),
-      }));
+      _incoming.add(jsonEncode(_server.replyFor(
+        msg['id'] as int,
+        method,
+        msg['params'] as Map<String, dynamic>?,
+      )));
     });
   }
 
