@@ -199,15 +199,18 @@ class ChatView extends GetView<ChatController> {
             onPressed: () => showAgentInspector(context),
           );
         }),
-        Obx(() {
-          if (controller.messages.isEmpty) return const SizedBox.shrink();
-          return IconButton(
-            tooltip: 'Files',
-            icon: Icon(Icons.folder_outlined,
-                size: 20, color: isDark ? Colors.white : Colors.black),
-            onPressed: () => _showFilesSheet(context),
-          );
-        }),
+        // The Files button shows whenever the chat exists, even with
+        // zero messages: a new empty chat has files to show as soon
+        // as the agent shares one, and the sheet's own empty state
+        // ('No files in this chat yet…') already handles the
+        // zero-file case. No Obx: the button reads no observable
+        // (an Obx with nothing to observe throws in GetX).
+        IconButton(
+          tooltip: 'Files',
+          icon: Icon(Icons.folder_outlined,
+              size: 20, color: isDark ? Colors.white : Colors.black),
+          onPressed: () => _showFilesSheet(context),
+        ),
         Obx(() {
           if (controller.messages.isEmpty) return const SizedBox.shrink();
           final usage = _contextUsage();

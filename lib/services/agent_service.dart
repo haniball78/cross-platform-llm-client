@@ -1044,11 +1044,22 @@ class AgentService extends GetxService {
         ));
         _logToolFailure('Tool call missing required arguments',
             details: _tail(replyText, 200));
+        // Repair-only: the retry names the exact arg names at the
+        // moment the model failed them, using the failed tool's
+        // registry example — the example comes FROM the registry,
+        // not hand-written prompting, so it can never drift from
+        // the definitions the loop validates against.
+        final failedToolName = '${call['tool'] ?? call['action'] ?? ''}';
+        final failedExample =
+            ToolRegistry.byName(failedToolName)?.example;
+        final exampleHint = failedExample == null
+            ? ''
+            : ' Example: $failedExample';
         final retryReply = await askModel(
           prompt: '$prompt\n\nYour tool call was missing required '
               'arguments: $missing. Reply with the complete tool call '
               'as JSON, with all required arguments filled in — '
-              '$missing. No other text.',
+              '$missing.$exampleHint No other text.',
           systemPrompt:
               agentPrompt,
           history: messages,
@@ -2377,9 +2388,72 @@ class AgentService extends GetxService {
   /// ([parseDelimitedToolCall]). Every caller — the loop, the
   /// askModel failure path, the cut-off net — reads through here,
   /// so a normalized call gets the same validation, execution-time
-  /// edit enforcement, and retry as a JSON one.
-  Map<String, dynamic>? _parseToolCall(String reply) =>
-      _parseJsonToolCall(reply) ?? parseDelimitedToolCall(reply);
+  /// edit enforcement, and retry as a JSON one. Normalization
+  /// ([normalizeToolCall]) runs here, the single seam for all parse
+  /// results, so every shape gets it exactly once.
+  Map<String, dynamic>? _parseToolCall(String reply) {
+    final call = _parseJsonToolCall(reply) ?? parseDelimitedToolCall(reply);
+    return call == null ? null : normalizeToolCall(call);
+  }
+
+  /// Normalizes a parsed tool call into the flat form executeTool
+  /// expects (`{'tool': name, ...args}`), whatever shape the model
+  /// emitted. Two mechanism-level steps, both shape-only — the
+  /// model's intent is never reinterpreted, only re-spelled:
+  ///
+  /// 1. Envelope unwrap: a top-level `input`, `args`, `arguments`
+  ///    or `parameters` map is merged into the flat call, envelope
+  ///    wins on conflict (same rule as the `tool_args` branch in
+  ///    [_parseJsonToolCall]). Live proof 2026-12-04, chat ddf58acc:
+  ///    Gemma emitted `{"tool":"guestWriteDocx","input":{"file":…,
+  ///    "content":…}}` — the Anthropic-style envelope shape from
+  ///    its training data — and the parser extracted the name but
+  ///    dropped the args, so every attempt failed with missing
+  ///    required arguments and nothing executed.
+  /// 2. Generic arg-name aliases — exactly these two, because each
+  ///    is unambiguous: `file` means the path (every file tool's
+  ///    `path` is a file name), and for guestWriteDocx a lone
+  ///    `content` string means the document text (the registry's
+  ///    `title`/`paragraphs` carry the same text). `file` → `path`
+  ///    only when `path` is absent or empty, and `content` →
+  ///    `paragraphs: [content]` only for guestWriteDocx when both
+  ///    `title` and `paragraphs` are absent or empty. guestWrite
+  ///    already uses `content` as its registry name, so it needs
+  ///    no alias. Pure, so tests can assert the normalization.
+  static Map<String, dynamic> normalizeToolCall(
+      Map<String, dynamic> call) {
+    final flat = Map<String, dynamic>.from(call);
+    for (final key in ['input', 'args', 'arguments', 'parameters']) {
+      final envelope = flat[key];
+      if (envelope is Map) {
+        flat.addAll(Map<String, dynamic>.from(envelope));
+      }
+      flat.remove(key);
+    }
+    final file = flat['file'];
+    if (file is String && file.trim().isNotEmpty) {
+      final path = flat['path'];
+      if (path == null || (path is String && path.trim().isEmpty)) {
+        flat['path'] = file;
+      }
+    }
+    final toolName = '${flat['tool'] ?? flat['action'] ?? ''}';
+    if (toolName == 'guestWriteDocx') {
+      final title = flat['title'];
+      final paragraphs = flat['paragraphs'];
+      final hasTitle = title is String && title.trim().isNotEmpty;
+      final hasParagraphs = paragraphs is List &&
+          paragraphs.any((p) => '$p'.trim().isNotEmpty);
+      final content = flat['content'];
+      if (!hasTitle &&
+          !hasParagraphs &&
+          content is String &&
+          content.trim().isNotEmpty) {
+        flat['paragraphs'] = [content];
+      }
+    }
+    return flat;
+  }
 
   /// Extracts the first JSON object from the model reply, or null when
   /// there is no balanced `{...}` block in it. Tolerates ```json fences.
@@ -2486,7 +2560,12 @@ class AgentService extends GetxService {
       final name = m.group(1)!;
       if (ToolRegistry.byName(name) == null) continue;
       final parsed = _parseDelimitedArgs(reply, m.end, name);
-      if (parsed != null) return parsed;
+      // Same normalization as the JSON path (see normalizeToolCall):
+      // a delimited call can carry an envelope or a generic arg
+      // name too, and this is a public entry point, not only reached
+      // through _parseToolCall. Idempotent, so the second pass in
+      // _parseToolCall is a no-op.
+      if (parsed != null) return normalizeToolCall(parsed);
     }
     return null;
   }

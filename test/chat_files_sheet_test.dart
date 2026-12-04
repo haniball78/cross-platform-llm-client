@@ -183,4 +183,21 @@ void main() {
             'No files in this chat yet — ask the agent to share a file.'),
         findsOneWidget);
   });
+
+  testWidgets('a new empty chat still shows the Files button, and '
+      'tapping it shows the empty state (2026-12-04)', (tester) async {
+    // No messages at all: the chat exists but is empty.
+    await pumpChat(tester);
+
+    expect(tester.takeException(), isNull);
+    expect(find.byTooltip('Files'), findsOneWidget);
+    await openFilesSheet(tester);
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Files (0)'), findsOneWidget);
+    expect(
+        find.text(
+            'No files in this chat yet — ask the agent to share a file.'),
+        findsOneWidget);
+  });
 }
