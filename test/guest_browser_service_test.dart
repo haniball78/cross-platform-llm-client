@@ -152,6 +152,19 @@ void main() {
       expect(service.chromeInstalled.value, isTrue);
     });
 
+    test('a proven install clears a stale "not installed" status',
+        () async {
+      // Live proof 2026-12-04: prepare() at pane open set the status
+      // before the install ran, and it stayed wrong until "Start
+      // browser" was pressed. A probe that proves the binary runs
+      // means the message is false.
+      final service =
+          GuestBrowserService(guestShell: installedShell);
+      service.statusMessage.value = 'Browser is not installed';
+      expect(await service.probeChromeInstalled(), isTrue);
+      expect(service.statusMessage.value, isEmpty);
+    });
+
     test('a snap stub is NOT proof: --version fails, no Chromium '
         'string', () async {
       final service = GuestBrowserService(guestShell: snapStubShell);
@@ -412,14 +425,35 @@ void main() {
       expect(wheel['params']['deltaY'], -600);
     });
 
-    test('dump formats the page like dumpScreen', () async {
+    test('dump formats the page like dumpScreen, with a click point '
+        'per element', () async {
       final service = makeService();
       await service.ensureStarted();
       final result = await service.dump();
       expect(result, contains('Page: Example — https://example.com'));
-      expect(result, contains('* More information (10,20,120,18)'));
-      expect(result, contains('* Sign in (200,20,60,18)'));
+      // Each line keeps the rect and adds the clickable center, so
+      // the model copies the point instead of doing rect arithmetic
+      // (live proof 2026-12-04: with only the rect it emitted a
+      // selector-based click and then asked the user for coordinates).
+      expect(result,
+          contains('* More information (10,20,120,18) — click at (70,29)'));
+      expect(result,
+          contains('* Sign in (200,20,60,18) — click at (230,29)'));
       expect(service.currentUrl.value, 'https://example.com');
+    });
+
+    test('the dump script caps the element list at 50', () async {
+      // A 100-element dump is ~6 KB — past the 4000-char tool-result
+      // budget, so the tail (with the elements the model needs) is
+      // truncated before it ever reaches the model. 50 lines fit.
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      await service.dump();
+      final evaluate = server.received.firstWhere(
+          (m) => m['method'] == 'Runtime.evaluate');
+      expect(evaluate['params']['expression'],
+          contains('out.length >= 50'));
     });
 
     test('goBack reports when there is no history', () async {

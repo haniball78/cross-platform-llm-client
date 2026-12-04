@@ -277,7 +277,8 @@ class ToolRegistry {
     ToolDefinition(
       name: 'guestBrowserClick',
       description: 'clicks at page coordinates in the in-app browser '
-          '(1280×800 page — get coordinates from guestBrowserDump)',
+          '(1280×800 page — use the "click at (x,y)" point from '
+          'guestBrowserDump, never a selector)',
       example: '{"tool":"guestBrowserClick","x":120,"y":300}',
       requiredArgs: ['x', 'y'],
       keywords: ['browser', 'web', 'click'],
@@ -286,7 +287,8 @@ class ToolRegistry {
     ToolDefinition(
       name: 'guestBrowserType',
       description: 'types text into the focused field of the in-app '
-          'browser',
+          'browser — click the field first with guestBrowserClick, '
+          'using its "click at" coordinates from guestBrowserDump',
       example: '{"tool":"guestBrowserType","text":"hello"}',
       requiredArgs: ['text'],
       keywords: ['browser', 'web', 'type'],
@@ -304,7 +306,8 @@ class ToolRegistry {
     ToolDefinition(
       name: 'guestBrowserDump',
       description: 'lists the in-app browser page: title, URL, and '
-          'every clickable element with page coordinates — use it '
+          'every clickable element with page coordinates and its '
+          '"click at" point to copy into guestBrowserClick — use it '
           'first when you need to see the page',
       example: '{"tool":"guestBrowserDump"}',
       keywords: ['browser', 'web', 'page'],

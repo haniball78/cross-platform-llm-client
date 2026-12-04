@@ -116,6 +116,27 @@ void main() {
       );
     });
 
+    test('a click built from dumped coordinates passes; a selector '
+        'call does not', () {
+      // Live proof 2026-12-04: the agent emitted a selector-based
+      // guestBrowserClick with no x/y and the validator rejected it
+      // ("missing required arguments"). A call carrying the dump's
+      // click point passes validation.
+      expect(
+        AgentService.missingToolArgs(
+            {'tool': 'guestBrowserClick', 'x': 70, 'y': 29}),
+        isNull,
+      );
+      expect(
+        AgentService.missingToolArgs({
+          'tool': 'guestBrowserClick',
+          'url': 'example.com',
+          'selector': 'Learn more link',
+        }),
+        contains('x (a screen coordinate, a number)'),
+      );
+    });
+
     test('path, command, url and query tools', () {
       expect(
         AgentService.missingToolArgs({'tool': 'guestRead', 'path': ''}),

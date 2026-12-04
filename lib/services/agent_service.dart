@@ -833,12 +833,13 @@ class AgentService extends GetxService {
         var parsed = AgentPlan.tryParseJson(replyText) ??
             AgentPlan.parse(replyText);
         // Cut-off plan safety net: a reply that visibly tried to be
-        // a plan but was cut off mid-write (goal/fence present, no
-        // closing fence, unparseable — live proof 2026-12-02, a
-        // 1069-char JSON plan ending mid-sentence) gets exactly one
-        // retry for the complete plan, shorter. The fragment itself
-        // is never shown to the user: a coherent retry replaces it,
-        // and a second cut-off becomes a short honest note.
+        // a plan but was cut off mid-write (goal/steps/doneWhen
+        // fragment or fence present, no closing fence, unparseable —
+        // live proof 2026-12-02, a 1069-char JSON plan ending
+        // mid-sentence) gets exactly one retry for the complete
+        // plan, shorter. The fragment itself is never shown to the
+        // user: a coherent retry replaces it, and a second cut-off
+        // becomes a short honest note.
         if (parsed == null &&
             _looksLikeCutOffPlan(replyText) &&
             !cutOffPlanRetried) {
@@ -1116,6 +1117,27 @@ class AgentService extends GetxService {
           ));
           _logToolFailure('Could not parse a tool call',
               details: _tail(replyText, 200));
+        }
+        // A plan-shaped reply that reached here never parsed: the
+        // adoption block above either never ran (a plan is still
+        // running) or its cut-off net did not catch it (a complete
+        // but malformed plan — live proof 2026-12-04: a 5-step plan
+        // JSON displayed as the final answer with zero tools
+        // executed). Raw plan JSON is never a final answer: say so
+        // plainly instead of showing it.
+        if (_looksLikePlanAttempt(replyText)) {
+          _recordAgentEvent(AgentEvent(
+            kind: AgentEventKind.error,
+            text: 'Plan reply did not parse — showing an honest note '
+                'instead of raw plan JSON',
+            details: _head(replyText, rawReplyLogMaxChars),
+            round: round,
+          ));
+          _logToolFailure('Plan reply did not parse',
+              details: _tail(replyText, 200));
+          finalText = 'I tried to write a plan for this but it did '
+              'not come out right — please ask again in smaller parts.';
+          break;
         }
         // A think-only reply strips to nothing: end with an honest
         // note instead of an empty message (same principle as the
@@ -1987,17 +2009,28 @@ class AgentService extends GetxService {
 
   /// True when the reply looks like a plan that was cut off
   /// mid-write: it visibly tried to be a plan (a ```json fence, or
-  /// a "goal" object with a brace) but it does not parse and has no
-  /// closing fence. The brace requirement keeps a plain-text answer
-  /// that merely mentions "goal" in quotes from triggering a plan
-  /// retry. A complete but malformed plan is NOT cut off — it gets
-  /// no retry, it just falls back to text like before. Live proof
-  /// 2026-12-02: a 1069-char JSON plan ending mid-sentence, no
-  /// closing fence — the 320-token budget had truncated it.
+  /// a "goal"/"steps"/"doneWhen" object with a brace) but it does
+  /// not parse and has no closing fence. The brace requirement keeps
+  /// a plain-text answer that merely mentions "goal" in quotes from
+  /// triggering a plan retry. A reply that parses, or a fenced reply
+  /// with its closing fence, is not cut off — it gets no retry.
+  /// Live proof 2026-12-02: a 1069-char JSON plan ending
+  /// mid-sentence, no closing fence — the 320-token budget had
+  /// truncated it. Live proof 2026-12-04: a 5-step plan with
+  /// "title"/"doneWhen" and no "goal" never parsed and never got
+  /// its retry, so it leaked — the "steps"/"doneWhen" fragments
+  /// close that hole. A tool call is never a cut-off plan, even
+  /// when its payload quotes "steps" or "doneWhen": without the
+  /// gate a real call would be hijacked into a plan retry and
+  /// discarded.
   bool _looksLikeCutOffPlan(String text) {
     final t = text.trim();
+    if (_looksLikeToolCall(t)) return false;
     final planLike = t.startsWith('```json') ||
-        (t.contains('"goal"') && t.contains('{'));
+        (t.contains('{') &&
+            (t.contains('"goal"') ||
+                t.contains('"steps"') ||
+                t.contains('"doneWhen"')));
     if (!planLike) return false;
     if (AgentPlan.tryParseJson(t) != null) return false;
     if (t.startsWith('```') && t.indexOf('```', 3) > 3) return false;

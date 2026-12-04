@@ -290,6 +290,11 @@ class GuestBrowserService extends GetxService {
         _chromeBinary = bin;
         chromeInstalled.value = true;
         _chromeProbed = true;
+        // A proven install clears a stale status: prepare() at pane
+        // open may have set "Browser is not installed" before the
+        // install ran (live proof 2026-12-04 — the line stayed wrong
+        // until "Start browser" was pressed).
+        statusMessage.value = '';
         return true;
       }
     }
@@ -738,8 +743,11 @@ class GuestBrowserService extends GetxService {
 
   /// The page as text: title, URL, and every visible clickable
   /// element with its page coordinates — the same shape as
-  /// dumpScreen, so the model clicks by coordinates. The agent
-  /// never sees the image; this is its eyes.
+  /// dumpScreen, so the model clicks by coordinates. Each line also
+  /// gives the element's clickable center ("click at"), so the model
+  /// copies the point straight into guestBrowserClick instead of
+  /// doing rect arithmetic. The agent never sees the image; this is
+  /// its eyes.
   Future<String> dump() async {
     try {
       final result = await _send('Runtime.evaluate', {
@@ -764,8 +772,18 @@ class GuestBrowserService extends GetxService {
       } else if (elements is List) {
         for (final el in elements) {
           if (el is! Map<String, dynamic>) continue;
+          // The clickable point is the element's center: the model
+          // copies it straight into guestBrowserClick instead of
+          // doing rect arithmetic (live proof 2026-12-04: with only
+          // the rect it emitted a selector-based call and then asked
+          // the user for coordinates).
+          final x = (el['x'] as num?)?.toInt() ?? 0;
+          final y = (el['y'] as num?)?.toInt() ?? 0;
+          final w = (el['w'] as num?)?.toInt() ?? 0;
+          final h = (el['h'] as num?)?.toInt() ?? 0;
           buffer.writeln(
-            '* ${el['text']} (${el['x']},${el['y']},${el['w']},${el['h']})',
+            '* ${el['text']} ($x,$y,$w,$h) — click at '
+            '(${x + w ~/ 2},${y + h ~/ 2})',
           );
         }
       }
@@ -850,7 +868,9 @@ class GuestBrowserService extends GetxService {
 
   /// The DOM dump: every visible clickable element — links, buttons,
   /// inputs, selects, textareas, role=button — with trimmed text
-  /// (80 chars) and bounding box, capped at 100 elements. Returns
+  /// (80 chars) and bounding box, capped at 50 elements. 50 lines
+  /// fit the 4000-char tool-result budget; 100 did not, and the tail
+  /// — the elements the model needs — was truncated away. Returns
   /// a JSON string: {title, url, elements:[{text,x,y,w,h,tag}]}.
   static const String _dumpScript = '''
 (() => {
@@ -872,7 +892,7 @@ class GuestBrowserService extends GetxService {
     out.push({text: text, x: Math.round(r.x), y: Math.round(r.y),
         w: Math.round(r.width), h: Math.round(r.height),
         tag: el.tagName.toLowerCase()});
-    if (out.length >= 100) break;
+    if (out.length >= 50) break;
   }
   return JSON.stringify({title: document.title, url: location.href,
       elements: out});
