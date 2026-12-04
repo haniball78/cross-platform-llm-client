@@ -58,6 +58,17 @@ class InferenceService extends GetxService {
   /// The loaded GGUF model has a working vision projector (images allowed).
   bool get ggufVisionLoaded => _engine?.ggufVisionLoaded ?? false;
 
+  /// The loaded LiteRT model was started with its vision encoder
+  /// (images allowed). False on the text-only fallback load.
+  bool get liteRtVisionLoaded => _engine?.liteRtVisionLoaded ?? false;
+
+  /// The loaded local model can actually take images right now:
+  /// a GGUF model with its vision projector, or a LiteRT model
+  /// whose vision encoder loaded. False when no model is loaded
+  /// (no engine) — the agent's vision gate also checks
+  /// [isModelLoaded], so a stale flag can never leak through.
+  bool get localVisionReady => ggufVisionLoaded || liteRtVisionLoaded;
+
   Future<String> loadModel(
     String modelPath, {
     String? modelName,

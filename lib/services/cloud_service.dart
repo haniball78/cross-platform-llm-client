@@ -54,43 +54,80 @@ class CloudService extends GetxService {
     }
   }
 
-  String get _model {
-    switch (_provider) {
+  /// The model name the agent's cloud leg would use for [provider].
+  /// The cloud-vision gate ([AgentService] and the chat image warning)
+  /// needs the model for the agent's provider, which may differ from
+  /// the provider selected in Settings — so the switch lives here,
+  /// once, as a static, instead of once per call site.
+  static String modelNameForProvider(String provider, HiveService hive) {
+    switch (provider) {
       case 'anthropic':
-        return _hive.getSetting(AppConstants.keyAnthropicModel) ??
+        return hive.getSetting(AppConstants.keyAnthropicModel) ??
             'claude-sonnet-4-6';
       case 'google':
-        return _hive.getSetting(AppConstants.keyGoogleModel) ??
+        return hive.getSetting(AppConstants.keyGoogleModel) ??
             'gemini-2.5-flash';
       case 'kimi':
-        return _hive.getSetting(AppConstants.keyKimiModel) ?? 'kimi-k2.6';
+        return hive.getSetting(AppConstants.keyKimiModel) ?? 'kimi-k2.6';
       case 'stability':
-        return _hive.getSetting(AppConstants.keyStabilityModel) ??
+        return hive.getSetting(AppConstants.keyStabilityModel) ??
             'sd3.5-flash';
       case 'nvidia':
-        return _hive.getSetting(AppConstants.keyNvidiaModel) ??
+        return hive.getSetting(AppConstants.keyNvidiaModel) ??
             'meta/llama-3.1-8b-instruct';
       case 'openrouter':
-        return _hive.getSetting(AppConstants.keyOpenRouterModel) ??
+        return hive.getSetting(AppConstants.keyOpenRouterModel) ??
             'openai/gpt-4o-mini';
       case 'deepseek':
-        return _hive.getSetting(AppConstants.keyDeepSeekModel) ??
+        return hive.getSetting(AppConstants.keyDeepSeekModel) ??
             'deepseek-v4-flash';
       case 'groq':
-        return _hive.getSetting(AppConstants.keyGroqModel) ??
+        return hive.getSetting(AppConstants.keyGroqModel) ??
             'openai/gpt-oss-120b';
       case 'cerebras':
-        return _hive.getSetting(AppConstants.keyCerebrasModel) ??
+        return hive.getSetting(AppConstants.keyCerebrasModel) ??
             'gpt-oss-120b';
       case 'mistral':
-        return _hive.getSetting(AppConstants.keyMistralModel) ??
+        return hive.getSetting(AppConstants.keyMistralModel) ??
             'mistral-small-latest';
       case 'custom':
-        return _hive.getSetting(AppConstants.keyCustomCloudModel) ?? '';
+        return hive.getSetting(AppConstants.keyCustomCloudModel) ?? '';
       default:
-        return _hive.getSetting(AppConstants.keyOpenaiModel) ?? 'gpt-5.2';
+        return hive.getSetting(AppConstants.keyOpenaiModel) ?? 'gpt-5.2';
     }
   }
+
+  /// True when a cloud model name is one of the known vision models
+  /// (a name carrying 'vision' or '-vl', or a known multimodal
+  /// family). The single source of truth for "can this cloud model
+  /// see images" — the chat image warning and the agent's
+  /// vision gate both read it, so the keyword list lives once.
+  static bool modelSupportsVision(String modelName) {
+    final model = modelName.toLowerCase();
+    return model.contains('vision') ||
+        model.contains('-vl') ||
+        model.contains('gpt-4o') ||
+        model.contains('claude-3') ||
+        model.contains('gemini') ||
+        model.contains('pixtral') ||
+        model.contains('llava') ||
+        model.contains('omni') ||
+        model.contains('mistral-large') ||
+        model.contains('mistral-small') ||
+        model.contains('mistral-medium');
+  }
+
+  /// True when the agent's cloud leg would answer with a model that
+  /// can take images: a provider with a saved key exists AND its
+  /// model name is a known vision model. False when no provider key
+  /// is saved — the agent then has no cloud leg at all.
+  bool get agentCloudVisionReady {
+    final provider = agentCloudProvider;
+    if (provider == null) return false;
+    return modelSupportsVision(modelNameForProvider(provider, _hive));
+  }
+
+  String get _model => modelNameForProvider(_provider, _hive);
 
   bool get isConfigured {
     if (_provider == 'custom') {
@@ -139,12 +176,14 @@ class CloudService extends GetxService {
   Future<String> sendMessageAs(
     String provider, {
     required List<Map<String, String>> messages,
+    String? imageBase64,
     int? maxTokens,
   }) async {
     final previous = _providerOverride;
     _providerOverride = provider;
     try {
-      return await sendMessage(messages: messages, maxTokens: maxTokens);
+      return await sendMessage(
+          messages: messages, imageBase64: imageBase64, maxTokens: maxTokens);
     } finally {
       _providerOverride = previous;
     }

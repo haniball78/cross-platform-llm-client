@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import 'package:image/image.dart' as img;
 
 import '../core/constants.dart';
 import '../core/redact.dart';
@@ -273,6 +275,32 @@ class AgentService extends GetxService {
   /// exactly the coordinates the click step needs.
   String? _retainedDumpUrl;
   final List<String> _retainedDumpChunks = [];
+
+  /// Vision-image size cap for the browser screenshot sent to the
+  /// model: longest side 768 px, JPEG quality 72 — the same values
+  /// chat vision images use. A 1280×800 page becomes 768×480, so
+  /// the model always points in that space and
+  /// [GuestBrowserService.mapImagePointToPage] scales it back.
+  static const int _visionImageMaxSide = 768;
+  static const int _visionImageJpegQuality = 72;
+
+  /// The last browser screenshot the model asked for, kept so the
+  /// next model call can see it: the resized JPEG bytes, the pixel
+  /// size the model sees, and the temp file the local engine reads
+  /// it from (the local generate call takes a path, not bytes).
+  /// Set by guestBrowserScreenshot; read (never consumed) by every
+  /// [askModel] call while it stands; cleared when the model acts
+  /// on it (a click), when the page changes (a navigate, or a dump
+  /// that shows a different URL), and at the start of each run —
+  /// a screenshot from the last run must never leak into the next.
+  ({Uint8List jpegBytes, int width, int height, String? tempFilePath})?
+      _pendingScreenshot;
+
+  /// The pixel size of the last screenshot the model saw, kept
+  /// separately from [_pendingScreenshot]: the click mapping needs
+  /// it after the image itself was attached to a model call.
+  /// Cleared with the screenshot on a page change or a new run.
+  ({int width, int height})? _screenshotSpace;
 
   String? _lastCloudProvider;
 
@@ -599,6 +627,10 @@ class AgentService extends GetxService {
 
     // Phase 0: a new run replaces the Inspector's event log.
     _clearAgentEvents();
+    // A new run starts with no screenshot: an image from the last
+    // run belongs to that run's page and must never ride into this
+    // run's first model call.
+    _clearPendingScreenshot();
     // Phase 5: a new run clears the previous run's plan too, so the
     // Inspector never shows a stale plan as the current one.
     activePlan.value = null;
@@ -1337,6 +1369,20 @@ class AgentService extends GetxService {
           _retainedDumpChunks.clear();
         }
       }
+      // The screenshot belongs to the page it was taken on: a
+      // successful click consumes it (the page state after a click
+      // is unknown — take a new one before clicking in image space
+      // again), and a successful navigate or back leaves the page,
+      // so the image and its pixel space go with it. A failed
+      // click or navigate leaves both alone — the page never
+      // changed, so the image is still valid.
+      if ((name == 'guestBrowserClick' &&
+              result.startsWith('Clicked ')) ||
+          (name == 'guestBrowserNavigate' &&
+              result.startsWith('Opened ')) ||
+          (name == 'guestBrowserBack' && result == 'Went back')) {
+        _clearPendingScreenshot();
+      }
       // Phase 5 — the visible tool line carries ONLY the normalized
       // one-line summary, never the full raw result. The raw result
       // stays in the model's message history (added below) and in the
@@ -1835,6 +1881,21 @@ class AgentService extends GetxService {
     int maxTokens = stepReplyMaxTokens,
   }) async {
     final mode = brainMode.value;
+    // A pending browser screenshot rides on this call — on the leg
+    // that can actually see it. The image is peeked, not consumed:
+    // the loop keeps it until the model acts on it (a click) or the
+    // page changes, so every call of this turn carries it, including
+    // the broken-JSON retries below. A leg that cannot see images
+    // gets no image at all (never sent blind: the GGUF engine would
+    // answer with its "can't read images" error as the reply).
+    final pendingShot = _pendingScreenshot;
+    final localShotPath =
+        pendingShot != null && _localVisionReady()
+            ? pendingShot.tempFilePath
+            : null;
+    final cloudShotBase64 = pendingShot != null && _cloudVisionReady()
+        ? base64Encode(pendingShot.jpegBytes)
+        : null;
     // Phase 1: the model sees the budgeted packet — last N turns plus
     // only the last tool result — not the loop's full message list.
     // The loop keeps its own working list untouched; only what is
@@ -1852,7 +1913,7 @@ class AgentService extends GetxService {
       return _BrainReply(
           'cloud',
           await _askCloud(prompt, budgetedSystem, budgetedHistory,
-              maxTokens: maxTokens));
+              maxTokens: maxTokens, imageBase64: cloudShotBase64));
     }
     if (_hasLocalModel) {
       // Phase 6: a packet that no longer fits the local window goes
@@ -1869,11 +1930,26 @@ class AgentService extends GetxService {
       );
       if (windowDecision.escalate) {
         final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory,
-            maxTokens: maxTokens);
+            maxTokens: maxTokens, imageBase64: cloudShotBase64);
         return _BrainReply('cloud', cloud, true);
       }
-      final reply =
-          await _askLocal(prompt, budgetedSystem, budgetedHistory, maxTokens: maxTokens);
+      // The image forces the leg that can see it: in 'both' mode a
+      // text-only local model must not swallow a screenshot the
+      // cloud model could read — this call goes to the cloud
+      // instead. Never in 'local' mode: that mode is the user's
+      // choice to keep everything on-device, so the image is
+      // dropped there and the model falls back to the text dump.
+      if (pendingShot != null &&
+          localShotPath == null &&
+          cloudShotBase64 != null &&
+          mode != 'local') {
+        final cloud = await _askCloud(prompt, budgetedSystem,
+            budgetedHistory,
+            maxTokens: maxTokens, imageBase64: cloudShotBase64);
+        return _BrainReply('cloud', cloud, true);
+      }
+      final reply = await _askLocal(prompt, budgetedSystem, budgetedHistory,
+          maxTokens: maxTokens, imagePath: localShotPath);
       if (mode == 'local') return _BrainReply('local', reply);
       if (_looksLikeToolCall(reply) && _parseToolCall(reply) == null) {
         // The loop never sees these local replies — they fail here,
@@ -1888,6 +1964,7 @@ class AgentService extends GetxService {
           '$prompt\nReply with only the JSON tool call, no other text.',
           budgetedSystem,
           budgetedHistory,
+          imagePath: localShotPath,
         );
         if (_parseToolCall(retry) != null) return _BrainReply('local', retry);
         _logUnparseableLocalReply(retry, attempt: 'local retry');
@@ -1906,7 +1983,7 @@ class AgentService extends GetxService {
         );
         if (!jsonDecision.escalate) return _BrainReply('local', retry);
         final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory,
-            maxTokens: maxTokens);
+            maxTokens: maxTokens, imageBase64: cloudShotBase64);
         return _BrainReply('cloud', cloud, true);
       }
       return _BrainReply('local', reply);
@@ -1918,7 +1995,7 @@ class AgentService extends GetxService {
       );
     }
     final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory,
-        maxTokens: maxTokens);
+        maxTokens: maxTokens, imageBase64: cloudShotBase64);
     return _BrainReply('cloud', cloud, true);
   }
 
@@ -1936,6 +2013,7 @@ class AgentService extends GetxService {
     String systemPrompt,
     List<Map<String, String>>? history, {
     int maxTokens = stepReplyMaxTokens,
+    String? imagePath,
   }) {
     return Get.find<InferenceService>().generate(
       prompt: prompt,
@@ -1943,6 +2021,7 @@ class AgentService extends GetxService {
       conversationHistory: history,
       source: 'agent',
       maxTokens: maxTokens,
+      imagePath: imagePath,
     );
   }
 
@@ -1958,6 +2037,7 @@ class AgentService extends GetxService {
     String systemPrompt,
     List<Map<String, String>>? history, {
     int maxTokens = stepReplyMaxTokens,
+    String? imageBase64,
   }) async {
     if (!Get.isRegistered<CloudService>()) {
       return 'ERROR: Cloud service is not available on this build.';
@@ -1998,6 +2078,7 @@ class AgentService extends GetxService {
         if (needsPrompt) {'role': 'user', 'content': safePrompt},
       ],
       maxTokens: maxTokens,
+      imageBase64: imageBase64,
     );
   }
 
@@ -2399,6 +2480,13 @@ class AgentService extends GetxService {
       if (availability.guestReady) 'Linux guest tools (files, shell, Word)',
       if (availability.browserReady)
         'in-app browser (navigate, click, type, dump)',
+      // The screenshot is a second option for vision models only,
+      // and only when the browser is running: a text-only model is
+      // never told it exists.
+      if (availability.browserReady && availability.visionSupported)
+        'browser screenshot (a picture of the page — second option '
+        'only: when the text dump has no usable element, or to '
+        'check a click landed)',
     ];
     final unavailable = <String>[
       if (!availability.accessibility)
@@ -2463,6 +2551,9 @@ class AgentService extends GetxService {
       // [_browserIsReady] has just set the flag (or left it false
       // when Chromium is genuinely absent).
       browserInstalled: browserReady || _browserInstalled,
+      // Mode-aware (see [_visionSupported]): the screenshot tool is
+      // offered only when the model answering this run can see images.
+      visionSupported: _visionSupported(),
     );
   }
 
@@ -2491,6 +2582,36 @@ class AgentService extends GetxService {
     final browser = _browser;
     if (browser == null) return false;
     return browser.chromeInstalled.value;
+  }
+
+  /// The loaded local model can actually take images right now: a
+  /// GGUF model with its vision projector, or a LiteRT model whose
+  /// vision encoder loaded. No service registered, or no model
+  /// loaded, reads as false — fail-closed, never assumed on.
+  bool _localVisionReady() {
+    if (!Get.isRegistered<InferenceService>()) return false;
+    final inference = Get.find<InferenceService>();
+    return inference.isModelLoaded.value && inference.localVisionReady;
+  }
+
+  /// The agent's cloud leg would answer with a model that can take
+  /// images. No cloud service registered, or no provider key saved,
+  /// reads as false.
+  bool _cloudVisionReady() {
+    if (!Get.isRegistered<CloudService>()) return false;
+    return Get.find<CloudService>().agentCloudVisionReady;
+  }
+
+  /// Whether the model answering this run can see images — the
+  /// vision gate for guestBrowserScreenshot. Mode-aware: in local
+  /// mode only the local model counts, in cloud mode only the
+  /// cloud model, in both mode either leg, because the image
+  /// rides on the leg that answers (see [_askModelUntimed]).
+  bool _visionSupported() {
+    final mode = brainMode.value;
+    if (mode == 'local') return _localVisionReady();
+    if (mode == 'cloud') return _cloudVisionReady();
+    return _localVisionReady() || _cloudVisionReady();
   }
 
   /// True when our accessibility service is enabled in the system
@@ -2975,6 +3096,7 @@ class AgentService extends GetxService {
       case 'guestBrowserScroll':
       case 'guestBrowserDump':
       case 'guestBrowserBack':
+      case 'guestBrowserScreenshot':
         if (!availability.browserReady) {
           // A stale snapshot (a retained plan, a hand-written call)
           // may say "not ready" after Chromium died — retry the
@@ -2988,6 +3110,16 @@ class AgentService extends GetxService {
           }
           return '$name is not available — Chromium is not installed. '
               'Open the Terminal tab → Browser to install it.';
+        }
+        // The screenshot is vision-only: reaching here with the
+        // browser running but no vision model means the model
+        // changed mid-run or the call was hand-written — refuse
+        // honestly either way.
+        if (name == 'guestBrowserScreenshot' &&
+            !availability.visionSupported) {
+          return '$name is not available — the current model cannot '
+              'see images. Load a vision model (one marked Vision in '
+              'Models) or switch the brain to a vision cloud model.';
         }
       case 'remember':
         if (!availability.memoryEnabled) {
@@ -3217,6 +3349,29 @@ class AgentService extends GetxService {
           if (clickX == null || clickY == null) {
             return 'guestBrowserClick failed: x and y are required';
           }
+          // A point read off a screenshot is in the screenshot's
+          // pixel space, not the page's: scale it back. Coordinates
+          // copied from a dump are already page coordinates.
+          final space = '${call['space'] ?? 'page'}';
+          if (space == 'image') {
+            final shot = _screenshotSpace;
+            if (shot == null) {
+              return 'guestBrowserClick failed: no screenshot taken '
+                  'yet — call guestBrowserScreenshot first, then '
+                  'click in the screenshot\'s pixel space.';
+            }
+            final mapped = GuestBrowserService.mapImagePointToPage(
+              imageWidth: shot.width,
+              imageHeight: shot.height,
+              x: clickX,
+              y: clickY,
+            );
+            return await clickBrowser.click(mapped.x, mapped.y);
+          }
+          if (space != 'page') {
+            return 'guestBrowserClick failed: space must be "page" '
+                'or "image".';
+          }
           return await clickBrowser.click(clickX, clickY);
         case 'guestBrowserType':
           final typeBrowser = _browser;
@@ -3263,6 +3418,50 @@ class AgentService extends GetxService {
                 'Browser to start it.';
           }
           return await backBrowser.goBack();
+        case 'guestBrowserScreenshot':
+          final shotBrowser = _browser;
+          if (shotBrowser == null) {
+            return 'guestBrowserScreenshot is not available — the in-app '
+                'browser is not running. Open the Terminal tab → '
+                'Browser to start it.';
+          }
+          if (!avail.visionSupported) {
+            // Defense in depth: the gate already hides the tool, but
+            // a stale snapshot or a hand-written call can reach here
+            // after the model changed mid-run.
+            return 'guestBrowserScreenshot is not available — the '
+                'current model cannot see images. Load a vision model '
+                '(one marked Vision in Models) or switch the brain to '
+                'a vision cloud model.';
+          }
+          final refreshed = await shotBrowser.refreshScreenshot();
+          final shot = shotBrowser.screenshot.value;
+          if (!refreshed || shot == null || shot.isEmpty) {
+            return 'Browser screenshot failed: no screenshot was '
+                'captured.';
+          }
+          final resized = _resizeForVision(shot);
+          if (resized == null) {
+            return 'Browser screenshot failed: the screenshot did not '
+                'decode.';
+          }
+          final stored = await _storePendingScreenshot(
+            resized.bytes,
+            resized.width,
+            resized.height,
+          );
+          final localNote = stored
+              ? ''
+              : ' (Note: the picture could not be saved for the local '
+                  'model — only a cloud vision model can see it.)';
+          return 'Screenshot captured (${resized.width}x${resized.height}). '
+              'The picture is attached to your next reply$localNote. '
+              'Use it only when the text dump has no usable element, '
+              'or to check a click landed. A point you read off it is '
+              'in its ${resized.width}x${resized.height} pixel space — '
+              'click it with guestBrowserClick and "space":"image". '
+              'After a click, take a new screenshot before clicking '
+              'in image space again.';
         default:
           return 'Unknown tool "$name". Available tools: '
               '${avail.toolNames.join(', ')}.';
@@ -3864,6 +4063,90 @@ class AgentService extends GetxService {
   void _logToolCall(String name, Map<String, dynamic> call) {
     if (!Get.isRegistered<AppLogService>()) return;
     Get.find<AppLogService>().info(toolCallLogLine(name, call));
+  }
+
+  /// Resizes a browser screenshot (PNG, 1280×800) to the vision size
+  /// the model sees: longest side [_visionImageMaxSide] px, JPEG
+  /// quality [_visionImageJpegQuality] — the same cap chat vision
+  /// images use. Returns null when the bytes do not decode: the
+  /// caller reports the failure honestly instead of sending a
+  /// corrupt image.
+  static ({Uint8List bytes, int width, int height})? _resizeForVision(
+    Uint8List pngBytes,
+  ) {
+    final decoded = img.decodeImage(pngBytes);
+    if (decoded == null) return null;
+    final longest =
+        decoded.width > decoded.height ? decoded.width : decoded.height;
+    final resized = longest <= _visionImageMaxSide
+        ? decoded
+        : img.copyResize(
+            decoded,
+            width: decoded.width >= decoded.height
+                ? _visionImageMaxSide
+                : null,
+            height: decoded.height > decoded.width
+                ? _visionImageMaxSide
+                : null,
+          );
+    return (
+      bytes: Uint8List.fromList(
+          img.encodeJpg(resized, quality: _visionImageJpegQuality)),
+      width: resized.width,
+      height: resized.height,
+    );
+  }
+
+  /// Stores a captured screenshot as the pending image for the next
+  /// model calls: the resized bytes, the pixel size the model sees,
+  /// and a temp file for the local engine (its generate call takes
+  /// a path, not bytes). Any previous pending screenshot is cleared
+  /// first (its temp file deleted). Returns false when the temp
+  /// file could not be written — the bytes still ride to a cloud
+  /// leg, but a local leg cannot take them (see [_askModelUntimed]).
+  Future<bool> _storePendingScreenshot(
+    Uint8List jpegBytes,
+    int width,
+    int height,
+  ) async {
+    _clearPendingScreenshot();
+    String? tempFilePath;
+    try {
+      final file = File(
+        '${Directory.systemTemp.path}/agent_screenshot_'
+        '${DateTime.now().millisecondsSinceEpoch}.jpg',
+      );
+      await file.writeAsBytes(jpegBytes);
+      tempFilePath = file.path;
+    } catch (_) {
+      tempFilePath = null;
+    }
+    _pendingScreenshot = (
+      jpegBytes: jpegBytes,
+      width: width,
+      height: height,
+      tempFilePath: tempFilePath,
+    );
+    _screenshotSpace = (width: width, height: height);
+    return tempFilePath != null;
+  }
+
+  /// Clears the pending screenshot and its pixel size (and deletes
+  /// its temp file, best-effort). Called when the model acts on the
+  /// image (a click), when the page changes, and at the start of
+  /// each run — after a click the page state is unknown, so the
+  /// model must take a new screenshot before clicking in image
+  /// space again.
+  void _clearPendingScreenshot() {
+    final pending = _pendingScreenshot;
+    _pendingScreenshot = null;
+    _screenshotSpace = null;
+    final path = pending?.tempFilePath;
+    if (path != null && path.isNotEmpty) {
+      try {
+        File(path).deleteSync();
+      } catch (_) {}
+    }
   }
 
   /// Logs a local reply that tried to call a tool but did not parse.

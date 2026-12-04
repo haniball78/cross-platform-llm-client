@@ -50,6 +50,7 @@ class _FakeCloud extends CloudService {
   Future<String> sendMessageAs(
     String provider, {
     required List<Map<String, String>> messages,
+    String? imageBase64,
     int? maxTokens,
   }) async {
     calls++;

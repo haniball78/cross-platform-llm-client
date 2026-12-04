@@ -27,6 +27,7 @@ class LoadResult {
 
 class InferenceEngine {
   bool get ggufVisionLoaded => false;
+  bool get liteRtVisionLoaded => false;
 
   Future<LoadResult> loadModel({
     required String modelPath,

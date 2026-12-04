@@ -918,6 +918,26 @@ class GuestBrowserService extends GetxService {
     return (x: x, y: y);
   }
 
+  /// Maps a point the model read off a browser screenshot back to
+  /// page coordinates. The screenshot sent to the model is the page
+  /// resized to [imageWidth] × [imageHeight] (768 max side, the same
+  /// cap as chat vision images), so a point in image space scales
+  /// back by the same factor on each axis. A degenerate image size
+  /// maps to the origin rather than dividing by zero. Pure —
+  /// unit-tested.
+  static ({int x, int y}) mapImagePointToPage({
+    required int imageWidth,
+    required int imageHeight,
+    required int x,
+    required int y,
+  }) {
+    if (imageWidth < 1 || imageHeight < 1) return (x: 0, y: 0);
+    return (
+      x: (x * pageWidth / imageWidth).round().clamp(0, pageWidth - 1),
+      y: (y * pageHeight / imageHeight).round().clamp(0, pageHeight - 1),
+    );
+  }
+
   /// Splits a guestShell result ('exit=<code>\n<output>', or a
   /// failure line) into its exit code and body. Pure — unit-tested
   /// through the probe tests.

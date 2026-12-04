@@ -360,20 +360,10 @@ class ChatController extends GetxController {
         break;
     }
 
-    final model = modelName.toLowerCase();
-
-    // Known vision keywords in cloud model names
-    final isVision = model.contains('vision') ||
-        model.contains('-vl') ||
-        model.contains('gpt-4o') ||
-        model.contains('claude-3') ||
-        model.contains('gemini') ||
-        model.contains('pixtral') ||
-        model.contains('llava') ||
-        model.contains('omni') ||
-        model.contains('mistral-large') ||
-        model.contains('mistral-small') ||
-        model.contains('mistral-medium');
+    // One source of truth for "can this cloud model see images"
+    // ([CloudService.modelSupportsVision]) — the agent's vision gate
+    // reads the same list.
+    final isVision = CloudService.modelSupportsVision(modelName);
 
     if (!isVision) {
       showToast(

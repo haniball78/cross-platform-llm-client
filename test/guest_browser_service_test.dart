@@ -119,6 +119,58 @@ void main() {
       expect(corner.x, 0);
       expect(corner.y, 0);
     });
+
+    test('mapImagePointToPage scales a resized screenshot back to '
+        'the page', () {
+      // The model sees the 1280×800 page as a 768×480 picture: a
+      // point at the picture center is the page center.
+      final center = GuestBrowserService.mapImagePointToPage(
+        imageWidth: 768,
+        imageHeight: 480,
+        x: 384,
+        y: 240,
+      );
+      expect(center.x, 640);
+      expect(center.y, 400);
+      // Each axis scales by its own factor: (768, 0) is the page's
+      // right edge, (0, 480) the bottom edge (clamped inside).
+      final right = GuestBrowserService.mapImagePointToPage(
+        imageWidth: 768,
+        imageHeight: 480,
+        x: 768,
+        y: 0,
+      );
+      expect(right.x, 1279);
+      expect(right.y, 0);
+      // A full-size image maps identically: no resize, no scale.
+      final full = GuestBrowserService.mapImagePointToPage(
+        imageWidth: 1280,
+        imageHeight: 800,
+        x: 632,
+        y: 775,
+      );
+      expect(full.x, 632);
+      expect(full.y, 775);
+      // Out-of-range points clamp inside the page instead of
+      // clicking outside it, and a degenerate image size maps to
+      // the origin instead of dividing by zero.
+      final over = GuestBrowserService.mapImagePointToPage(
+        imageWidth: 768,
+        imageHeight: 480,
+        x: 900,
+        y: 600,
+      );
+      expect(over.x, 1279);
+      expect(over.y, 799);
+      final degenerate = GuestBrowserService.mapImagePointToPage(
+        imageWidth: 0,
+        imageHeight: 0,
+        x: 10,
+        y: 10,
+      );
+      expect(degenerate.x, 0);
+      expect(degenerate.y, 0);
+    });
   });
 
   group('GuestBrowserService — chrome probe and install', () {
@@ -557,6 +609,18 @@ void main() {
       expect(names, contains('guestBrowserScroll'));
       expect(names, contains('guestBrowserDump'));
       expect(names, contains('guestBrowserBack'));
+      // The screenshot stays hidden for a text-only model even
+      // with the browser running: it needs the vision gate too.
+      expect(names, isNot(contains('guestBrowserScreenshot')));
+      const visionReady = ToolAvailability(
+        guestReady: true,
+        browserReady: true,
+        visionSupported: true,
+      );
+      expect(
+        ToolRegistry.available(visionReady).map((d) => d.name).toList(),
+        contains('guestBrowserScreenshot'),
+      );
       // The filter finds them by the word "browser".
       final filtered = ToolRegistry.availableMatching(ready, 'browser')
           .map((d) => d.name)
@@ -598,6 +662,7 @@ void main() {
           'guestBrowserScroll',
           'guestBrowserDump',
           'guestBrowserBack',
+          'guestBrowserScreenshot',
           'remember',
           'guestDownload',
           'guestSearch',
@@ -686,6 +751,7 @@ void main() {
         'guestBrowserScroll',
         'guestBrowserDump',
         'guestBrowserBack',
+        'guestBrowserScreenshot',
       ]) {
         final result = await service.executeTool(
           {

@@ -47,6 +47,14 @@ class InferenceEngine {
   // GGUF model loaded together with a working vision projector.
   bool _ggufVisionLoaded = false;
   bool get ggufVisionLoaded => _ggufVisionLoaded;
+
+  /// The loaded LiteRT model was started with its vision encoder
+  /// (images allowed). False when the model is text-only, and when
+  /// the vision encoder failed to load and the engine fell back to
+  /// text-only below. The agent's vision gate reads this — never the
+  /// load-time intent alone, because that fallback would lie about it.
+  bool _liteRtVisionLoaded = false;
+  bool get liteRtVisionLoaded => _liteRtVisionLoaded;
   bool _disposed = false;
   bool _hasLoadedModel = false;
   String? _liteConversationSystemPrompt;
@@ -86,6 +94,7 @@ class InferenceEngine {
 
     _isLiteRt = false;
     _ggufVisionLoaded = false;
+    _liteRtVisionLoaded = false;
     _controller = LlamaController();
 
     // The native plugin can still hold a model this engine never loaded
@@ -247,6 +256,7 @@ class InferenceEngine {
         enableVision: enableVision,
       );
       _hasLoadedModel = true;
+      _liteRtVisionLoaded = enableVision;
       onProgress?.call(0.92);
       print(
           '[Inference] LiteRT-LM loaded with $backendLabel backend, ctx=$contextSize');
@@ -280,6 +290,9 @@ class InferenceEngine {
             enableVision: false,
           );
           _hasLoadedModel = true;
+          // The vision encoder did not load: this engine is
+          // text-only now, whatever the load was asked for.
+          _liteRtVisionLoaded = false;
           onProgress?.call(0.92);
           return LoadResult(
             success: true,

@@ -47,6 +47,14 @@ class ToolAvailability {
   /// an installed Chromium is not.
   final bool browserInstalled;
 
+  /// The model answering this run can actually take images: a loaded
+  /// local vision model (GGUF with its mmproj, or a LiteRT model
+  /// whose vision encoder loaded) or a vision cloud model, per the
+  /// brain mode. False for the text-only LiteRT Gemma — the image
+  /// option (guestBrowserScreenshot) is then never offered, never
+  /// faked.
+  final bool visionSupported;
+
   const ToolAvailability({
     this.accessibility = false,
     this.wirelessPaired = false,
@@ -56,6 +64,7 @@ class ToolAvailability {
     this.backgroundTasks = false,
     this.browserReady = false,
     this.browserInstalled = false,
+    this.visionSupported = false,
   });
 
   /// Every tool available — for tests and for the "unknown tool"
@@ -69,6 +78,7 @@ class ToolAvailability {
         backgroundTasks: true,
         browserReady: true,
         browserInstalled: true,
+        visionSupported: true,
       );
 
   /// True when at least one action tool is available (wirelessStatus
@@ -113,6 +123,9 @@ class ToolAvailability {
         'guestBrowserDump',
         'guestBrowserBack',
       ]);
+      // The screenshot is a second option for vision models only:
+      // a text-only model must never be told it exists.
+      if (visionSupported) names.add('guestBrowserScreenshot');
     }
     if (memoryEnabled) names.add('remember');
     if (guestReady && extraGuestTools) {

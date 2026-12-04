@@ -46,6 +46,7 @@ void main() {
           'guestBrowserScroll',
           'guestBrowserDump',
           'guestBrowserBack',
+          'guestBrowserScreenshot',
           'remember',
           'guestDownload',
           'guestSearch',
@@ -263,6 +264,31 @@ void main() {
       expect(ready, isNot(contains('not installed')));
     });
 
+    test('screenshot line appears only for a vision model', () {
+      // Browser ready, text-only model: no screenshot line — the
+      // image option must not be named anywhere the model can see.
+      final textOnly = AgentService.runContextTurn(
+        availability: const ToolAvailability(
+          guestReady: true,
+          browserReady: true,
+          browserInstalled: true,
+        ),
+      );
+      expect(textOnly, isNot(contains('screenshot')));
+      // Browser ready, vision model: the line names the second
+      // option and its conditions.
+      final vision = AgentService.runContextTurn(
+        availability: const ToolAvailability(
+          guestReady: true,
+          browserReady: true,
+          browserInstalled: true,
+          visionSupported: true,
+        ),
+      );
+      expect(vision, contains('browser screenshot'));
+      expect(vision, contains('second option'));
+    });
+
     test('facts and summary ride in the turn, never as instructions',
         () {
       final turn = AgentService.runContextTurn(
@@ -311,12 +337,66 @@ void main() {
           'guestBrowserScroll',
           'guestBrowserDump',
           'guestBrowserBack',
+          'guestBrowserScreenshot',
           'remember',
           'guestDownload',
           'guestSearch',
           'backgroundShell',
         ],
       );
+    });
+
+    test('screenshot is listed only for a vision model with the '
+        'browser running', () {
+      // The browser runs but the model is text-only (the LiteRT
+      // Gemma): the image option must not appear anywhere the model
+      // can see it.
+      const textOnly = ToolAvailability(
+        guestReady: true,
+        browserReady: true,
+        browserInstalled: true,
+      );
+      final textNames =
+          ToolRegistry.available(textOnly).map((d) => d.name).toList();
+      expect(textNames, contains('guestBrowserDump'));
+      expect(textNames, isNot(contains('guestBrowserScreenshot')));
+      expect(textOnly.toolNames, isNot(contains('guestBrowserScreenshot')));
+      // The rendered list must not name the screenshot tool either:
+      // the click description's image-space sentence is a vision
+      // note, hidden from text-only models.
+      expect(
+        ToolRegistry.render(textOnly),
+        isNot(contains('guestBrowserScreenshot')),
+      );
+      expect(
+        ToolRegistry.render(textOnly),
+        isNot(contains('space":"image"')),
+      );
+      // A vision model with no browser running: still hidden — the
+      // tool needs both gates, like guestExtra needs guestReady.
+      const noBrowser =
+          ToolAvailability(guestReady: true, visionSupported: true);
+      expect(
+        ToolRegistry.available(noBrowser).map((d) => d.name).toList(),
+        isNot(contains('guestBrowserScreenshot')),
+      );
+      expect(noBrowser.toolNames, isNot(contains('guestBrowserScreenshot')));
+      // Both gates: listed, and the click line carries the
+      // image-space sentence.
+      const vision = ToolAvailability(
+        guestReady: true,
+        browserReady: true,
+        browserInstalled: true,
+        visionSupported: true,
+      );
+      expect(
+        ToolRegistry.available(vision).map((d) => d.name).toList(),
+        contains('guestBrowserScreenshot'),
+      );
+      expect(vision.toolNames, contains('guestBrowserScreenshot'));
+      final visionRendered = ToolRegistry.render(vision);
+      expect(visionRendered, contains('guestBrowserScreenshot'));
+      expect(visionRendered, contains('space":"image"'));
     });
   });
 

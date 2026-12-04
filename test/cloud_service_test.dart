@@ -139,4 +139,78 @@ void main() {
     expect(await pending.timeout(const Duration(seconds: 2)),
         startsWith('ERROR:'));
   });
+
+  group('CloudService vision gate — model names', () {
+    test('modelSupportsVision matches the known vision families', () {
+      for (final name in [
+        'gpt-4o',
+        'openai/gpt-4o-mini',
+        'Gemini 2.5 Flash',
+        'claude-3-opus',
+        'Qwen2-VL-2B-Instruct',
+        'llava-13b',
+        'pixtral-12b',
+        'mistral-small-latest',
+        'mistral-large-latest',
+        'my-vision-model',
+        'omni-v1',
+      ]) {
+        expect(CloudService.modelSupportsVision(name), isTrue,
+            reason: name);
+      }
+      for (final name in [
+        'openai/gpt-oss-120b',
+        'gpt-oss-20b',
+        'deepseek-v4-flash',
+        'gpt-5.2',
+        'meta/llama-3.1-8b-instruct',
+        'kimi-k2.6',
+        'test-model',
+        '',
+      ]) {
+        expect(CloudService.modelSupportsVision(name), isFalse,
+            reason: name);
+      }
+    });
+
+    test('modelNameForProvider reads the saved model, else the default',
+        () async {
+      final hive = Get.find<HiveService>();
+      // The harness sets the custom model to 'test-model'.
+      expect(
+        CloudService.modelNameForProvider('custom', hive),
+        'test-model',
+      );
+      // Groq has no saved model here: the catalogue default.
+      expect(
+        CloudService.modelNameForProvider('groq', hive),
+        'openai/gpt-oss-120b',
+      );
+      await hive.setSetting(AppConstants.keyGroqModel, 'gpt-4o');
+      expect(
+        CloudService.modelNameForProvider('groq', hive),
+        'gpt-4o',
+      );
+      // Google's default is a vision model.
+      expect(
+        CloudService.modelNameForProvider('google', hive),
+        'gemini-2.5-flash',
+      );
+    });
+
+    test('agentCloudVisionReady is false without a key or a vision '
+        'model', () async {
+      final hive = Get.find<HiveService>();
+      // Harness: custom provider configured with 'test-model' —
+      // a provider exists but the model cannot see images.
+      expect(cloud.agentCloudVisionReady, isFalse);
+      // A vision model name flips it on.
+      await hive.setSetting(AppConstants.keyCustomCloudModel, 'gpt-4o');
+      expect(cloud.agentCloudVisionReady, isTrue);
+      // No key at all: no cloud leg, never vision-ready.
+      await hive.setSetting(AppConstants.keyCustomCloudKey, '');
+      expect(cloud.agentCloudProvider, isNull);
+      expect(cloud.agentCloudVisionReady, isFalse);
+    });
+  });
 }

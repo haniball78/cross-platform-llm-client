@@ -42,6 +42,10 @@ enum ToolNeed {
   /// installed AND its DevTools endpoint answers).
   browserReady,
 
+  /// Guest set up AND the in-app browser is running AND the model
+  /// answering this run can see images (guestBrowserScreenshot).
+  browserVision,
+
   /// The agent-memory toggle is on (remember).
   memory,
 }
@@ -59,6 +63,12 @@ class ToolDefinition {
   final List<String> keywords;
   final ToolNeed need;
 
+  /// A sentence shown only when the answering model can see images
+  /// ([ToolAvailability.visionSupported]): it may name a
+  /// vision-only tool, so it must never reach a text-only model —
+  /// the image option stays invisible to models that cannot use it.
+  final String? visionNote;
+
   const ToolDefinition({
     required this.name,
     required this.description,
@@ -66,6 +76,7 @@ class ToolDefinition {
     this.requiredArgs = const [],
     this.keywords = const [],
     required this.need,
+    this.visionNote,
   });
 
   /// True when this tool may be used right now, for [availability].
@@ -79,6 +90,8 @@ class ToolDefinition {
         ToolNeed.guestBackground =>
           availability.guestReady && availability.backgroundTasks,
         ToolNeed.browserReady => availability.browserReady,
+        ToolNeed.browserVision =>
+          availability.browserReady && availability.visionSupported,
         ToolNeed.memory => availability.memoryEnabled,
       };
 
@@ -116,6 +129,13 @@ class ToolDefinition {
 
   /// One line as the model sees it: the JSON shape plus its meaning.
   String get line => '$example — $description';
+
+  /// The line for [availability]: the vision note rides along only
+  /// when this model can see images.
+  String lineFor(ToolAvailability availability) =>
+      availability.visionSupported && visionNote != null
+          ? '$example — $description $visionNote'
+          : line;
 }
 
 /// The tool registry: every tool the agent can call, in the order
@@ -283,6 +303,10 @@ class ToolRegistry {
       requiredArgs: ['x', 'y'],
       keywords: ['browser', 'web', 'click'],
       need: ToolNeed.browserReady,
+      visionNote: 'A point you read off a guestBrowserScreenshot image '
+          'is in the screenshot\'s pixel space — pass "space":"image" '
+          'and it is scaled to the page; without it, coordinates are '
+          'page coordinates',
     ),
     ToolDefinition(
       name: 'guestBrowserType',
@@ -323,6 +347,20 @@ class ToolRegistry {
       example: '{"tool":"guestBrowserBack"}',
       keywords: ['browser', 'web', 'back'],
       need: ToolNeed.browserReady,
+    ),
+    ToolDefinition(
+      name: 'guestBrowserScreenshot',
+      description: 'shows you the in-app browser page as a picture '
+          '(768×480) — a SECOND option, not the default: use the '
+          'text dump (guestBrowserDump) first, and this only when '
+          'the dump has no usable element (an image-only button, a '
+          'map, a canvas), or to check a click landed. The picture '
+          'is attached to your next reply; a point you read off it '
+          'is in its 768×480 pixel space — click it with '
+          'guestBrowserClick and "space":"image"',
+      example: '{"tool":"guestBrowserScreenshot"}',
+      keywords: ['browser', 'web', 'screenshot', 'image', 'picture', 'visual'],
+      need: ToolNeed.browserVision,
     ),
     ToolDefinition(
       name: 'remember',
@@ -401,7 +439,7 @@ class ToolRegistry {
     final definitions = availableMatching(availability, filter);
     final buffer = StringBuffer('Phone tools you can use right now:\n');
     for (final definition in definitions) {
-      buffer.writeln(definition.line);
+      buffer.writeln(definition.lineFor(availability));
     }
     if (definitions.any((d) => d.need == ToolNeed.guestReady ||
         d.need == ToolNeed.guestExtra ||
