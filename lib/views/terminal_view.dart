@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:xterm2/xterm.dart' as xterm;
 
+import 'package:privatelm/services/guest_browser_service.dart';
+
 import '../services/agent_service.dart';
 import '../services/terminal_service.dart';
 import 'log_view.dart';
@@ -11,6 +13,10 @@ import 'log_view.dart';
 /// The setup card shows until the first-run guest setup finishes; the
 /// terminal itself is a separate PTY session from the agent's pipe
 /// session, so typing here never interleaves with the model's commands.
+///
+/// The toolbar's Terminal | Browser toggle swaps the area to the
+/// in-app browser — a headless Chromium in the guest, shown as a
+/// screenshot — while the terminal session keeps running underneath.
 class TerminalView extends StatelessWidget {
   const TerminalView({super.key});
 
@@ -18,6 +24,9 @@ class TerminalView extends StatelessWidget {
   Widget build(BuildContext context) {
     final agent = Get.find<AgentService>();
     final terminal = Get.find<TerminalService>();
+    final browser = Get.isRegistered<GuestBrowserService>()
+        ? Get.find<GuestBrowserService>()
+        : null;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Obx(() {
@@ -29,16 +38,19 @@ class TerminalView extends StatelessWidget {
         // tap starts a new one (see TerminalService.start auto flag).
         Future.microtask(() => terminal.start(auto: true));
       }
+      final showBrowser = browser != null && terminal.showBrowser.value;
       return SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _Toolbar(terminal: terminal, ready: ready),
+            _Toolbar(terminal: terminal, ready: ready, browser: browser),
             if (ready && !agent.guestPackagesInstalled.value)
               _PackagesBanner(agent: agent),
             Expanded(
               child: ready
-                  ? _TerminalArea(terminal: terminal, isDark: isDark)
+                  ? showBrowser
+                      ? _BrowserArea(browser: browser)
+                      : _TerminalArea(terminal: terminal, isDark: isDark)
                   : _SetupArea(agent: agent, state: state, isDark: isDark),
             ),
           ],
@@ -51,7 +63,12 @@ class TerminalView extends StatelessWidget {
 class _Toolbar extends StatelessWidget {
   final TerminalService terminal;
   final bool ready;
-  const _Toolbar({required this.terminal, required this.ready});
+  final GuestBrowserService? browser;
+  const _Toolbar({
+    required this.terminal,
+    required this.ready,
+    required this.browser,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -75,6 +92,23 @@ class _Toolbar extends StatelessWidget {
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const Spacer(),
+          if (ready && browser != null)
+            Obx(() => SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment<bool>(
+                      value: false,
+                      label: Text('Terminal'),
+                    ),
+                    ButtonSegment<bool>(
+                      value: true,
+                      label: Text('Browser'),
+                    ),
+                  ],
+                  selected: {terminal.showBrowser.value},
+                  onSelectionChanged: (selected) {
+                    terminal.showBrowser.value = selected.first;
+                  },
+                )),
           if (ready)
             Obx(() => terminal.running.value
                 ? IconButton(
@@ -175,6 +209,264 @@ class _TerminalArea extends StatelessWidget {
         ),
       );
     });
+  }
+}
+
+class _BrowserArea extends StatefulWidget {
+  final GuestBrowserService browser;
+  const _BrowserArea({required this.browser});
+
+  @override
+  State<_BrowserArea> createState() => _BrowserAreaState();
+}
+
+class _BrowserAreaState extends State<_BrowserArea> {
+  late final TextEditingController _urlController;
+  late final FocusNode _urlFocus;
+  DateTime _lastScrollSent = DateTime.fromMillisecondsSinceEpoch(0);
+
+  GuestBrowserService get _browser => widget.browser;
+
+  @override
+  void initState() {
+    super.initState();
+    _urlController = TextEditingController(text: _browser.currentUrl.value);
+    _urlFocus = FocusNode();
+    // Prepare on first open: prove Chromium is installed, start it
+    // when it is not already running. The service is idempotent —
+    // a running browser is left alone and only the screenshot is
+    // refreshed.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _browser.prepare();
+    });
+  }
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    _urlFocus.dispose();
+    super.dispose();
+  }
+
+  void _go() {
+    final url = _urlController.text.trim();
+    if (url.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    _browser.navigate(url);
+  }
+
+  void _onTapDown(TapDownDetails details, Size size) {
+    final point = GuestBrowserService.mapTapToPage(
+      size.width,
+      size.height,
+      details.localPosition.dx,
+      details.localPosition.dy,
+    );
+    _browser.click(point.x, point.y);
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details) {
+    // A drag down pulls the page down (scrolls up); a drag up
+    // scrolls down. Throttled so a fast drag does not queue a
+    // screenshot per pixel.
+    final now = DateTime.now();
+    if (now.difference(_lastScrollSent).inMilliseconds < 80) return;
+    _lastScrollSent = now;
+    _browser.scrollBy(-details.delta.dy.round());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final browser = _browser;
+      // Keep the address bar on the current page (agent navigations
+      // included) unless the user is typing in it.
+      final current = browser.currentUrl.value;
+      if (current.isNotEmpty &&
+          _urlController.text != current &&
+          !_urlFocus.hasFocus) {
+        _urlController.text = current;
+      }
+      return Container(
+        margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _urlController,
+                    focusNode: _urlFocus,
+                    decoration: const InputDecoration(
+                      hintText: 'Enter URL',
+                      border: OutlineInputBorder(),
+                      contentPadding: EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      isDense: true,
+                    ),
+                    textInputAction: TextInputAction.go,
+                    onSubmitted: (_) => _go(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _go,
+                  child: const Text('Go'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                IconButton(
+                  tooltip: 'Back',
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  onPressed: () => browser.goBack(),
+                ),
+                IconButton(
+                  tooltip: 'Forward',
+                  icon: const Icon(Icons.arrow_forward_rounded),
+                  onPressed: () => browser.goForward(),
+                ),
+                IconButton(
+                  tooltip: 'Reload',
+                  icon: const Icon(Icons.refresh_rounded),
+                  onPressed: () => browser.reload(),
+                ),
+                IconButton(
+                  tooltip: 'Refresh screenshot',
+                  icon: const Icon(Icons.image_rounded),
+                  onPressed: () => browser.refreshScreenshot(),
+                ),
+                const Spacer(),
+                if (browser.loading.value)
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.black,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: _browserScreenshot(browser),
+              ),
+            ),
+            const SizedBox(height: 8),
+            _browserStatus(browser),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _browserScreenshot(GuestBrowserService browser) {
+    if (!browser.chromeInstalled.value) {
+      if (browser.installing.value) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(height: 12),
+                Text(browser.installMessage.value),
+              ],
+            ),
+          ),
+        );
+      }
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.public_rounded, size: 48),
+              const SizedBox(height: 16),
+              const Text(
+                'The in-app browser needs Chromium in the Linux guest.',
+                textAlign: TextAlign.center,
+              ),
+              if (browser.installMessage.value.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  browser.installMessage.value,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.red),
+                ),
+              ],
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: () => browser.installChrome(),
+                child: const Text('Install browser'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    final shot = browser.screenshot.value;
+    if (browser.starting.value && shot == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (shot == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (browser.statusMessage.value.isNotEmpty)
+                Text(
+                  browser.statusMessage.value,
+                  textAlign: TextAlign.center,
+                ),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: () => browser.prepare(),
+                child: const Text('Start browser'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.biggest;
+        return GestureDetector(
+          onTapDown: (details) => _onTapDown(details, size),
+          onVerticalDragUpdate: _onVerticalDragUpdate,
+          child: Image.memory(
+            shot,
+            fit: BoxFit.contain,
+            width: size.width,
+            height: size.height,
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _browserStatus(GuestBrowserService browser) {
+    final message = browser.statusMessage.value.isNotEmpty
+        ? browser.statusMessage.value
+        : browser.currentUrl.value;
+    return Text(
+      message,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: Theme.of(context).textTheme.bodySmall,
+    );
   }
 }
 

@@ -38,6 +38,10 @@ enum ToolNeed {
   /// Guest set up AND the background-tasks toggle is on.
   guestBackground,
 
+  /// Guest set up AND the in-app browser is running (Chromium
+  /// installed AND its DevTools endpoint answers).
+  browserReady,
+
   /// The agent-memory toggle is on (remember).
   memory,
 }
@@ -74,6 +78,7 @@ class ToolDefinition {
           availability.guestReady && availability.extraGuestTools,
         ToolNeed.guestBackground =>
           availability.guestReady && availability.backgroundTasks,
+        ToolNeed.browserReady => availability.browserReady,
         ToolNeed.memory => availability.memoryEnabled,
       };
 
@@ -258,6 +263,59 @@ class ToolRegistry {
       requiredArgs: ['path'],
       keywords: ['file', 'word', 'document'],
       need: ToolNeed.guestReady,
+    ),
+    ToolDefinition(
+      name: 'guestBrowserNavigate',
+      description: 'opens a web page in the in-app browser (the '
+          'Terminal tab → Browser); the user sees the page as a '
+          'screenshot',
+      example: '{"tool":"guestBrowserNavigate","url":"https://example.com"}',
+      requiredArgs: ['url'],
+      keywords: ['browser', 'web', 'page', 'open'],
+      need: ToolNeed.browserReady,
+    ),
+    ToolDefinition(
+      name: 'guestBrowserClick',
+      description: 'clicks at page coordinates in the in-app browser '
+          '(1280×800 page — get coordinates from guestBrowserDump)',
+      example: '{"tool":"guestBrowserClick","x":120,"y":300}',
+      requiredArgs: ['x', 'y'],
+      keywords: ['browser', 'web', 'click'],
+      need: ToolNeed.browserReady,
+    ),
+    ToolDefinition(
+      name: 'guestBrowserType',
+      description: 'types text into the focused field of the in-app '
+          'browser',
+      example: '{"tool":"guestBrowserType","text":"hello"}',
+      requiredArgs: ['text'],
+      keywords: ['browser', 'web', 'type'],
+      need: ToolNeed.browserReady,
+    ),
+    ToolDefinition(
+      name: 'guestBrowserScroll',
+      description: 'scrolls the in-app browser page vertically by '
+          'pixels (negative scrolls up)',
+      example: '{"tool":"guestBrowserScroll","dy":-600}',
+      requiredArgs: ['dy'],
+      keywords: ['browser', 'web', 'scroll'],
+      need: ToolNeed.browserReady,
+    ),
+    ToolDefinition(
+      name: 'guestBrowserDump',
+      description: 'lists the in-app browser page: title, URL, and '
+          'every clickable element with page coordinates — use it '
+          'first when you need to see the page',
+      example: '{"tool":"guestBrowserDump"}',
+      keywords: ['browser', 'web', 'page'],
+      need: ToolNeed.browserReady,
+    ),
+    ToolDefinition(
+      name: 'guestBrowserBack',
+      description: 'goes back in the in-app browser history',
+      example: '{"tool":"guestBrowserBack"}',
+      keywords: ['browser', 'web', 'back'],
+      need: ToolNeed.browserReady,
     ),
     ToolDefinition(
       name: 'remember',

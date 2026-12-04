@@ -23,6 +23,7 @@ import 'cloud_service.dart';
 import 'cluster_service.dart';
 import 'context_builder.dart';
 import 'guest_docx.dart';
+import 'guest_browser_service.dart';
 import 'guest_paths.dart';
 import 'guest_tools.dart';
 import 'hive_service.dart';
@@ -218,6 +219,11 @@ class AgentService extends GetxService {
   BackgroundTaskService? get _bgTasks =>
       Get.isRegistered<BackgroundTaskService>()
           ? Get.find<BackgroundTaskService>()
+          : null;
+
+  GuestBrowserService? get _browser =>
+      Get.isRegistered<GuestBrowserService>()
+          ? Get.find<GuestBrowserService>()
           : null;
 
   /// Linux guest first-run setup: 'not_started' | 'downloading' |
@@ -2275,12 +2281,16 @@ class AgentService extends GetxService {
         'screen control (tap, clickText, dumpScreen)',
       if (availability.wirelessPaired) 'phone shell (wirelessShell)',
       if (availability.guestReady) 'Linux guest tools (files, shell, Word)',
+      if (availability.browserReady)
+        'in-app browser (navigate, click, type, dump)',
     ];
     final unavailable = <String>[
       if (!availability.accessibility)
         'screen control (accessibility is off)',
       if (!availability.wirelessPaired) 'phone shell (not paired)',
       if (!availability.guestReady) 'Linux guest (not set up)',
+      if (availability.guestReady && !availability.browserReady)
+        'in-app browser (not started — open the Terminal tab → Browser)',
     ];
     // The availability line only appears when something is missing:
     // when every group is available the schema alone says enough,
@@ -2319,7 +2329,18 @@ class AgentService extends GetxService {
       memoryEnabled: memory != null && memory.enabled.value,
       extraGuestTools: extraGuestToolsEnabled.value,
       backgroundTasks: bg != null && bg.enabled.value,
+      browserReady: guestReady && await _browserIsReady(),
     );
+  }
+
+  /// The in-app browser is usable right now: the browser service
+  /// says Chromium is installed and its DevTools endpoint answers.
+  /// No service registered (tests, or a build without the browser)
+  /// reads as not ready — fail-closed, never assumed on.
+  Future<bool> _browserIsReady() async {
+    final browser = _browser;
+    if (browser == null) return false;
+    return browser.isReady;
   }
 
   /// True when our accessibility service is enabled in the system
@@ -2701,6 +2722,7 @@ class AgentService extends GetxService {
         case 'y1':
         case 'x2':
         case 'y2':
+        case 'dy':
           return int.tryParse(value) ?? double.tryParse(value) ?? value;
         default:
           return value;
@@ -2793,6 +2815,17 @@ class AgentService extends GetxService {
         if (!availability.backgroundTasks) {
           return 'Background tasks are off — turn them on in '
               'Settings → Background tasks.';
+        }
+      case 'guestBrowserNavigate':
+      case 'guestBrowserClick':
+      case 'guestBrowserType':
+      case 'guestBrowserScroll':
+      case 'guestBrowserDump':
+      case 'guestBrowserBack':
+        if (!availability.browserReady) {
+          return '$name is not available — the in-app browser is not '
+              'running. Open the Terminal tab → Browser to start it '
+              '(it installs Chromium on first use).';
         }
       case 'remember':
         if (!availability.memoryEnabled) {
@@ -2991,6 +3024,74 @@ class AgentService extends GetxService {
           return 'Background job started (id: $jobId). It keeps running '
               'while the app is in the background; see Settings → '
               'Background tasks.';
+        case 'guestBrowserNavigate':
+          final browser = _browser;
+          if (browser == null) {
+            // Unreachable when the availability gate ran (it checks
+            // the same browser state), kept so the call stays
+            // null-safe.
+            return 'guestBrowserNavigate is not available — the in-app '
+                'browser is not running. Open the Terminal tab → '
+                'Browser to start it.';
+          }
+          final navUrl = '${call['url'] ?? ''}';
+          if (navUrl.isEmpty) {
+            return 'guestBrowserNavigate failed: url is required';
+          }
+          return await browser.navigate(navUrl);
+        case 'guestBrowserClick':
+          final clickBrowser = _browser;
+          if (clickBrowser == null) {
+            return 'guestBrowserClick is not available — the in-app '
+                'browser is not running. Open the Terminal tab → '
+                'Browser to start it.';
+          }
+          final clickX = (call['x'] as num?)?.toInt();
+          final clickY = (call['y'] as num?)?.toInt();
+          if (clickX == null || clickY == null) {
+            return 'guestBrowserClick failed: x and y are required';
+          }
+          return await clickBrowser.click(clickX, clickY);
+        case 'guestBrowserType':
+          final typeBrowser = _browser;
+          if (typeBrowser == null) {
+            return 'guestBrowserType is not available — the in-app '
+                'browser is not running. Open the Terminal tab → '
+                'Browser to start it.';
+          }
+          final typeText = '${call['text'] ?? ''}';
+          if (typeText.isEmpty) {
+            return 'guestBrowserType failed: text is required';
+          }
+          return await typeBrowser.typeText(typeText);
+        case 'guestBrowserScroll':
+          final scrollBrowser = _browser;
+          if (scrollBrowser == null) {
+            return 'guestBrowserScroll is not available — the in-app '
+                'browser is not running. Open the Terminal tab → '
+                'Browser to start it.';
+          }
+          final dy = (call['dy'] as num?)?.toInt();
+          if (dy == null) {
+            return 'guestBrowserScroll failed: dy is required';
+          }
+          return await scrollBrowser.scrollBy(dy);
+        case 'guestBrowserDump':
+          final dumpBrowser = _browser;
+          if (dumpBrowser == null) {
+            return 'guestBrowserDump is not available — the in-app '
+                'browser is not running. Open the Terminal tab → '
+                'Browser to start it.';
+          }
+          return await dumpBrowser.dump();
+        case 'guestBrowserBack':
+          final backBrowser = _browser;
+          if (backBrowser == null) {
+            return 'guestBrowserBack is not available — the in-app '
+                'browser is not running. Open the Terminal tab → '
+                'Browser to start it.';
+          }
+          return await backBrowser.goBack();
         default:
           return 'Unknown tool "$name". Available tools: '
               '${avail.toolNames.join(', ')}.';
@@ -3627,7 +3728,7 @@ class AgentService extends GetxService {
       case 'content':
         return 'content (the file text)';
       case 'url':
-        return 'url (the download link)';
+        return 'url (a web address)';
       case 'query':
         return 'query (the search text)';
       case 'fact':
@@ -3641,6 +3742,8 @@ class AgentService extends GetxService {
       case 'x2':
       case 'y2':
         return '$key (a screen coordinate, a number)';
+      case 'dy':
+        return 'dy (a scroll amount in pixels, negative scrolls up)';
       default:
         return key;
     }

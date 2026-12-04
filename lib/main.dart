@@ -21,6 +21,7 @@ import 'services/cluster_service.dart';
 import 'services/agent_service.dart';
 import 'services/agent_memory_service.dart';
 import 'services/background_task_service.dart';
+import 'services/guest_browser_service.dart';
 import 'services/terminal_service.dart';
 import 'services/cloud_service.dart';
 import 'services/download_service.dart';
@@ -110,6 +111,7 @@ void main() {
     Get.put(AgentService());
     Get.put(AgentMemoryService());
     Get.put(TerminalService());
+    Get.put(GuestBrowserService());
     if (UpdateService.isSupported) Get.put(UpdateService(), permanent: true);
     Get.put(LocalImageService());
     Get.put(BackgroundTaskService());

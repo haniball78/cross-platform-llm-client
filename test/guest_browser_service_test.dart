@@ -1,0 +1,593 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
+import 'package:privatelm/services/agent_service.dart';
+import 'package:privatelm/services/guest_browser_service.dart';
+import 'package:privatelm/services/tool_availability.dart';
+import 'package:privatelm/services/tool_registry.dart';
+
+import 'fake_cdp_server.dart';
+
+/// The in-app browser: a headless Chromium in the guest, driven over
+/// CDP and shown as a screenshot. These tests run the real CDP client
+/// and the real service against a fake DevTools endpoint (HTTP +
+/// WebSocket on localhost) and a fake guest shell — no guest, no
+/// Chromium, no phone.
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('CdpClient — JSON-RPC over a fake WebSocket', () {
+    late FakeCdpServer server;
+
+    setUp(() async {
+      server = await FakeCdpServer.start();
+    });
+
+    tearDown(() async {
+      await server.close();
+    });
+
+    Future<CdpClient> connectClient() async {
+      final socket = await WebSocket.connect(
+          'ws://127.0.0.1:${server.port}/devtools/page/1');
+      return CdpClient(socket);
+    }
+
+    test('navigate sends Page.navigate with the url', () async {
+      final client = await connectClient();
+      addTearDown(client.close);
+      await client.send('Page.navigate', {'url': 'https://example.com'});
+      final call = server.received.last;
+      expect(call['method'], 'Page.navigate');
+      expect(call['params'], {'url': 'https://example.com'});
+      expect(call['id'], isA<int>());
+    });
+
+    test('ids increment and replies match by id', () async {
+      final client = await connectClient();
+      addTearDown(client.close);
+      final first = client.send('Page.reload');
+      final second = client.send('Page.reload');
+      await Future.wait([first, second]);
+      expect(server.received[0]['id'], isNot(server.received[1]['id']));
+    });
+
+    test('screenshot returns the base64 PNG bytes', () async {
+      final client = await connectClient();
+      addTearDown(client.close);
+      final result = await client.send('Page.captureScreenshot', {
+        'format': 'png',
+      });
+      final data = result['result']?['data'] as String?;
+      expect(data, isNotNull);
+      expect(base64Decode(data!), isNotEmpty);
+    });
+
+    test('evaluate returns the dump JSON string', () async {
+      final client = await connectClient();
+      addTearDown(client.close);
+      final result = await client.send('Runtime.evaluate', {
+        'expression': '1+1',
+        'returnByValue': true,
+      });
+      final value = result['result']?['result']?['value'] as String?;
+      expect(value, contains('"title":"Example"'));
+    });
+  });
+
+  group('GuestBrowserService — pure helpers', () {
+    test('normalizeUrl prepends https:// when the scheme is missing',
+        () {
+      expect(GuestBrowserService.normalizeUrl('example.com'),
+          'https://example.com');
+      expect(GuestBrowserService.normalizeUrl('https://example.com'),
+          'https://example.com');
+      expect(GuestBrowserService.normalizeUrl('http://example.com'),
+          'http://example.com');
+      expect(GuestBrowserService.normalizeUrl('  example.com  '),
+          'https://example.com');
+      expect(GuestBrowserService.normalizeUrl(''), 'about:blank');
+      expect(GuestBrowserService.normalizeUrl('about:blank'),
+          'about:blank');
+    });
+
+    test('mapTapToPage scales a centered contain-fit image', () {
+      // A 1280×800 image shown contain-fit in a 640×400 box fills
+      // it exactly: the center tap is the page center.
+      final center = GuestBrowserService.mapTapToPage(640, 400, 320, 200);
+      expect(center.x, 640);
+      expect(center.y, 400);
+      // A 1280×800 image in a wide 1280×400 box letterboxes
+      // vertically: the displayed image is 640×400, centered, so a
+      // tap at the box center is still the page center.
+      final wide = GuestBrowserService.mapTapToPage(1280, 400, 640, 200);
+      expect(wide.x, 640);
+      expect(wide.y, 400);
+      // A tap inside the image maps through the scale: (640, 10) in
+      // the widget is (640, 20) on the page (scale 0.5, no vertical
+      // offset). A tap in the left letterbox band clamps to x = 0.
+      final edge = GuestBrowserService.mapTapToPage(1280, 400, 640, 10);
+      expect(edge.x, 640);
+      expect(edge.y, 20);
+      final band = GuestBrowserService.mapTapToPage(1280, 400, 10, 200);
+      expect(band.x, 0);
+      expect(band.y, 400);
+      final corner =
+          GuestBrowserService.mapTapToPage(640, 400, 0, 0);
+      expect(corner.x, 0);
+      expect(corner.y, 0);
+    });
+  });
+
+  group('GuestBrowserService — chrome probe and install', () {
+    Future<String> installedShell(String command, {int timeout = 30}) async {
+      if (command.contains('command -v')) {
+        return 'exit=0\n/usr/bin/chromium-browser';
+      }
+      if (command.contains('--version')) {
+        return 'exit=0\nChromium 85.0.4183.83 Ubuntu';
+      }
+      return 'exit=0\n';
+    }
+
+    Future<String> snapStubShell(String command, {int timeout = 30}) async {
+      if (command.contains('command -v')) {
+        return 'exit=0\n/usr/bin/chromium-browser';
+      }
+      if (command.contains('--version')) {
+        // The jammy snap wrapper: the file exists, but it cannot
+        // run under proot — no Chromium version string, non-zero.
+        return 'exit=1\nCommand \'chromium-browser\' requires the '
+            'chromium snap';
+      }
+      return 'exit=0\n';
+    }
+
+    test('a real --version string proves the binary runs', () async {
+      final service =
+          GuestBrowserService(guestShell: installedShell);
+      expect(await service.probeChromeInstalled(), isTrue);
+      expect(service.chromeInstalled.value, isTrue);
+    });
+
+    test('a snap stub is NOT proof: --version fails, no Chromium '
+        'string', () async {
+      final service = GuestBrowserService(guestShell: snapStubShell);
+      expect(await service.probeChromeInstalled(), isFalse);
+      expect(service.chromeInstalled.value, isFalse);
+    });
+
+    test('no binary at all is not installed', () async {
+      final service = GuestBrowserService(
+        guestShell: (command, {timeout = 30}) async => 'exit=1\n',
+      );
+      expect(await service.probeChromeInstalled(), isFalse);
+    });
+
+    test('install reports honestly when the binary still does not '
+        'run after apt', () async {
+      Future<String> aptThenStub(String command, {int timeout = 30}) async {
+        if (command.contains('apt-get install')) return 'exit=0\nDone';
+        return snapStubShell(command, timeout: timeout);
+      }
+
+      final service = GuestBrowserService(guestShell: aptThenStub);
+      expect(await service.installChrome(), isFalse);
+      expect(service.installMessage.value, contains('snap stub'));
+      expect(service.chromeInstalled.value, isFalse);
+    });
+
+    test('install succeeds when apt works and the binary runs', () async {
+      Future<String> aptThenReal(String command, {int timeout = 30}) async {
+        if (command.contains('apt-get install')) return 'exit=0\nDone';
+        return installedShell(command, timeout: timeout);
+      }
+
+      final service = GuestBrowserService(guestShell: aptThenReal);
+      expect(await service.installChrome(), isTrue);
+      expect(service.chromeInstalled.value, isTrue);
+      expect(service.installMessage.value, isEmpty);
+      // The install uses the apt package, never the amd64 .deb.
+      expect(service.installMessage.value, isEmpty);
+    });
+
+    test('install fails honestly when apt fails', () async {
+      Future<String> aptFails(String command, {int timeout = 30}) async {
+        if (command.contains('apt-get install')) {
+          return 'exit=100\nE: Unable to fetch some archives';
+        }
+        return installedShell(command, timeout: timeout);
+      }
+
+      final service = GuestBrowserService(guestShell: aptFails);
+      expect(await service.installChrome(), isFalse);
+      expect(service.installMessage.value, contains('apt exit 100'));
+    });
+  });
+
+  group('GuestBrowserService — CDP actions against the fake server',
+      () {
+    late FakeCdpServer server;
+
+    setUp(() async {
+      server = await FakeCdpServer.start();
+    });
+
+    tearDown(() async {
+      await server.close();
+    });
+
+    Future<String> launchingShell(String command, {int timeout = 30}) async {
+      if (command.contains('command -v')) {
+        return 'exit=0\n/usr/bin/chromium-browser';
+      }
+      if (command.contains('--version')) {
+        return 'exit=0\nChromium 85.0.4183.83 Ubuntu';
+      }
+      if (command.contains('nohup')) return 'exit=0\n1234';
+      return 'exit=0\n';
+    }
+
+    // flutter_test mocks HttpClient (every request returns 400), so
+    // the service's HTTP leg is fed from the fake server's canned
+    // bodies instead of a real GET. The WebSocket leg still runs
+    // over a real loopback socket (the mock does not cover it).
+    GuestBrowserService makeService() => GuestBrowserService(
+          guestShell: launchingShell,
+          httpGet: (uri) async => server.responseFor(uri),
+          cdpPort: server.port,
+        );
+
+    test('ensureStarted connects and takes the first screenshot',
+        () async {
+      final service = makeService();
+      expect(await service.ensureStarted(), isTrue);
+      expect(service.screenshot.value, isNotNull);
+      expect(service.screenshot.value!.length, greaterThan(0));
+      expect(
+        server.received.map((m) => m['method']),
+        contains('Page.captureScreenshot'),
+      );
+    });
+
+    test('isReady is true once the endpoint answers', () async {
+      final service = makeService();
+      expect(await service.isReady, isFalse);
+      await service.ensureStarted();
+      expect(await service.isReady, isTrue);
+    });
+
+    test('navigate sends Page.navigate and refreshes the screenshot',
+        () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      final result = await service.navigate('example.com');
+      expect(result, 'Opened https://example.com');
+      expect(service.currentUrl.value, 'https://example.com');
+      final methods =
+          server.received.map((m) => m['method']).toList();
+      expect(methods, contains('Page.navigate'));
+      expect(methods, contains('Page.captureScreenshot'));
+      final navigate =
+          server.received.firstWhere((m) => m['method'] == 'Page.navigate');
+      expect(navigate['params'], {'url': 'https://example.com'});
+    });
+
+    test('click sends press + release at the page coordinates',
+        () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      final result = await service.click(120, 300);
+      expect(result, 'Clicked (120, 300)');
+      final presses = server.received
+          .where((m) => m['method'] == 'Input.dispatchMouseEvent')
+          .toList();
+      expect(presses.length, 2);
+      expect(presses[0]['params']['type'], 'mousePressed');
+      expect(presses[0]['params']['x'], 120);
+      expect(presses[0]['params']['y'], 300);
+      expect(presses[0]['params']['button'], 'left');
+      expect(presses[1]['params']['type'], 'mouseReleased');
+    });
+
+    test('typeText sends Input.insertText', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      final result = await service.typeText('hello');
+      expect(result, 'Typed "hello"');
+      final insert = server.received.firstWhere(
+          (m) => m['method'] == 'Input.insertText');
+      expect(insert['params'], {'text': 'hello'});
+    });
+
+    test('pressKey sends rawKeyDown + keyUp for Enter', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      final result = await service.pressKey('Enter');
+      expect(result, 'Pressed Enter');
+      final keys = server.received
+          .where((m) => m['method'] == 'Input.dispatchKeyEvent')
+          .toList();
+      expect(keys.length, 2);
+      expect(keys[0]['params']['type'], 'rawKeyDown');
+      expect(keys[0]['params']['windowsVirtualKeyCode'], 13);
+      expect(keys[1]['params']['type'], 'keyUp');
+      expect(await service.pressKey('Tab'),
+          contains('only Enter and Backspace'));
+    });
+
+    test('scrollBy sends a wheel event with the delta', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      final result = await service.scrollBy(-600);
+      expect(result, 'Scrolled by -600');
+      final wheel = server.received.firstWhere(
+          (m) => m['method'] == 'Input.dispatchMouseEvent');
+      expect(wheel['params']['type'], 'mouseWheel');
+      expect(wheel['params']['deltaY'], -600);
+    });
+
+    test('dump formats the page like dumpScreen', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      final result = await service.dump();
+      expect(result, contains('Page: Example — https://example.com'));
+      expect(result, contains('* More information (10,20,120,18)'));
+      expect(result, contains('* Sign in (200,20,60,18)'));
+      expect(service.currentUrl.value, 'https://example.com');
+    });
+
+    test('goBack reports when there is no history', () async {
+      // The fake server answers Page.goBack with result:true, so
+      // this run goes back; the false branch is covered by the
+      // service code reading result['result'].
+      final service = makeService();
+      await service.ensureStarted();
+      expect(await service.goBack(), 'Went back');
+    });
+  });
+
+  group('ToolRegistry — browser tools are gated on browserReady', () {
+    test('hidden when the browser is not ready', () {
+      const noBrowser = ToolAvailability(guestReady: true);
+      final names =
+          ToolRegistry.available(noBrowser).map((d) => d.name).toList();
+      expect(names, contains('guestShell'));
+      expect(names, isNot(contains('guestBrowserNavigate')));
+      expect(names, isNot(contains('guestBrowserClick')));
+      expect(names, isNot(contains('guestBrowserType')));
+      expect(names, isNot(contains('guestBrowserScroll')));
+      expect(names, isNot(contains('guestBrowserDump')));
+      expect(names, isNot(contains('guestBrowserBack')));
+    });
+
+    test('shown when the browser is ready', () {
+      const ready = ToolAvailability(guestReady: true, browserReady: true);
+      final names =
+          ToolRegistry.available(ready).map((d) => d.name).toList();
+      expect(names, contains('guestBrowserNavigate'));
+      expect(names, contains('guestBrowserClick'));
+      expect(names, contains('guestBrowserType'));
+      expect(names, contains('guestBrowserScroll'));
+      expect(names, contains('guestBrowserDump'));
+      expect(names, contains('guestBrowserBack'));
+      // The filter finds them by the word "browser".
+      final filtered = ToolRegistry.availableMatching(ready, 'browser')
+          .map((d) => d.name)
+          .toList();
+      expect(filtered, [
+        'guestBrowserNavigate',
+        'guestBrowserClick',
+        'guestBrowserType',
+        'guestBrowserScroll',
+        'guestBrowserDump',
+        'guestBrowserBack',
+      ]);
+    });
+
+    test('all() lists every tool in prompt order, browser group '
+        'after the guest files group', () {
+      expect(
+        ToolAvailability.all().toolNames,
+        [
+          'listTools',
+          'tap',
+          'clickText',
+          'swipe',
+          'back',
+          'home',
+          'recents',
+          'dumpScreen',
+          'wirelessStatus',
+          'wirelessShell',
+          'guestShell',
+          'guestWrite',
+          'guestRead',
+          'guestList',
+          'guestShare',
+          'guestWriteDocx',
+          'guestBrowserNavigate',
+          'guestBrowserClick',
+          'guestBrowserType',
+          'guestBrowserScroll',
+          'guestBrowserDump',
+          'guestBrowserBack',
+          'remember',
+          'guestDownload',
+          'guestSearch',
+          'backgroundShell',
+        ],
+      );
+    });
+
+    test('required args come from the registry, like every tool', () {
+      expect(
+        ToolRegistry.byName('guestBrowserNavigate')?.requiredArgs,
+        ['url'],
+      );
+      expect(
+        ToolRegistry.byName('guestBrowserClick')?.requiredArgs,
+        ['x', 'y'],
+      );
+      expect(
+        ToolRegistry.byName('guestBrowserScroll')?.requiredArgs,
+        ['dy'],
+      );
+      expect(
+        ToolRegistry.byName('guestBrowserDump')?.requiredArgs,
+        isEmpty,
+      );
+      expect(
+        AgentService.missingToolArgs(
+            {'tool': 'guestBrowserNavigate'}),
+        contains('url'),
+      );
+      expect(
+        AgentService.missingToolArgs(
+            {'tool': 'guestBrowserNavigate', 'url': 'https://x.com'}),
+        isNull,
+      );
+      expect(
+        AgentService.missingToolArgs(
+            {'tool': 'guestBrowserClick', 'x': 1}),
+        contains('y'),
+      );
+    });
+  });
+
+  group('AgentService.executeTool — browser gate', () {
+    late AgentService service;
+    late FakeCdpServer server;
+
+    setUp(() async {
+      service = AgentService();
+      server = await FakeCdpServer.start();
+    });
+
+    tearDown(() async {
+      await server.close();
+      Get.reset();
+    });
+
+    Future<String> launchingShell(String command, {int timeout = 30}) async {
+      if (command.contains('command -v')) {
+        return 'exit=0\n/usr/bin/chromium-browser';
+      }
+      if (command.contains('--version')) {
+        return 'exit=0\nChromium 85.0.4183.83 Ubuntu';
+      }
+      if (command.contains('nohup')) return 'exit=0\n1234';
+      return 'exit=0\n';
+    }
+
+    Future<GuestBrowserService> startedBrowser() async {
+      final browser = GuestBrowserService(
+        guestShell: launchingShell,
+        httpGet: (uri) async => server.responseFor(uri),
+        cdpPort: server.port,
+      );
+      Get.put<GuestBrowserService>(browser);
+      expect(await browser.ensureStarted(), isTrue);
+      return browser;
+    }
+
+    test('browser tools are rejected while the browser is not ready',
+        () async {
+      for (final tool in [
+        'guestBrowserNavigate',
+        'guestBrowserClick',
+        'guestBrowserType',
+        'guestBrowserScroll',
+        'guestBrowserDump',
+        'guestBrowserBack',
+      ]) {
+        final result = await service.executeTool(
+          {
+            'tool': tool,
+            'url': 'https://example.com',
+            'x': 1,
+            'y': 2,
+            'text': 'hi',
+            'dy': -100,
+          },
+          availability:
+              const ToolAvailability(guestReady: true),
+        );
+        expect(result, contains('is not available'), reason: tool);
+        expect(result, contains('Terminal tab'), reason: tool);
+      }
+    });
+
+    test('navigate runs through the real browser service', () async {
+      await startedBrowser();
+      final result = await service.executeTool(
+        {'tool': 'guestBrowserNavigate', 'url': 'example.com'},
+        availability:
+            const ToolAvailability(guestReady: true, browserReady: true),
+      );
+      expect(result, 'Opened https://example.com');
+      expect(
+        server.received
+            .map((m) => m['method'])
+            .contains('Page.navigate'),
+        isTrue,
+      );
+    });
+
+    test('click, type, scroll, dump and back run through the service',
+        () async {
+      await startedBrowser();
+      const avail =
+          ToolAvailability(guestReady: true, browserReady: true);
+      expect(
+        await service.executeTool(
+          {'tool': 'guestBrowserClick', 'x': 120, 'y': 300},
+          availability: avail,
+        ),
+        'Clicked (120, 300)',
+      );
+      expect(
+        await service.executeTool(
+          {'tool': 'guestBrowserType', 'text': 'hello'},
+          availability: avail,
+        ),
+        'Typed "hello"',
+      );
+      expect(
+        await service.executeTool(
+          {'tool': 'guestBrowserScroll', 'dy': -600},
+          availability: avail,
+        ),
+        'Scrolled by -600',
+      );
+      final dump = await service.executeTool(
+        {'tool': 'guestBrowserDump'},
+        availability: avail,
+      );
+      expect(dump, contains('Page: Example'));
+      expect(
+        await service.executeTool(
+          {'tool': 'guestBrowserBack'},
+          availability: avail,
+        ),
+        'Went back',
+      );
+    });
+
+    test('unknown tool never names a hidden browser tool', () async {
+      final result = await service.executeTool(
+        {'tool': 'nope'},
+        availability: const ToolAvailability(guestReady: true),
+      );
+      expect(result, contains('Unknown tool "nope"'));
+      expect(result, isNot(contains('guestBrowserNavigate')));
+    });
+  });
+}

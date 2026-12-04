@@ -1,0 +1,182 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+/// A fake Chromium DevTools endpoint for tests: serves /json/version
+/// and /json/list over HTTP and upgrades /devtools/page/1 to a
+/// WebSocket that answers CDP calls with canned results and records
+/// every method call it receives. Test-only — never shipped.
+class FakeCdpServer {
+  FakeCdpServer._(this._server);
+
+  final HttpServer _server;
+
+  /// Every CDP call the client sent, in order.
+  final List<Map<String, dynamic>> received = [];
+
+  int get port => _server.port;
+
+  /// A 1×1 transparent PNG, the canned screenshot.
+  static const kScreenshotBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  /// The canned page dump: title, URL, two clickable elements.
+  static const kDumpJson =
+      '{"title":"Example","url":"https://example.com","elements":['
+      '{"text":"More information","x":10,"y":20,"w":120,"h":18,"tag":"a"},'
+      '{"text":"Sign in","x":200,"y":20,"w":60,"h":18,"tag":"button"}]}';
+
+  /// The canned HTTP response body for [uri], without any network.
+  /// flutter_test mocks HttpClient (every request returns 400), so
+  /// the service's injectable httpGet uses this in tests instead of
+  /// a real GET. The live HTTP handler below serves the same bodies
+  /// — one source of truth, so a test that exercises the real
+  /// endpoint and one that uses this fake cannot drift apart.
+  String responseFor(Uri uri) {
+    final path = uri.path;
+    switch (path) {
+      case '/json/version':
+        return jsonEncode({
+          'Browser': 'Chromium/85.0.4183.83',
+          'webSocketDebuggerUrl':
+              'ws://127.0.0.1:$port/devtools/browser/1',
+        });
+      case '/json/list':
+        return jsonEncode([
+          {
+            'id': '1',
+            'type': 'page',
+            'url': 'about:blank',
+            'webSocketDebuggerUrl':
+                'ws://127.0.0.1:$port/devtools/page/1',
+          },
+        ]);
+      case '/json/new':
+        return jsonEncode({
+          'id': '2',
+          'type': 'page',
+          'url': uri.queryParameters['url'] ?? 'about:blank',
+          'webSocketDebuggerUrl':
+              'ws://127.0.0.1:$port/devtools/page/1',
+        });
+      default:
+        throw StateError('no canned response for $path');
+    }
+  }
+
+  static Future<FakeCdpServer> start() async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final fake = FakeCdpServer._(server);
+    server.listen((request) async {
+      final path = request.uri.path;
+      if (path == '/json/version' ||
+          path == '/json/list' ||
+          path == '/json/new') {
+        _json(request, jsonDecode(fake.responseFor(request.uri)));
+      } else if (path == '/devtools/page/1' &&
+          WebSocketTransformer.isUpgradeRequest(request)) {
+        final socket = await WebSocketTransformer.upgrade(request);
+        socket.listen((dynamic data) {
+          final msg = jsonDecode(data as String) as Map<String, dynamic>;
+          fake.received.add(msg);
+          final method = msg['method'] as String? ?? '';
+          socket.add(jsonEncode({
+            'id': msg['id'],
+            'result': fake._resultFor(method),
+          }));
+        });
+      } else {
+        request.response.statusCode = 404;
+        await request.response.close();
+      }
+    });
+    return fake;
+  }
+
+  static void _json(HttpRequest request, Object body) {
+    request.response.headers.contentType = ContentType.json;
+    request.response.write(jsonEncode(body));
+    request.response.close();
+  }
+
+  Map<String, dynamic> _resultFor(String method) {
+    switch (method) {
+      case 'Page.captureScreenshot':
+        return {'data': kScreenshotBase64};
+      case 'Runtime.evaluate':
+        return {
+          'result': {'type': 'string', 'value': kDumpJson},
+        };
+      case 'Page.goBack':
+      case 'Page.goForward':
+        return {'result': true};
+      default:
+        return {};
+    }
+  }
+
+  Future<void> close() => _server.close(force: true);
+}
+
+/// An in-memory WebSocket for widget tests: real loopback sockets
+/// never complete inside testWidgets (the test binding's fake clock
+/// starves the handshake), so the widget test drives the real
+/// GuestBrowserService through this instead of a real socket. It
+/// answers CDP calls with the same canned results as the fake
+/// server — one source of truth, via [FakeCdpServer._resultFor].
+/// The service-level tests keep the real socket (plain test() lets
+/// real sockets through) and prove the wire protocol end to end.
+///
+/// Only the three members CdpClient uses are implemented (listen,
+/// add, close); the rest of the WebSocket interface falls through
+/// to noSuchMethod and is never called.
+class FakeCdpSocket implements WebSocket {
+  FakeCdpSocket(this._server);
+
+  final FakeCdpServer _server;
+
+  /// Every CDP call the client sent, in order.
+  final List<Map<String, dynamic>> received = [];
+
+  final StreamController<String> _incoming = StreamController<String>();
+  bool _closed = false;
+
+  @override
+  void add(dynamic data) {
+    final msg = jsonDecode(data as String) as Map<String, dynamic>;
+    received.add(msg);
+    final method = msg['method'] as String? ?? '';
+    // Reply on a microtask, like a real server — never a Timer,
+    // so the reply does not depend on the test's fake clock.
+    scheduleMicrotask(() {
+      if (_closed) return;
+      _incoming.add(jsonEncode({
+        'id': msg['id'],
+        'result': _server._resultFor(method),
+      }));
+    });
+  }
+
+  @override
+  StreamSubscription<dynamic> listen(
+    void Function(dynamic event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) =>
+      _incoming.stream.listen(
+        onData,
+        onError: onError,
+        onDone: onDone,
+        cancelOnError: cancelOnError,
+      );
+
+  @override
+  Future<void> close([int? code, String? reason]) async {
+    _closed = true;
+    await _incoming.close();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

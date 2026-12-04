@@ -34,6 +34,12 @@ class ToolAvailability {
   /// The background-tasks toggle is on (backgroundShell).
   final bool backgroundTasks;
 
+  /// The in-app browser is running: Chromium installed AND its
+  /// DevTools endpoint answers (guestBrowserNavigate /
+  /// guestBrowserClick / guestBrowserType / guestBrowserScroll /
+  /// guestBrowserDump / guestBrowserBack).
+  final bool browserReady;
+
   const ToolAvailability({
     this.accessibility = false,
     this.wirelessPaired = false,
@@ -41,6 +47,7 @@ class ToolAvailability {
     this.memoryEnabled = false,
     this.extraGuestTools = false,
     this.backgroundTasks = false,
+    this.browserReady = false,
   });
 
   /// Every tool available — for tests and for the "unknown tool"
@@ -52,6 +59,7 @@ class ToolAvailability {
         memoryEnabled: true,
         extraGuestTools: true,
         backgroundTasks: true,
+        browserReady: true,
       );
 
   /// True when at least one action tool is available (wirelessStatus
@@ -85,6 +93,16 @@ class ToolAvailability {
         'guestList',
         'guestShare',
         'guestWriteDocx',
+      ]);
+    }
+    if (browserReady) {
+      names.addAll([
+        'guestBrowserNavigate',
+        'guestBrowserClick',
+        'guestBrowserType',
+        'guestBrowserScroll',
+        'guestBrowserDump',
+        'guestBrowserBack',
       ]);
     }
     if (memoryEnabled) names.add('remember');

@@ -39,6 +39,10 @@ class TerminalService extends GetxService {
   final exited = false.obs;
   final error = ''.obs;
 
+  /// The Terminal tab's Terminal | Browser toggle. The PTY session
+  /// keeps running underneath while the browser pane is shown.
+  final showBrowser = false.obs;
+
   StreamSubscription<dynamic>? _events;
   late final ByteConversionSink _utf8Sink;
   bool _restarting = false;
