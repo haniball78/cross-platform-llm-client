@@ -133,12 +133,16 @@ class CdpException implements Exception {
 /// underneath — the service therefore re-launches Chromium on CDP
 /// failure instead of assuming it stays up.
 ///
-/// Ubuntu 22.04's `chromium-browser` package is a snap wrapper on
-/// some installs, and snap does not work under proot — so "installed"
+/// Ubuntu 22.04's stock `chromium-browser` package is a snap
+/// wrapper, and snap does not work under proot — so "installed"
 /// is proven by running `<binary> --version` and requiring a real
 /// Chromium version string, never by `command -v` alone. An install
 /// that leaves a snap stub behind reports failure honestly instead
-/// of pretending the browser works.
+/// of pretending the browser works. The install itself comes from
+/// the saiarcot895/chromium-beta PPA, which publishes a real arm64
+/// `chromium-browser` for jammy (device-proven 2026-12-04:
+/// 1:107.0.5304.62); a plain `apt-get install` is never offered,
+/// because it can only ever install the stub again.
 class GuestBrowserService extends GetxService {
   GuestBrowserService({
     GuestShellFn? guestShell,
@@ -146,11 +150,15 @@ class GuestBrowserService extends GetxService {
     HttpGetFn? httpGet,
     int cdpPort = 9222,
     String cdpHost = '127.0.0.1',
+    Duration installPollInterval = const Duration(seconds: 5),
+    int installPollMaxAttempts = 180,
   })  : _guestShell = guestShell ?? _defaultGuestShell,
         _connectSocket = connectSocket ?? WebSocket.connect,
         _httpGet = httpGet ?? _defaultHttpGet,
         _cdpPort = cdpPort,
-        _cdpHost = cdpHost;
+        _cdpHost = cdpHost,
+        _installPollInterval = installPollInterval,
+        _installPollMaxAttempts = installPollMaxAttempts;
 
   static Future<String> _defaultGuestShell(
     String command, {
@@ -172,11 +180,11 @@ class GuestBrowserService extends GetxService {
   /// The DevTools HTTP port Chromium listens on, in the guest.
   static const int defaultCdpPort = 9222;
 
-  /// Candidate browser binaries, in preference order. The apt
-  /// package is `chromium-browser` (probe 2026-12-04: candidate
-  /// 1:85.0.4183.83-0ubuntu2, jammy-updates/universe arm64).
-  /// google-chrome-stable is NOT in the guest's lists (jammy arm64)
-  /// and the Chrome .deb is amd64 — never used here.
+  /// Candidate browser binaries, in preference order. The package
+  /// is `chromium-browser` from the saiarcot895/chromium-beta PPA
+  /// (real arm64 binary; the stock jammy package is only a snap
+  /// wrapper). google-chrome-stable is NOT in the guest's lists
+  /// (jammy arm64) and the Chrome .deb is amd64 — never used here.
   static const List<String> chromeBinaries = [
     'chromium-browser',
     'chromium',
@@ -184,25 +192,49 @@ class GuestBrowserService extends GetxService {
     'google-chrome',
   ];
 
+  /// Where the PPA installer script, its log, and its exit-code
+  /// marker live in the guest. The install runs detached (it takes
+  /// ~10 minutes, far beyond the guestShell cap), so the done
+  /// marker is how the poll knows it finished.
+  static const String installScriptPath =
+      '/home/agent/install-chromium.sh';
+  static const String installLogPath =
+      '/home/agent/.chrome-install.log';
+  static const String installDonePath =
+      '/home/agent/.chrome-install.done';
+
+  /// The PPA that publishes a real arm64 `chromium-browser` for
+  /// jammy. Verified in the guest 2026-12-04: candidate
+  /// 1:107.0.5304.62-0ubuntu1~ppa1~22.04.1, key fingerprint
+  /// 4B2F369E32D934F066ACB0C3F6C3EADDA7D08424.
+  static const String chromiumPpa = 'ppa:saiarcot895/chromium-beta';
+
   /// Milliseconds the page gets to settle after a navigation before
   /// the screenshot is taken.
   static const int navigateSettleMs = 600;
 
   /// How many times the CDP endpoint is polled while Chromium
-  /// starts, one second apart.
-  static const int cdpPollAttempts = 20;
+  /// starts, one second apart. Fresh --headless=new instances
+  /// usually answer in ~2 s, but DevTools starts are sometimes
+  /// much slower under proot (a running instance held the port
+  /// without answering for minutes, 2026-12-04) — 45 s costs
+  /// nothing when the server is fast, because the loop exits on
+  /// the first success.
+  static const int cdpPollAttempts = 45;
 
   final GuestShellFn _guestShell;
   final SocketConnector _connectSocket;
   final HttpGetFn _httpGet;
   final int _cdpPort;
   final String _cdpHost;
+  final Duration _installPollInterval;
+  final int _installPollMaxAttempts;
 
   /// True once Chromium's binary was proven to run (a real
   /// `--version` string, not a snap stub).
   final chromeInstalled = false.obs;
 
-  /// True while the apt install is running.
+  /// True while the PPA install is running.
   final installing = false.obs;
 
   /// The install's status line, and the honest failure reason when
@@ -267,26 +299,77 @@ class GuestBrowserService extends GetxService {
     return false;
   }
 
-  /// Installs Chromium from apt and proves the result by running
-  /// the binary. The probe said no `apt-get update` is needed (the
-  /// candidate is already in the lists). Returns false — with
-  /// [installMessage] saying why — when apt fails OR when the
-  /// install leaves a binary that does not run (a snap stub).
+  /// Installs a real Chromium from the saiarcot895/chromium-beta
+  /// PPA and proves the result by running the binary. The stock
+  /// Ubuntu package is only a snap wrapper that cannot run under
+  /// proot (device-proven 2026-12-04), so a plain `apt-get install`
+  /// is never attempted: the PPA install replaces the stub, and a
+  /// proven stub is never re-offered as an install path.
+  ///
+  /// The full install takes ~10 minutes, far beyond the 120 s
+  /// guestShell cap, so it runs detached (nohup) and is polled
+  /// for its done marker; the probe afterwards is the proof.
+  /// Returns false — with [installMessage] saying why — when the
+  /// installer fails, when it is still running after the poll
+  /// budget, OR when the install leaves a binary that does not
+  /// run (a snap stub).
   Future<bool> installChrome() async {
     if (installing.value) return false;
     installing.value = true;
     installMessage.value = 'Installing Chromium…';
     try {
-      final result = _parseGuestResult(await _guestShell(
-        'DEBIAN_FRONTEND=noninteractive apt-get install -y '
-        'chromium-browser',
-        timeout: 120,
+      // Clear any stale marker/log from a previous attempt first,
+      // so the poll below can only see THIS run's marker.
+      await _guestShell('rm -f $installDonePath $installLogPath');
+      // The installer script, written with printf so the whole
+      // thing is one guestShell call (no heredoc through the pipe
+      // session). The subshell's `set -e` stops at the first
+      // failing step, so a failed PPA add can never fall through
+      // to an apt install of the stock snap stub.
+      final scriptLines = <String>[
+        '#!/bin/bash',
+        'export DEBIAN_FRONTEND=noninteractive',
+        'rm -f $installDonePath',
+        '( set -e',
+        '  command -v add-apt-repository >/dev/null 2>&1 || '
+            'apt-get install -y software-properties-common',
+        '  add-apt-repository -y $chromiumPpa',
+        '  apt-get install -y chromium-browser',
+        ') > $installLogPath 2>&1',
+        'echo \$? > $installDonePath',
+      ];
+      final write = _parseGuestResult(await _guestShell(
+        "printf '%s\\n' ${scriptLines.map((l) => "'$l'").join(' ')} "
+        '> $installScriptPath',
       ));
-      if (result.exitCode != 0) {
-        final firstLine = result.output.trim().split('\n').firstOrNull ??
-            'apt failed';
+      if (write.exitCode != 0) {
+        installMessage.value = 'Install failed: could not write the '
+            'installer script (exit ${write.exitCode})';
+        return false;
+      }
+      final launch = _parseGuestResult(await _guestShell(
+        'nohup bash $installScriptPath >/dev/null 2>&1 & echo started',
+      ));
+      if (launch.exitCode != 0) {
+        installMessage.value = 'Install failed: could not start the '
+            'installer (exit ${launch.exitCode})';
+        return false;
+      }
+      final code = await _pollInstallDone();
+      if (code == null) {
+        installMessage.value = 'Install is still running — the '
+            'installer keeps running in the guest; wait a few '
+            'minutes and tap Install again.';
+        return false;
+      }
+      if (code != 0) {
+        final tail = _parseGuestResult(await _guestShell(
+            'tail -1 $installLogPath 2>/dev/null'));
+        final reason = tail.output.trim().isEmpty
+            ? 'installer exit $code'
+            : tail.output.trim();
         installMessage.value =
-            'Install failed (apt exit ${result.exitCode}): $firstLine';
+            'Install failed (installer exit $code): $reason';
         return false;
       }
       final ok = await probeChromeInstalled();
@@ -301,6 +384,29 @@ class GuestBrowserService extends GetxService {
     } finally {
       installing.value = false;
     }
+  }
+
+  /// Polls for the detached installer's done marker and returns
+  /// its exit code, or null when the poll budget runs out. The
+  /// installer's log tail is shown as progress every ~30 s so
+  /// the UI does not sit on a bare "Installing…" for ten minutes.
+  Future<int?> _pollInstallDone() async {
+    for (var i = 0; i < _installPollMaxAttempts; i++) {
+      final marker = _parseGuestResult(
+          await _guestShell('cat $installDonePath 2>/dev/null'));
+      final code = int.tryParse(marker.output.trim());
+      if (code != null) return code;
+      if (i % 6 == 5) {
+        final tail = _parseGuestResult(await _guestShell(
+            'tail -1 $installLogPath 2>/dev/null'));
+        final line = tail.output.trim();
+        if (line.isNotEmpty) {
+          installMessage.value = 'Installing Chromium… $line';
+        }
+      }
+      await Future.delayed(_installPollInterval);
+    }
+    return null;
   }
 
   /// Prepares the Browser pane: proves Chromium is installed (once),

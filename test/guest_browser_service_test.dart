@@ -127,7 +127,7 @@ void main() {
         return 'exit=0\n/usr/bin/chromium-browser';
       }
       if (command.contains('--version')) {
-        return 'exit=0\nChromium 85.0.4183.83 Ubuntu';
+        return 'exit=0\nChromium 107.0.5304.62 Ubuntu';
       }
       return 'exit=0\n';
     }
@@ -166,44 +166,122 @@ void main() {
       expect(await service.probeChromeInstalled(), isFalse);
     });
 
-    test('install reports honestly when the binary still does not '
-        'run after apt', () async {
-      Future<String> aptThenStub(String command, {int timeout = 30}) async {
-        if (command.contains('apt-get install')) return 'exit=0\nDone';
-        return snapStubShell(command, timeout: timeout);
+    /// Fake shell for the PPA install flow: the installer script
+    /// is written (printf), launched detached (nohup), and polled
+    /// for its done marker; the probe then runs as usual. [marker]
+    /// is the installer's exit code the poll sees; [probe] is the
+    /// shell the probe runs against.
+    Future<String> Function(String command, {int timeout})
+        ppaInstallShell({
+      String marker = '0',
+      Future<String> Function(String, {int timeout})? probe,
+    }) {
+      final probeShell = probe ?? installedShell;
+      return (String command, {int timeout = 30}) async {
+        if (command.startsWith('rm -f /home/agent/.chrome-install')) {
+          return 'exit=0\n';
+        }
+        if (command.contains("printf '")) return 'exit=0\n';
+        if (command
+            .contains('nohup bash /home/agent/install-chromium.sh')) {
+          return 'exit=0\nstarted';
+        }
+        if (command.contains('cat /home/agent/.chrome-install.done')) {
+          return 'exit=0\n$marker';
+        }
+        if (command
+            .contains('tail -1 /home/agent/.chrome-install.log')) {
+          return 'exit=0\nE: Unable to fetch some archives';
+        }
+        return probeShell(command, timeout: timeout);
+      };
+    }
+
+    test('install succeeds when the PPA install works and the '
+        'binary runs', () async {
+      final service =
+          GuestBrowserService(guestShell: ppaInstallShell());
+      expect(await service.installChrome(), isTrue);
+      expect(service.chromeInstalled.value, isTrue);
+      expect(service.installMessage.value, isEmpty);
+    });
+
+    test('the installer adds the PPA before installing, and never '
+        'runs a plain foreground apt install', () async {
+      final seen = <String>[];
+      Future<String> recording(String command, {int timeout = 30}) async {
+        seen.add(command);
+        return ppaInstallShell()(command, timeout: timeout);
       }
 
-      final service = GuestBrowserService(guestShell: aptThenStub);
+      final service = GuestBrowserService(guestShell: recording);
+      expect(await service.installChrome(), isTrue);
+      final scriptCmd = seen.firstWhere((c) => c.contains("printf '"));
+      expect(scriptCmd, contains('ppa:saiarcot895/chromium-beta'));
+      expect(
+        scriptCmd.indexOf('add-apt-repository'),
+        lessThan(scriptCmd.indexOf('apt-get install -y chromium-browser')),
+      );
+      // The install comes from the PPA, never a plain foreground
+      // apt install (which can only ever install the snap stub)
+      // and never an amd64 .deb.
+      expect(
+        seen.where((c) => c.startsWith(
+            'DEBIAN_FRONTEND=noninteractive apt-get install')),
+        isEmpty,
+      );
+      expect(scriptCmd, isNot(contains('.deb')));
+    });
+
+    test('install reports honestly when the binary still does not '
+        'run after the PPA install', () async {
+      final service = GuestBrowserService(
+        guestShell: ppaInstallShell(probe: snapStubShell),
+      );
       expect(await service.installChrome(), isFalse);
       expect(service.installMessage.value, contains('snap stub'));
       expect(service.chromeInstalled.value, isFalse);
     });
 
-    test('install succeeds when apt works and the binary runs', () async {
-      Future<String> aptThenReal(String command, {int timeout = 30}) async {
-        if (command.contains('apt-get install')) return 'exit=0\nDone';
-        return installedShell(command, timeout: timeout);
-      }
-
-      final service = GuestBrowserService(guestShell: aptThenReal);
-      expect(await service.installChrome(), isTrue);
-      expect(service.chromeInstalled.value, isTrue);
-      expect(service.installMessage.value, isEmpty);
-      // The install uses the apt package, never the amd64 .deb.
-      expect(service.installMessage.value, isEmpty);
+    test('install fails honestly when the installer exits '
+        'non-zero', () async {
+      final service = GuestBrowserService(
+        guestShell: ppaInstallShell(marker: '100'),
+      );
+      expect(await service.installChrome(), isFalse);
+      expect(service.installMessage.value, contains('installer exit 100'));
+      expect(service.installMessage.value,
+          contains('Unable to fetch some archives'));
     });
 
-    test('install fails honestly when apt fails', () async {
-      Future<String> aptFails(String command, {int timeout = 30}) async {
-        if (command.contains('apt-get install')) {
-          return 'exit=100\nE: Unable to fetch some archives';
+    test('install gives up honestly when the done marker never '
+        'appears', () async {
+      Future<String> neverDone(String command, {int timeout = 30}) async {
+        if (command.contains('cat /home/agent/.chrome-install.done')) {
+          return 'exit=1\n';
         }
-        return installedShell(command, timeout: timeout);
+        return ppaInstallShell()(command, timeout: timeout);
       }
 
-      final service = GuestBrowserService(guestShell: aptFails);
+      final service = GuestBrowserService(
+        guestShell: neverDone,
+        installPollInterval: Duration.zero,
+        installPollMaxAttempts: 3,
+      );
       expect(await service.installChrome(), isFalse);
-      expect(service.installMessage.value, contains('apt exit 100'));
+      expect(service.installMessage.value, contains('still running'));
+    });
+
+    test('install fails honestly when the installer script cannot '
+        'be written', () async {
+      Future<String> writeFails(String command, {int timeout = 30}) async {
+        if (command.contains("printf '")) return 'exit=1\n';
+        return ppaInstallShell()(command, timeout: timeout);
+      }
+
+      final service = GuestBrowserService(guestShell: writeFails);
+      expect(await service.installChrome(), isFalse);
+      expect(service.installMessage.value, contains('could not write'));
     });
   });
 
