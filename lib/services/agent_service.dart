@@ -1024,6 +1024,12 @@ class AgentService extends GetxService {
         }
       }
       var call = _parseToolCall(replyText);
+      // Fill a missing path from the plan's single file before
+      // validation (see fillMissingPathFromEditTarget): a write/share
+      // call naming no file at all is the plan's own file, not a
+      // missing argument — validating first would burn the step's one
+      // retry on a call the harness could have completed.
+      if (call != null) fillMissingPathFromEditTarget(call, editTarget);
       // Validate the arguments before executing: a call missing a
       // required argument (live proof 2026-12-03: every tool call in
       // chat b405973a had an empty path/command) must never run as a
@@ -1066,6 +1072,11 @@ class AgentService extends GetxService {
           maxTokens: stepReplyMaxTokens,
         );
         final retryCall = _parseToolCall(retryReply.text);
+        if (retryCall != null) {
+          // Same fill as the first attempt: the retry may fix one
+          // missing argument while dropping the path.
+          fillMissingPathFromEditTarget(retryCall, editTarget);
+        }
         if (retryCall != null &&
             missingToolArgs(retryCall, exampleFile: editTarget) == null) {
           replyText = retryReply.text;
@@ -2043,7 +2054,8 @@ class AgentService extends GetxService {
       (_delimitedToolName(text) != null &&
           !text.contains('"tool"') &&
           !text.contains('"action"') &&
-          !text.contains('"tool_name"'));
+          !text.contains('"tool_name"') &&
+          !text.contains('"tool_call"'));
 
   /// True when a delimited call ([parseDelimitedToolCall]) was cut
   /// off mid-write: the opening brace never closes, an array never
@@ -2334,14 +2346,15 @@ class AgentService extends GetxService {
   }
 
   /// The tool name named in a raw model reply, when it can be read
-  /// (`"tool": "guestWriteDocx"` — also `"action"` and `"tool_name"`
-  /// forms, and the local model's delimited `name{...}` form below),
-  /// or null when the reply names none. The raw reply may be
-  /// unparseable JSON, so this is a plain regex over the text, not a
-  /// parse. Pure, so tests can assert the name is found.
+  /// (`"tool": "guestWriteDocx"` — also `"action"`, `"tool_name"`
+  /// and `"tool_call"` forms, and the local model's delimited
+  /// `name{...}` form below), or null when the reply names none. The
+  /// raw reply may be unparseable JSON, so this is a plain regex over
+  /// the text, not a parse. Pure, so tests can assert the name is found.
   static String? toolNameFromRaw(String reply) {
-    final match = RegExp(r'"(?:tool|action|tool_name)"\s*:\s*"([^"]+)"')
-        .firstMatch(reply);
+    final match =
+        RegExp(r'"(?:tool|action|tool_name|tool_call)"\s*:\s*"([^"]+)"')
+            .firstMatch(reply);
     final name = match?.group(1);
     if (name != null && name.isNotEmpty) return name;
     return _delimitedToolName(reply);
@@ -2364,20 +2377,27 @@ class AgentService extends GetxService {
   bool _looksLikeToolCall(String reply) => looksLikeToolCall(reply);
 
   /// True when the reply visibly tried to call a tool: the JSON
-  /// forms (`"tool"` / `"action"` / `"tool_name"`), or the local
-  /// model's delimited form — its `<tool_call|>` terminator, its
-  /// `<|"|>` quote delimiter, or a registry tool name followed by
-  /// `{`. Pure, so tests can assert the detection.
+  /// forms (`"tool"` / `"action"` / `"tool_name"` / `"tool_call"`),
+  /// or the local model's delimited form — its `<tool_call|>`
+  /// terminator, its `<|"|>` quote delimiter, or a registry tool name
+  /// followed by `{`. Pure, so tests can assert the detection.
   ///
   /// Live proof 2026-12-03: a long guestWriteDocx reply arrived as
   /// `guestWriteDocx{path:<|"|>...<|"|>,...}<tool_call|>` — no
   /// `"tool"` key anywhere — so the old detection missed it
   /// entirely: no log, no retry, no escalation, and the raw reply
   /// became the final answer.
+  ///
+  /// Live proof 2026-12-04, chat d498babf: the same silence for a
+  /// JSON `{"tool_call": "guestWriteDocx", "parameters": {...}}`
+  /// reply — the substring `'"tool"'` (with closing quote) is not in
+  /// `"tool_call"`, so detection returned false, nothing was logged
+  /// and the run stored the raw reply as its final answer.
   static bool looksLikeToolCall(String reply) =>
       reply.contains('"tool"') ||
       reply.contains('"action"') ||
       reply.contains('"tool_name"') ||
+      reply.contains('"tool_call"') ||
       reply.contains('<tool_call|>') ||
       reply.contains('<|"|>') ||
       _delimitedToolName(reply) != null;
@@ -2429,6 +2449,22 @@ class AgentService extends GetxService {
         flat.addAll(Map<String, dynamic>.from(envelope));
       }
       flat.remove(key);
+    }
+    // A `tool_call` key names the tool exactly like `tool` does
+    // (live proof 2026-12-04, chat d498babf: Gemma emitted
+    // {"tool_call": "guestWriteDocx", "parameters": {...}}):
+    // promote it so the rest of this seam — the file alias, the
+    // content alias, validation, execution — sees a plain `tool`
+    // name. The JSON parser flattens this form before normalize
+    // runs, so this is belt-and-braces for any other path that
+    // yields the key. A `tool`/`action` already present wins.
+    final toolCall = flat['tool_call'];
+    if (toolCall is String && toolCall.trim().isNotEmpty) {
+      final tool = flat['tool'];
+      if (tool == null || (tool is String && tool.trim().isEmpty)) {
+        flat['tool'] = toolCall;
+      }
+      flat.remove('tool_call');
     }
     final file = flat['file'];
     if (file is String && file.trim().isNotEmpty) {
@@ -2493,23 +2529,30 @@ class AgentService extends GetxService {
             if (decoded is Map<String, dynamic>) {
               final tool = decoded['tool'] ?? decoded['action'];
               if (tool is String && tool.isNotEmpty) return decoded;
-              // Some models emit {"tool_name": ..., "tool_args": {...}}:
-              // accept it and flatten the args, so executeTool sees
-              // top-level keys like 'path' exactly as with 'tool'.
-              // Live proof 2026-12-04: Gemma emits the FLAT form —
-              // {"tool_name": "guestShell", "command": "..."} with no
-              // tool_args object — and the old code dropped every
-              // top-level sibling arg, so the call reached
-              // executeTool as guestShell "" and failed with missing
-              // required arguments. Copy EVERY top-level key except
-              // tool_name/tool_args into the flat map, then overlay
-              // tool_args if present (nested wins on conflict), so
-              // flat, nested, and mixed forms all work on one path.
-              final toolName = decoded['tool_name'];
+              // Some models emit {"tool_name": ..., "tool_args": {...}}
+              // — and some {"tool_call": ..., "parameters": {...}}
+              // (live proof 2026-12-04, chat d498babf: Gemma emitted
+              // exactly that shape, and the old code dropped the call
+              // entirely because neither "tool" nor "tool_name"
+              // matched). Accept both and flatten the args, so
+              // executeTool sees top-level keys like 'path' exactly
+              // as with 'tool'. Live proof 2026-12-04: Gemma emits
+              // the FLAT form — {"tool_name": "guestShell",
+              // "command": "..."} with no tool_args object — and the
+              // old code dropped every top-level sibling arg, so the
+              // call reached executeTool as guestShell "" and failed
+              // with missing required arguments. Copy EVERY top-level
+              // key except tool_name/tool_call/tool_args into the flat
+              // map, then overlay tool_args if present (nested wins
+              // on conflict), so flat, nested, and mixed forms all
+              // work on one path.
+              final toolName =
+                  decoded['tool_name'] ?? decoded['tool_call'];
               if (toolName is String && toolName.isNotEmpty) {
                 final flat = <String, dynamic>{'tool': toolName};
                 for (final entry in decoded.entries) {
                   if (entry.key == 'tool_name' ||
+                      entry.key == 'tool_call' ||
                       entry.key == 'tool_args') {
                     continue;
                   }
@@ -3830,6 +3873,47 @@ class AgentService extends GetxService {
     final path = call['path'];
     if (path is! String || path.isEmpty) return false;
     if (_baseName(path) == _baseName(editTarget)) return false;
+    call['path'] = editTarget;
+    return true;
+  }
+
+  /// Fills a tool call's missing `path` from the file the user asked
+  /// to edit, when that file is the plan's single file. Live proof
+  /// 2026-12-04, chat d498babf: the plan's write step called
+  /// guestWriteDocx with only `content` and no `path`, so even a
+  /// parsed call failed missing-args validation — while the loop
+  /// already knew the file (the plan's edit target, random_info.docx).
+  /// Called BEFORE missing-args validation, so a filled call
+  /// validates and executes instead of burning the step's one retry.
+  ///
+  /// Boundary — fill is NOT rewrite: [rewriteWriteCallPath] never
+  /// touches guestShare/guestRead because REWRITING a present path
+  /// could redirect a share or read the user directed elsewhere.
+  /// Filling only supplies a path when the model supplied NONE
+  /// (absent or empty), so there is nothing to redirect: a pathless
+  /// share in a single-file plan can only mean that file — the same
+  /// file the plan writes — so guestShare is filled too. guestRead
+  /// stays out: the read is what establishes the content, and a
+  /// pathless read is left to the missing-args retry so the model
+  /// names the file it wants to read instead of the harness assuming
+  /// the edit target is the read source. A present path is never
+  /// overwritten, and nothing is filled when [editTarget] is null or
+  /// empty (no single file: the plan names none, or more than one) —
+  /// then the missing-args retry, with the registry example, is the
+  /// recovery path. Pure apart from the in-place map write, so tests
+  /// can assert the executed call.
+  static bool fillMissingPathFromEditTarget(
+      Map<String, dynamic> call, String? editTarget) {
+    if (editTarget == null || editTarget.isEmpty) return false;
+    final name =
+        '${call['tool'] ?? call['action'] ?? call['tool_call'] ?? ''}';
+    if (name != 'guestWriteDocx' &&
+        name != 'guestWrite' &&
+        name != 'guestShare') {
+      return false;
+    }
+    final path = call['path'];
+    if (path is String && path.trim().isNotEmpty) return false;
     call['path'] = editTarget;
     return true;
   }

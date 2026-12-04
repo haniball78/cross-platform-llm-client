@@ -391,56 +391,72 @@ void main() {
     const request = 'Edit notes.docx into a short report about AI then '
         'share it with me';
 
-    test('an empty path is retried once with explicit fields, then '
-        'the file is written', () async {
+    // A request naming TWO files has no single edit target, so the
+    // path fill cannot apply: the missing-args retry is the recovery
+    // path there (2026-12-04, fix cycle #2).
+    const requestTwoFiles =
+        'Edit notes.docx and final.docx into short reports then share '
+        'them with me';
+
+    test('an empty path is filled from the edit target and the file '
+        'is written (2026-12-04)', () async {
+      // Behaviour change, fix cycle #2: an empty path in a
+      // single-file edit plan is no longer a missing argument — the
+      // fill (fillMissingPathFromEditTarget) completes it from the
+      // edit target BEFORE validation, so the write executes on the
+      // first attempt and no retry is ever sent. The missing-args
+      // retry with the registry example is the fallback only when
+      // there is no single-file target; that case is covered by the
+      // multi-file test in agent_toolcall_shape_test.dart.
       final (:result, :prompts) = await runLoop([
         planJson,
         '{"tool":"guestRead","path":"notes.docx"}',
         emptyWrite,
-        validWrite,
         '{"tool":"guestShare","path":"notes.docx"}',
         'Done.',
       ], request: request);
       expect(result.hitLimit, isFalse);
       expect(result.finalText, contains('Done'));
-      // The write step ran: the tool line is in the run.
+      // The write step ran on the filled path, on the first attempt:
+      // the tool line names notes.docx, the write succeeded.
       expect(result.toolUses.join('\n'), contains('guestWriteDocx'));
+      expect(result.toolUses.join('\n'),
+          contains('guestWriteDocx "notes.docx"'));
       expect(result.toolUses.join('\n'), contains('wrote 1034'));
-      // The retry prompt restated the required field explicitly,
-      // naming the file the user asked to edit.
+      // No missing-args retry was ever sent, and no step retry
+      // either: the fill completed the call before validation.
       expect(
-        prompts.any((p) =>
-            p.contains('missing required arguments') &&
-            p.contains('path (the file name, e.g. notes.docx)')),
-        isTrue,
+        prompts.any((p) => p.contains('missing required arguments')),
+        isFalse,
       );
-      // The parse-level retry fixed it before the step machinery:
-      // no step-failure retry line for the write step.
       expect(result.toolUses.join('\n'), isNot(contains('retrying')));
       // The step prompt no longer names the target file: that
       // sentence was a prompt duplicate of the code rule, removed
       // 2026-12-03 (architecture cycle). The enforcement lives in
-      // code — rewriteWriteCallPath rewrites the path at execution
-      // time, and the validation retry above names the file — and
-      // the write still lands on notes.docx, proven by 'wrote 1034'.
+      // code — the fill above, and rewriteWriteCallPath at execution
+      // time — and the write still lands on notes.docx, proven by
+      // 'wrote 1034'.
       expect(
         prompts.any((p) => p.contains(
             'The file for this step is "notes.docx"')),
         isFalse,
       );
-      // Probe, step 1, step 2, invalid-args retry, step 3, plan-done.
-      expect(prompts.length, 6);
+      // Probe, step 1, step 2, step 3, plan-done.
+      expect(prompts.length, 5);
     });
 
     test('still empty after the retry: the step fails honestly, the '
         'doomed call never runs', () async {
+      // Two-file request on purpose: with no single edit target the
+      // fill cannot apply, so the empty path is still a missing
+      // argument and the retry path is exercised (2026-12-04).
       final (:result, :prompts) = await runLoop([
         planJson,
         '{"tool":"guestRead","path":"notes.docx"}',
         emptyWrite,
         emptyWrite,
         'Done.',
-      ], request: request);
+      ], request: requestTwoFiles);
       expect(result.hitLimit, isFalse);
       expect(result.finalText, 'Done.');
       // The write never executed: no write success in the run.
@@ -488,13 +504,16 @@ void main() {
           '{"goal": "Write a short report", "steps": [{"id": 1, '
           '"title": "Write the report", "doneWhen": "report written", '
           '"toolHint": "guestWriteDocx"}]}';
+      // Two-file request on purpose: with no single edit target the
+      // fill cannot apply, so the empty-path writes actually fail and
+      // the plan ends all-failed (2026-12-04).
       final (:result, :prompts) = await runLoop([
         oneStepPlan,
         emptyWrite,
         emptyWrite,
         emptyWrite,
         oneStepPlan,
-      ], request: request);
+      ], request: requestTwoFiles);
       expect(result.hitLimit, isFalse);
       expect(result.finalText, contains('tried these steps already'));
       expect(result.finalText, isNot(contains('{"goal"')));
