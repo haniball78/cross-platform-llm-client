@@ -692,6 +692,29 @@ void main() {
       expect(await service.goForward(), 'Nothing to go forward to');
     });
 
+    test('goBack refreshes the pane URL from the live page', () async {
+      // The address bar follows currentUrl, which goBack never
+      // refreshed — after a history navigation it kept showing the
+      // last navigated URL. The fake starts on about:blank; the
+      // page-info override names the page history landed on.
+      final service = makeService();
+      await service.ensureStarted();
+      expect(service.currentUrl.value, 'about:blank');
+      server.pageInfoOverride = '{"url":"https://iana.org/","text":""}';
+      expect(await service.goBack(), 'Went back');
+      expect(service.currentUrl.value, 'https://iana.org/');
+    });
+
+    test('goForward refreshes the pane URL from the live page',
+        () async {
+      final service = makeService();
+      await service.ensureStarted();
+      expect(service.currentUrl.value, 'about:blank');
+      server.pageInfoOverride = '{"url":"https://iana.org/","text":""}';
+      expect(await service.goForward(), 'Went forward');
+      expect(service.currentUrl.value, 'https://iana.org/');
+    });
+
     test('goBack fails honestly when the page answers with a CDP '
         'error', () async {
       // The device-proof shape: -32601 Method not found, the
@@ -716,6 +739,7 @@ void main() {
       expect(names, isNot(contains('guestBrowserScroll')));
       expect(names, isNot(contains('guestBrowserDump')));
       expect(names, isNot(contains('guestBrowserBack')));
+      expect(names, isNot(contains('guestBrowserForward')));
     });
 
     test('shown when the browser is ready', () {
@@ -728,6 +752,7 @@ void main() {
       expect(names, contains('guestBrowserScroll'));
       expect(names, contains('guestBrowserDump'));
       expect(names, contains('guestBrowserBack'));
+      expect(names, contains('guestBrowserForward'));
       // The screenshot stays hidden for a text-only model even
       // with the browser running: it needs the vision gate too.
       expect(names, isNot(contains('guestBrowserScreenshot')));
@@ -751,6 +776,7 @@ void main() {
         'guestBrowserScroll',
         'guestBrowserDump',
         'guestBrowserBack',
+        'guestBrowserForward',
       ]);
     });
 
@@ -781,6 +807,7 @@ void main() {
           'guestBrowserScroll',
           'guestBrowserDump',
           'guestBrowserBack',
+          'guestBrowserForward',
           'guestBrowserScreenshot',
           'remember',
           'guestDownload',
@@ -870,6 +897,7 @@ void main() {
         'guestBrowserScroll',
         'guestBrowserDump',
         'guestBrowserBack',
+        'guestBrowserForward',
         'guestBrowserScreenshot',
       ]) {
         final result = await service.executeTool(
@@ -993,8 +1021,8 @@ void main() {
       );
     });
 
-    test('click, type, scroll, dump and back run through the service',
-        () async {
+    test('click, type, scroll, dump, back and forward run through '
+        'the service', () async {
       await startedBrowser();
       const avail =
           ToolAvailability(guestReady: true, browserReady: true);
@@ -1030,6 +1058,13 @@ void main() {
           availability: avail,
         ),
         'Went back',
+      );
+      expect(
+        await service.executeTool(
+          {'tool': 'guestBrowserForward'},
+          availability: avail,
+        ),
+        'Went forward',
       );
     });
 

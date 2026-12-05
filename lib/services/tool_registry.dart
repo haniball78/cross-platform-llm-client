@@ -349,6 +349,13 @@ class ToolRegistry {
       need: ToolNeed.browserReady,
     ),
     ToolDefinition(
+      name: 'guestBrowserForward',
+      description: 'goes forward in the in-app browser history',
+      example: '{"tool":"guestBrowserForward"}',
+      keywords: ['browser', 'web', 'forward'],
+      need: ToolNeed.browserReady,
+    ),
+    ToolDefinition(
       name: 'guestBrowserScreenshot',
       description: 'shows you the in-app browser page as a picture '
           '(768×480) — a SECOND option, not the default: use the '

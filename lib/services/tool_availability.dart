@@ -37,7 +37,7 @@ class ToolAvailability {
   /// The in-app browser is running: Chromium installed AND its
   /// DevTools endpoint answers (guestBrowserNavigate /
   /// guestBrowserClick / guestBrowserType / guestBrowserScroll /
-  /// guestBrowserDump / guestBrowserBack).
+  /// guestBrowserDump / guestBrowserBack / guestBrowserForward).
   final bool browserReady;
 
   /// Chromium is proven installed (the binary answered `--version`),
@@ -122,6 +122,7 @@ class ToolAvailability {
         'guestBrowserScroll',
         'guestBrowserDump',
         'guestBrowserBack',
+        'guestBrowserForward',
       ]);
       // The screenshot is a second option for vision models only:
       // a text-only model must never be told it exists.

@@ -808,7 +808,18 @@ class GuestBrowserService extends GetxService {
         'expression': 'history.back()',
         'returnByValue': true,
       });
+      // History navigation commits asynchronously, so the live URL
+      // is read after the same settle navigate() waits — otherwise
+      // the pane keeps showing the old URL (the address bar
+      // follows currentUrl, which nothing else refreshes here). A
+      // failed read leaves the old label: never worse than today.
+      await Future<void>.delayed(
+          const Duration(milliseconds: navigateSettleMs));
       await refreshScreenshot();
+      final backInfo = await _currentPageInfo();
+      if (backInfo != null && backInfo.url.isNotEmpty) {
+        currentUrl.value = backInfo.url;
+      }
       return 'Went back';
     } on CdpException catch (e) {
       return 'Browser back failed: ${e.message}';
@@ -837,7 +848,16 @@ class GuestBrowserService extends GetxService {
         'expression': 'history.forward()',
         'returnByValue': true,
       });
+      // Same settle + live-URL read as goBack: history navigation
+      // commits asynchronously, and the pane label follows
+      // currentUrl.
+      await Future<void>.delayed(
+          const Duration(milliseconds: navigateSettleMs));
       await refreshScreenshot();
+      final forwardInfo = await _currentPageInfo();
+      if (forwardInfo != null && forwardInfo.url.isNotEmpty) {
+        currentUrl.value = forwardInfo.url;
+      }
       return 'Went forward';
     } on CdpException catch (e) {
       return 'Browser forward failed: ${e.message}';

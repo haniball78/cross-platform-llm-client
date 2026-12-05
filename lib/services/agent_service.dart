@@ -1351,17 +1351,20 @@ class AgentService extends GetxService {
           ..addAll(merged);
         _retainedDumpUrl = url;
       }
-      // A navigate to a different page, or going back, invalidates
-      // the retained dump: its coordinates belong to the old page.
-      // A failed navigate (result not starting with 'Opened ')
-      // leaves it alone — the browser never left the page — and a
-      // back with no history ('Nothing to go back to') changes
-      // nothing either.
+      // A navigate to a different page, or going back or forward,
+      // invalidates the retained dump: its coordinates belong to
+      // the old page. A failed navigate (result not starting with
+      // 'Opened ') leaves it alone — the browser never left the
+      // page — and a back/forward with no history ('Nothing to go
+      // back/forward to') changes nothing either.
       if (_retainedDumpUrl != null &&
           ((name == 'guestBrowserNavigate' &&
                   result.startsWith('Opened ')) ||
-              (name == 'guestBrowserBack' && result == 'Went back'))) {
+              (name == 'guestBrowserBack' && result == 'Went back') ||
+              (name == 'guestBrowserForward' &&
+                  result == 'Went forward'))) {
         final leftPage = name == 'guestBrowserBack' ||
+            name == 'guestBrowserForward' ||
             result.substring('Opened '.length).split(' ').first !=
                 _retainedDumpUrl;
         if (leftPage) {
@@ -1380,7 +1383,8 @@ class AgentService extends GetxService {
               result.startsWith('Clicked ')) ||
           (name == 'guestBrowserNavigate' &&
               result.startsWith('Opened ')) ||
-          (name == 'guestBrowserBack' && result == 'Went back')) {
+          (name == 'guestBrowserBack' && result == 'Went back') ||
+          (name == 'guestBrowserForward' && result == 'Went forward')) {
         _clearPendingScreenshot();
       }
       // Phase 5 — the visible tool line carries ONLY the normalized
@@ -3096,6 +3100,7 @@ class AgentService extends GetxService {
       case 'guestBrowserScroll':
       case 'guestBrowserDump':
       case 'guestBrowserBack':
+      case 'guestBrowserForward':
       case 'guestBrowserScreenshot':
         if (!availability.browserReady) {
           // A stale snapshot (a retained plan, a hand-written call)
@@ -3418,6 +3423,14 @@ class AgentService extends GetxService {
                 'Browser to start it.';
           }
           return await backBrowser.goBack();
+        case 'guestBrowserForward':
+          final forwardBrowser = _browser;
+          if (forwardBrowser == null) {
+            return 'guestBrowserForward is not available — the in-app '
+                'browser is not running. Open the Terminal tab → '
+                'Browser to start it.';
+          }
+          return await forwardBrowser.goForward();
         case 'guestBrowserScreenshot':
           final shotBrowser = _browser;
           if (shotBrowser == null) {
