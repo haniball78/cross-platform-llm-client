@@ -121,6 +121,13 @@ class CliTools {
   /// the CLI output, or the tail of a successful run (capped at
   /// [maxOutputChars] — the final answer is at the end of a
   /// streamed run).
+  ///
+  /// The install-probe marker is checked FIRST, whatever the exit
+  /// code or envelope: the native agentGuestShell channel returns
+  /// "error: guest session died (exit=127)" + output instead of the
+  /// "exit=127\n<body>" envelope when the guest command exits
+  /// non-zero, so the marker can arrive with exit code -1 and the
+  /// exit-127 branch would never run.
   static String formatResult({
     required String tool,
     required String binary,
@@ -128,10 +135,9 @@ class CliTools {
   }) {
     final parsed = parseGuestResult(raw);
     final output = parsed.output;
-    if (parsed.exitCode == 127 &&
-        output
-            .split('\n')
-            .any((line) => line.trim() == notInstalledMarker)) {
+    if (output
+        .split('\n')
+        .any((line) => line.trim() == notInstalledMarker)) {
       return notInstalledMessage(tool, binary);
     }
     if (parsed.exitCode != 0) {

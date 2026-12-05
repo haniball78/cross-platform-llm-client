@@ -139,6 +139,32 @@ void main() {
       expect(AgentPlan.looksFailed(out), isTrue);
     });
 
+    test('the install probe turns into the honest not-installed '
+        'message even when the native channel drops the envelope',
+        () {
+      // Device shape (test #9): agentGuestShell returns
+      // "error: guest session died (exit=127)" + output instead of
+      // the "exit=127\n<body>" envelope, so the marker arrives
+      // with exit code -1.
+      final out = CliTools.formatResult(
+          tool: 'opencodeRun',
+          binary: 'opencode',
+          raw: 'error: guest session died (exit=127)\n'
+              '${CliTools.notInstalledMarker}');
+      expect(out, contains('opencodeRun failed'));
+      expect(out, contains('opencode is not installed'));
+      expect(AgentPlan.looksFailed(out), isTrue);
+    });
+
+    test('the marker is found wherever it sits in the output', () {
+      final out = CliTools.formatResult(
+          tool: 'claudeRun',
+          binary: 'claude',
+          raw: 'exit=127\nprobe noise\n${CliTools.notInstalledMarker}');
+      expect(out, contains('claude is not installed'));
+      expect(AgentPlan.looksFailed(out), isTrue);
+    });
+
     test('a non-zero exit is a failure with the tail of the output',
         () {
       final out = CliTools.formatResult(

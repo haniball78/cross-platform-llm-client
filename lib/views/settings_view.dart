@@ -186,6 +186,11 @@ class SettingsView extends GetView<SettingsController> {
                 title: 'CLI tools',
                 value: _cliToolsSummary(),
                 builder: (ctx) => _buildCliToolsPage(ctx),
+                // The page reads no observables (plain text
+                // controllers only) — an Obx around it throws the
+                // GetX "improper use" error, so it stays non-reactive
+                // like the System prompt page.
+                reactive: false,
               ),
             ]),
             const SectionHeader('Background tasks'),
