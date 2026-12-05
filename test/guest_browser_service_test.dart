@@ -75,6 +75,25 @@ void main() {
       final value = result['result']?['result']?['value'] as String?;
       expect(value, contains('"title":"Example"'));
     });
+
+    test('events without a pending id go to onEvent', () async {
+      // Anything the server sends without an id is an event, not
+      // a reply — it must reach the handler instead of being
+      // dropped, so the service can hear Page.frameNavigated.
+      final client = await connectClient();
+      addTearDown(client.close);
+      final events = <Map<String, dynamic>>[];
+      client.onEvent = events.add;
+      server.pushEvent({
+        'method': 'Page.loadEventFired',
+        'params': {'timestamp': 1},
+      });
+      for (var i = 0; i < 100 && events.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(events.length, 1);
+      expect(events.single['method'], 'Page.loadEventFired');
+    });
   });
 
   group('GuestBrowserService — pure helpers', () {
@@ -468,6 +487,22 @@ void main() {
       expect(presses[1]['params']['type'], 'mouseReleased');
     });
 
+    test('a click pays no page-info read', () async {
+      // The pane URL now follows Page.frameNavigated events, so
+      // click() needs no settle and no Runtime.evaluate: a click
+      // that only presses a button costs exactly the two mouse
+      // events plus the screenshot refresh.
+      final service = makeService();
+      await service.ensureStarted();
+      server.received.clear();
+      expect(await service.click(120, 300), 'Clicked (120, 300)');
+      final methods =
+          server.received.map((m) => m['method']).toList();
+      expect(methods, contains('Input.dispatchMouseEvent'));
+      expect(methods, contains('Page.captureScreenshot'));
+      expect(methods, isNot(contains('Runtime.evaluate')));
+    });
+
     test('typeText sends Input.insertText', () async {
       final service = makeService();
       await service.ensureStarted();
@@ -713,6 +748,83 @@ void main() {
       server.pageInfoOverride = '{"url":"https://iana.org/","text":""}';
       expect(await service.goForward(), 'Went forward');
       expect(service.currentUrl.value, 'https://iana.org/');
+    });
+
+    test('a Page.frameNavigated event refreshes the pane URL',
+        () async {
+      // A link click navigates without a service call, so the
+      // pane label can only follow the live URL if the service
+      // hears the navigation. Page.enable is already on, so
+      // Chromium sends Page.frameNavigated for every main-frame
+      // commit — the service updates currentUrl from it, with
+      // no settle and no extra evaluate per click.
+      final service = makeService();
+      await service.ensureStarted();
+      expect(service.currentUrl.value, 'about:blank');
+      server.pushEvent({
+        'method': 'Page.frameNavigated',
+        'params': {
+          'frame': {'id': '1', 'url': 'https://iana.org/'},
+        },
+      });
+      // The event crosses the real loopback socket; poll briefly
+      // instead of asserting on a fixed sleep.
+      for (var i = 0;
+          i < 100 && service.currentUrl.value != 'https://iana.org/';
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(service.currentUrl.value, 'https://iana.org/');
+    });
+
+    test('a subframe navigation does not refresh the pane URL',
+        () async {
+      // An iframe navigating must not steal the address bar: only
+      // the main frame (no parentId) updates currentUrl.
+      final service = makeService();
+      await service.ensureStarted();
+      server.pushEvent({
+        'method': 'Page.frameNavigated',
+        'params': {
+          'frame': {
+            'id': '2',
+            'parentId': '1',
+            'url': 'https://ads.example.com/',
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(service.currentUrl.value, 'about:blank');
+    });
+
+    test('other CDP events do not refresh the pane URL', () async {
+      final service = makeService();
+      await service.ensureStarted();
+      server.pushEvent({
+        'method': 'Page.loadEventFired',
+        'params': {'timestamp': 1},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(service.currentUrl.value, 'about:blank');
+    });
+
+    test('a chrome-error navigation does not refresh the pane URL',
+        () async {
+      // A failed navigation keeps the target URL navigate()
+      // already set, instead of showing the error page's URL.
+      final service = makeService();
+      await service.ensureStarted();
+      server.pushEvent({
+        'method': 'Page.frameNavigated',
+        'params': {
+          'frame': {
+            'id': '1',
+            'url': 'chrome-error://chromewebdata/',
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(service.currentUrl.value, 'about:blank');
     });
 
     test('goBack fails honestly when the page answers with a CDP '

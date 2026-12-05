@@ -15,6 +15,17 @@ class FakeCdpServer {
   /// Every CDP call the client sent, in order.
   final List<Map<String, dynamic>> received = [];
 
+  /// The connected page WebSocket, when a client has upgraded it.
+  /// Tests push server→client CDP events (Page.frameNavigated)
+  /// through [pushEvent]; null means no client is connected.
+  WebSocket? _pageSocket;
+
+  /// Sends a server→client CDP event to the connected page
+  /// socket. No-op when no client is connected.
+  void pushEvent(Map<String, dynamic> event) {
+    _pageSocket?.add(jsonEncode(event));
+  }
+
   int get port => _server.port;
 
   /// A 1×1 transparent PNG, the canned screenshot.
@@ -135,6 +146,7 @@ class FakeCdpServer {
       } else if (path == '/devtools/page/1' &&
           WebSocketTransformer.isUpgradeRequest(request)) {
         final socket = await WebSocketTransformer.upgrade(request);
+        fake._pageSocket = socket;
         socket.listen((dynamic data) {
           final msg = jsonDecode(data as String) as Map<String, dynamic>;
           fake.received.add(msg);

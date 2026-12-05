@@ -52,6 +52,13 @@ class CdpClient {
   final Map<int, Completer<Map<String, dynamic>>> _pending = {};
   bool _closed = false;
 
+  /// Server→client CDP events (Page.frameNavigated and friends)
+  /// go here when set; null means events are ignored, as before.
+  /// The handler must never throw: a throw inside the socket
+  /// listener would fail the whole connection, so _onMessage
+  /// guards the call.
+  void Function(Map<String, dynamic> event)? onEvent;
+
   bool get isClosed => _closed;
 
   /// Sends one CDP call and awaits the reply with the same id.
@@ -92,8 +99,19 @@ class CdpClient {
       } else {
         completer.complete(decoded);
       }
+    } else {
+      // Anything without a pending id is an event: route it to
+      // the handler when one is set, guarded so a handler bug
+      // can never fail the socket.
+      final method = decoded['method'];
+      if (method is String) {
+        try {
+          onEvent?.call(decoded);
+        } catch (_) {
+          // A broken handler must not kill the connection.
+        }
+      }
     }
-    // Anything without a pending id is an event — ignored.
   }
 
   void _failAll(String reason) {
@@ -518,7 +536,9 @@ class GuestBrowserService extends GetxService {
       wsUrl ??= await _createPageTarget();
       if (wsUrl == null) return false;
       final socket = await _connectSocket(wsUrl);
-      _client = CdpClient(socket);
+      final client = CdpClient(socket);
+      client.onEvent = _onCdpEvent;
+      _client = client;
       await _client!.send('Page.enable');
       if (pageUrl != null && pageUrl.isNotEmpty) {
         currentUrl.value = pageUrl;
@@ -528,6 +548,30 @@ class GuestBrowserService extends GetxService {
       await _disconnect();
       return false;
     }
+  }
+
+  /// Keeps the pane address bar honest when the page navigates
+  /// without a service call — a link click, a JS navigation, a
+  /// redirect. Page.enable is already on, so Page.frameNavigated
+  /// arrives for every main-frame commit; only the main frame
+  /// (no parentId) updates currentUrl, and chrome-error pages
+  /// are skipped so a failed navigation keeps the target URL
+  /// navigate() already set. Costs nothing per click: no settle,
+  /// no extra evaluate — the event arrives exactly when the
+  /// navigation commits, which a cheap immediate re-read after
+  /// the click cannot see (the commit is asynchronous; that is
+  /// why goBack/goForward wait the settle first).
+  void _onCdpEvent(Map<String, dynamic> event) {
+    if (event['method'] != 'Page.frameNavigated') return;
+    final params = event['params'];
+    if (params is! Map<String, dynamic>) return;
+    final frame = params['frame'];
+    if (frame is! Map<String, dynamic>) return;
+    if (frame['parentId'] != null) return;
+    final url = frame['url'];
+    if (url is! String || url.isEmpty) return;
+    if (url.startsWith('chrome-error://')) return;
+    currentUrl.value = url;
   }
 
   /// Opens a fresh blank page target when the browser has none
