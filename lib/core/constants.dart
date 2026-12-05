@@ -76,6 +76,15 @@ class AppConstants {
   /// Set while a GGUF model runs on the GPU until its first reply succeeds;
   /// still set on the next load means the GPU crashed the app.
   static const String keyGgufGpuPending = 'gguf_gpu_pending';
+
+  /// The model filename the GGUF GPU-pending marker belongs to. Compared
+  /// for equality on the next load: a marker for a different model is
+  /// stale and ignored. Never a model-name check — any model can crash.
+  static const String keyGgufGpuPendingModel = 'gguf_gpu_pending_model';
+
+  /// The model filename the LiteRT GPU-pending marker belongs to.
+  /// Same role as [keyGgufGpuPendingModel], for the LiteRT runtime.
+  static const String keyLiteRtGpuPendingModel = 'litert_gpu_pending_model';
   static const String keyStopSequences = 'stop_sequences';
   static const String keyImageModelPath = 'image_model_path';
   static const String keyImageModelName = 'image_model_name';

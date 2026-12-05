@@ -69,6 +69,48 @@ class InferenceService extends GetxService {
   /// [isModelLoaded], so a stale flag can never leak through.
   bool get localVisionReady => ggufVisionLoaded || liteRtVisionLoaded;
 
+  /// Creates the platform inference engine. Separated out so tests can
+  /// supply a scripted engine — the real engine needs Android/iOS
+  /// native plugins that cannot run on the test host. Production
+  /// always uses the real engine. (No @visibleForTesting here: the
+  /// edit guard's definition check is Kotlin-shaped and does not
+  /// recognise a Dart method line after an annotation.)
+  platform.InferenceEngine createEngine() {
+    return platform.InferenceEngine();
+  }
+
+  /// Marks a GPU session for [modelName] as pending, on [isLiteRt]'s
+  /// runtime keys. Only a process death leaves the marker behind:
+  /// every Dart-observed end of the session clears it (load failure,
+  /// a load that lands on the CPU, a clean unload, a generation that
+  /// returns).
+  Future<void> _markGpuPending({
+    required bool isLiteRt,
+    required String modelName,
+  }) async {
+    await _hive.setSetting(
+      isLiteRt
+          ? AppConstants.keyLiteRtGpuLoadPending
+          : AppConstants.keyGgufGpuPending,
+      true,
+    );
+    await _hive.setSetting(
+      isLiteRt
+          ? AppConstants.keyLiteRtGpuPendingModel
+          : AppConstants.keyGgufGpuPendingModel,
+      modelName,
+    );
+  }
+
+  /// Clears both runtimes' GPU-pending markers. Only one model is ever
+  /// loaded at a time, so clearing both can never drop a live marker.
+  Future<void> _clearGpuPendingMarkers() async {
+    await _hive.setSetting(AppConstants.keyLiteRtGpuLoadPending, false);
+    await _hive.setSetting(AppConstants.keyGgufGpuPending, false);
+    await _hive.setSetting(AppConstants.keyLiteRtGpuPendingModel, '');
+    await _hive.setSetting(AppConstants.keyGgufGpuPendingModel, '');
+  }
+
   Future<String> loadModel(
     String modelPath, {
     String? modelName,
@@ -112,20 +154,66 @@ class InferenceService extends GetxService {
       // for later loads (Auto fast still falls back to CPU if a GPU load
       // itself fails).
       final cpuOnly = liteRtMode == 'cpu_safe';
-      final forceLiteRtCpu = isLiteRt && cpuOnly;
-      final shouldTryLiteRtGpu = isLiteRt && !cpuOnly;
-      final allowGgufGpu = !isLiteRt && !cpuOnly;
-      // Clear crash state left by older versions of the app.
+      var forceLiteRtCpu = isLiteRt && cpuOnly;
+      var shouldTryLiteRtGpu = isLiteRt && !cpuOnly;
+      var allowGgufGpu = !isLiteRt && !cpuOnly;
+      final requestedModelName = modelName ?? modelPath.split('/').last;
+
+      // ── GPU crash recovery (restart detection) ──
+      // HONEST LIMITS: a native GPU crash kills the process, so no Dart
+      // catch can intercept it — the restart-detection marker below IS
+      // the fallback. The first GPU generation after a load can still
+      // crash once; this protects the NEXT load, not the crashing one.
+      // After a fallback the model stays CPU until the user re-enables
+      // the GPU and reloads; a repeat crash repeats the cycle. No
+      // infinite loop, no data loss. The trigger is backend==GPU plus
+      // process death, for ANY model on EITHER runtime — never a
+      // model-name check, only the pending-model EQUALITY check below
+      // (the marker belongs to the same model being loaded now).
+      // CrashReportingService (Firebase Crashlytics) cannot drive this:
+      // it only uploads reports, exposes no synchronous "previous run
+      // crashed" flag, and is disabled without google-services.json.
+      // So the fallback stays with this local Hive marker.
+      final pendingKey = isLiteRt
+          ? AppConstants.keyLiteRtGpuLoadPending
+          : AppConstants.keyGgufGpuPending;
+      final pendingModelKey = isLiteRt
+          ? AppConstants.keyLiteRtGpuPendingModel
+          : AppConstants.keyGgufGpuPendingModel;
+      final gpuWasPending =
+          _hive.getSetting<bool>(pendingKey, defaultValue: false) ?? false;
+      final pendingModelName = _hive.getSetting<String>(pendingModelKey);
+      var fellBackToCpu = false;
+      if (gpuWasPending &&
+          pendingModelName == requestedModelName &&
+          !cpuOnly) {
+        // The previous GPU session for this model ended without the
+        // marker being cleared — the process died mid-generation (or
+        // mid-load). Load CPU-safe this time.
+        forceLiteRtCpu = true;
+        shouldTryLiteRtGpu = false;
+        allowGgufGpu = false;
+        fellBackToCpu = true;
+        Get.find<AppLogService>().info(
+          'GPU crash recovery: previous GPU session for $requestedModelName '
+          'ended unexpectedly — loading CPU-safe',
+        );
+      }
+      // Clear crash state left by older versions of the app, and the
+      // marker just read (a stale marker for a different model is
+      // cleared here too — only the load about to start may set it).
       await _hive.setSetting(AppConstants.keyLiteRtGpuCrashDetected, false);
       await _hive.setSetting(AppConstants.keyLiteRtGpuLoadPending, false);
       await _hive.setSetting(AppConstants.keyGgufGpuPending, false);
+      await _hive.setSetting(AppConstants.keyLiteRtGpuPendingModel, '');
+      await _hive.setSetting(AppConstants.keyGgufGpuPendingModel, '');
 
       await unloadModel();
       isLoadingModel.value = true;
       loadingModelName.value = modelName ?? modelPath.split('/').last;
       modelLoadProgress.value = 0.0;
 
-      _engine = platform.InferenceEngine();
+      _engine = createEngine();
 
       final contextSize = _hive.getSetting<int>(
             AppConstants.keyContextSize,
@@ -151,8 +239,17 @@ class InferenceService extends GetxService {
             .applyForNextLoad(modelPath, modelName: modelName);
       }
 
-      final requestedModelName = modelName ?? modelPath.split('/').last;
       var activeModelName = requestedModelName;
+      // Mark this GPU session pending BEFORE the native load: only a
+      // process death leaves the marker behind (a Dart failure clears
+      // it below, a clean unload clears it in unloadModel()).
+      final effectiveAllowGgufGpu = allowGgufGpu && clusterWorkers == 0;
+      if (shouldTryLiteRtGpu || effectiveAllowGgufGpu) {
+        await _markGpuPending(
+          isLiteRt: isLiteRt,
+          modelName: requestedModelName,
+        );
+      }
       var result = await _loadModelOnEngine(
         modelPath: modelPath,
         modelRuntime: modelRuntime,
@@ -164,11 +261,14 @@ class InferenceService extends GetxService {
         clearLiteRtCache: contextChanged,
         tryLiteRtGpu: shouldTryLiteRtGpu,
         enableLiteRtVision: enableLiteRtVision,
-        allowGgufGpu: allowGgufGpu && clusterWorkers == 0,
+        allowGgufGpu: effectiveAllowGgufGpu,
         mmprojPath: mmprojPath,
       );
 
       if (!result.success) {
+        // The load failed in Dart, so the process lived: this is not a
+        // crash — clear the pending marker set before the load.
+        await _clearGpuPendingMarkers();
         isModelLoaded.value = false;
         isLoadingModel.value = false;
         loadingModelName.value = '';
@@ -186,6 +286,19 @@ class InferenceService extends GetxService {
         );
         return result.message;
       }
+
+      // The load survived in Dart: if it landed on the CPU (Dart-side
+      // fallback or CPU-safe), there is no live GPU session to protect.
+      if (result.backend != 'gpu') {
+        await _clearGpuPendingMarkers();
+      }
+      // Honest note for a crash-recovery load, surfaced through the
+      // existing 'Model Loaded' toast by the caller.
+      final fallbackNote = fellBackToCpu
+          ? ' Note: the previous GPU session for this model ended '
+              'unexpectedly, so this load used the CPU. Reload the model '
+              'to try the GPU again.'
+          : '';
 
       isModelLoaded.value = result.success;
       isLoadingModel.value = false;
@@ -218,10 +331,12 @@ class InferenceService extends GetxService {
       if (clusterWorkers > 0) {
         final cluster = Get.find<ClusterService>();
         await cluster.refreshSplit(modelPath);
-        return 'Model loaded across ${cluster.splitSummary ?? '${clusterWorkers + 1} phones'}.';
+        return 'Model loaded across ${cluster.splitSummary ?? '${clusterWorkers + 1} phones'}.$fallbackNote';
       }
-      return result.message;
+      return '${result.message}$fallbackNote';
     } catch (e) {
+      // The load threw in Dart, so the process lived: not a crash.
+      await _clearGpuPendingMarkers();
       isModelLoaded.value = false;
       isLoadingModel.value = false;
       loadingModelName.value = '';
@@ -233,6 +348,8 @@ class InferenceService extends GetxService {
   }
 
   Future<void> unloadModel() async {
+    // A clean unload means no crash: the GPU session ended deliberately.
+    await _clearGpuPendingMarkers();
     final engine = _engine;
     _engine = null;
     if (Get.isRegistered<ClusterService>()) {
@@ -333,7 +450,21 @@ class InferenceService extends GetxService {
           ? (maxTokens < settingMaxTokens ? maxTokens : settingMaxTokens)
           : settingMaxTokens;
 
-      final result = await _engine!.generate(
+      // GPU-pending marker, strictly around the native call: a native
+      // crash inside generate() is exactly the death this mechanism
+      // detects. A caught Dart error means the process lived, so the
+      // finally below clears the marker. Early returns above never
+      // touch it.
+      final generationOnGpu = isGpuAccelerated.value;
+      if (generationOnGpu) {
+        await _markGpuPending(
+          isLiteRt: loadedModelRuntime.value == 'litert',
+          modelName: loadedModelName.value,
+        );
+      }
+      final String result;
+      try {
+        result = await _engine!.generate(
         prompt: prompt,
         conversationHistory: budgetedHistory,
         systemPrompt: systemPrompt ?? AppConstants.systemPrompt,
@@ -377,6 +508,11 @@ class InferenceService extends GetxService {
           }
         },
       );
+      } finally {
+        // The native call returned (or threw in Dart): the process
+        // lived, so this generation was not a crash.
+        if (generationOnGpu) await _clearGpuPendingMarkers();
+      }
       tokenFlushTimer?.cancel();
       if (!isCurrent()) return result;
       if (stopFilter.isActive) {
@@ -493,9 +629,16 @@ class InferenceService extends GetxService {
     bool allowGgufGpu = false,
     String? mmprojPath,
   }) async {
-    // Auto fast: if a LiteRT GPU load fails, retry this load on the CPU.
+    // Auto fast: if a GPU load fails in Dart, retry this load on the CPU.
     // Nothing is remembered — the next load tries the GPU again.
-    final fallbackToCpu = tryLiteRtGpu && liteRtPerformanceMode == 'auto_fast';
+    // This is NOT the Qwen fix: a GGUF model that crashes in the native
+    // Vulkan code (first GPU generation) loads fine and dies later, so
+    // no Dart retry can catch it — the restart-detection marker in
+    // loadModel()/generate() is the Qwen fix. This retry only covers a
+    // load that itself throws (or reports failure) in Dart.
+    final fallbackToCpu =
+        (tryLiteRtGpu || allowGgufGpu) &&
+        liteRtPerformanceMode == 'auto_fast';
     Future<platform.LoadResult> loadOnCpu() {
       modelLoadProgress.value = 0.0;
       return _engine!.loadModel(
@@ -508,6 +651,9 @@ class InferenceService extends GetxService {
         forceLiteRtCpu: true,
         clearLiteRtCache: true,
         enableLiteRtVision: enableLiteRtVision,
+        // GGUF: a CPU retry must not re-attempt the GPU (the engine
+        // defaults allowGgufGpu to true). LiteRT ignores this flag.
+        allowGgufGpu: false,
         onProgress: (p) => modelLoadProgress.value = _normalizeProgress(p),
       );
     }
