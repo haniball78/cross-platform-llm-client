@@ -11,6 +11,7 @@ import '../controllers/cloud_model_controller.dart';
 import '../controllers/settings_controller.dart';
 import '../controllers/model_controller.dart';
 import '../controllers/home_controller.dart';
+import '../models/space.dart';
 import '../services/agent_service.dart';
 import '../services/cluster_service.dart';
 import '../services/inference_service.dart';
@@ -43,6 +44,14 @@ Color _sep(BuildContext c) => Theme.of(c).brightness == Brightness.dark
 
 String _prettyModelName(String n) => n.replaceAll(
     RegExp(r'\.(gguf|litertlm|task|bin)$', caseSensitive: false), '');
+
+IconData _spaceIcon(SpaceKind kind) => switch (kind) {
+      SpaceKind.general => Icons.chat_bubble_outline_rounded,
+      SpaceKind.coding => Icons.terminal_rounded,
+      SpaceKind.phoneAutomation => Icons.phone_iphone_rounded,
+      SpaceKind.writing => Icons.edit_note_rounded,
+      SpaceKind.private => Icons.lock_outline_rounded,
+    };
 
 class ChatView extends GetView<ChatController> {
   const ChatView({super.key});
@@ -804,6 +813,118 @@ class ChatView extends GetView<ChatController> {
   /// Markers only: a file written in the guest but never shared is
   /// not "of the chat". Scrollable like the model sheet (a plain
   /// Column overflows once the cards exceed the viewport).
+  /// Phase 4: pick the space for this chat. Switching on a chat with
+  /// history starts a new chat (handled by the controller), so this sheet
+  /// only needs to show the list and hand the id over.
+  void _showSpaceSheet(BuildContext context) {
+    Haptics.selectionClick();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final muted = Theme.of(context).hintColor;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+          child: Obx(() {
+            final activeId = controller.activeSpaceId.value;
+            final spaces = controller.spaces;
+            final text = isDark ? Colors.white : const Color(0xFF0B0B0C);
+            final blue = _appleBlue(ctx);
+            final hint = Theme.of(ctx).hintColor;
+            return SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                          color: _sep(ctx).withValues(alpha: 0.3),
+                          borderRadius: BorderRadius.circular(2)),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text('Space',
+                      style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: muted)),
+                  const SizedBox(height: 6),
+                  Text('Rules, tools and memory for this chat',
+                      style: GoogleFonts.inter(fontSize: 13, color: hint)),
+                  const SizedBox(height: 10),
+                  for (final space in spaces)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () {
+                        Haptics.selectionClick();
+                        controller.setActiveSpace(space.id);
+                        Navigator.of(ctx).pop();
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 4, vertical: 10),
+                        child: Row(children: [
+                          Icon(_spaceIcon(space.kind),
+                              size: 20,
+                              color: space.id == activeId ? blue : hint),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(children: [
+                                    Flexible(
+                                      child: Text(space.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.inter(
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w600,
+                                              color: text)),
+                                    ),
+                                    if (space.cloud ==
+                                        SpaceCloudPolicy.localOnly) ...[
+                                      const SizedBox(width: 6),
+                                      Icon(Icons.lock_outline_rounded,
+                                          size: 13, color: hint),
+                                    ],
+                                  ]),
+                                  const SizedBox(height: 2),
+                                  Text(space.description,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                          fontSize: 12.5, color: hint)),
+                                ]),
+                          ),
+                          const SizedBox(width: 8),
+                          if (space.id == activeId)
+                            Icon(Icons.check_circle_rounded,
+                                size: 20, color: blue),
+                        ]),
+                      ),
+                    ),
+                  const SizedBox(height: 6),
+                  Text(
+                      'Switching space on a chat with history starts a '
+                      'new chat.',
+                      style: GoogleFonts.inter(fontSize: 11.5, color: hint)),
+                ],
+              ),
+            );
+          }),
+        ),
+      ),
+    );
+  }
+
   void _showFilesSheet(BuildContext context) {
     Haptics.selectionClick();
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -1097,6 +1218,50 @@ class ChatView extends GetView<ChatController> {
       child: SafeArea(
           top: false,
           child: Column(mainAxisSize: MainAxisSize.min, children: [
+            // Phase 4: the active space — tap to switch. The chip names
+            // the context the next reply runs in; Private also shows a
+            // lock so its local-only rule is visible, not buried.
+            Obx(() {
+              final space = controller.activeSpace;
+              final accent = _appleBlue(context);
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+                child: Row(children: [
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _showSpaceSheet(context),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                            color: accent.withValues(alpha: 0.22),
+                            width: 0.5),
+                      ),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(_spaceIcon(space.kind), size: 13, color: accent),
+                        const SizedBox(width: 6),
+                        Text(space.name,
+                            style: GoogleFonts.inter(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: accent)),
+                        if (space.cloud == SpaceCloudPolicy.localOnly) ...[
+                          const SizedBox(width: 5),
+                          Icon(Icons.lock_outline_rounded,
+                              size: 12, color: accent),
+                        ],
+                        const SizedBox(width: 2),
+                        Icon(Icons.expand_more_rounded,
+                            size: 14, color: accent),
+                      ]),
+                    ),
+                  ),
+                ]),
+              );
+            }),
             // Attachment preview
             Obx(() {
               final name = controller.selectedFileName.value;

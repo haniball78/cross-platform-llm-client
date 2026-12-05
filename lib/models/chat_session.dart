@@ -5,12 +5,19 @@ class ChatSession {
   final DateTime updatedAt;
   final String? lastMessage;
 
+  /// The space this chat ran in (Phase 4). A session is bound to exactly
+  /// one space: switching spaces never reinterprets existing history,
+  /// it starts a new chat instead. Null on sessions created before
+  /// spaces existed — they are read as General.
+  final String? spaceId;
+
   ChatSession({
     required this.id,
     String? title,
     DateTime? createdAt,
     DateTime? updatedAt,
     this.lastMessage,
+    this.spaceId,
   })  : title = title ?? 'New Chat',
         createdAt = createdAt ?? DateTime.now(),
         updatedAt = updatedAt ?? DateTime.now();
@@ -21,6 +28,7 @@ class ChatSession {
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': updatedAt.toIso8601String(),
         'lastMessage': lastMessage,
+        'spaceId': spaceId,
       };
 
   factory ChatSession.fromMap(Map<dynamic, dynamic> map) => ChatSession(
@@ -29,12 +37,17 @@ class ChatSession {
         createdAt: DateTime.tryParse(map['createdAt'] ?? '') ?? DateTime.now(),
         updatedAt: DateTime.tryParse(map['updatedAt'] ?? '') ?? DateTime.now(),
         lastMessage: map['lastMessage'],
+        spaceId:
+            map['spaceId'] is String && (map['spaceId'] as String).isNotEmpty
+                ? map['spaceId'] as String
+                : null,
       );
 
   ChatSession copyWith({
     String? title,
     DateTime? updatedAt,
     String? lastMessage,
+    String? spaceId,
   }) =>
       ChatSession(
         id: id,
@@ -42,5 +55,6 @@ class ChatSession {
         createdAt: createdAt,
         updatedAt: updatedAt ?? DateTime.now(),
         lastMessage: lastMessage ?? this.lastMessage,
+        spaceId: spaceId ?? this.spaceId,
       );
 }

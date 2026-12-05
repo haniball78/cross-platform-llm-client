@@ -1,6 +1,7 @@
 import 'package:get/get.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import '../core/constants.dart';
+import '../models/space.dart';
 
 class HiveService extends GetxService {
   late Box _sessionsBox;
@@ -30,6 +31,7 @@ class HiveService extends GetxService {
         key.startsWith('server_') &&
         !currentServerKeys.contains(key));
     await _settingsBox.deleteAll(obsoleteServerKeys);
+    await _seedSpaces();
     return this;
   }
 
@@ -146,5 +148,64 @@ class HiveService extends GetxService {
     runs.sort((a, b) =>
         '${b['createdAt'] ?? ''}'.compareTo('${a['createdAt'] ?? ''}'));
     return runs.length > limit ? runs.sublist(0, limit) : runs;
+  }
+
+  // ─── Spaces (Phase 4) ──────────────────────────
+  // Stored in the settings box as plain maps, keyed `space_<id>`. The
+  // five built-ins are seeded once at startup; a stored row always wins
+  // over the code default, which is how a user-edited system card (or a
+  // future custom space) survives. Nothing here reads or writes outside
+  // the space prefix.
+
+  static const String _spacePrefix = 'space_';
+
+  /// Seeds the built-in spaces once. Idempotent: an existing row is
+  /// never overwritten, so user edits are preserved across launches.
+  Future<void> _seedSpaces() async {
+    for (final space in Space.builtIns) {
+      final key = '$_spacePrefix${space.id}';
+      if (!_settingsBox.containsKey(key)) {
+        await _settingsBox.put(key, space.toMap());
+      }
+    }
+  }
+
+  /// One space by id: the stored version when present, otherwise the
+  /// built-in with that id. Null for an unknown, never-seeded id.
+  Space? getSpace(String id) {
+    if (id.isEmpty) return null;
+    final value = _settingsBox.get('$_spacePrefix$id');
+    if (value is Map) return Space.fromMap(value);
+    for (final space in Space.builtIns) {
+      if (space.id == id) return space;
+    }
+    return null;
+  }
+
+  /// Every space: the built-ins in their canonical order (with stored
+  /// overrides applied), then any custom space stored under the
+  /// prefix, sorted by name.
+  List<Space> getSpaces() {
+    final result = <Space>[];
+    final seen = <String>{};
+    for (final builtIn in Space.builtIns) {
+      result.add(getSpace(builtIn.id) ?? builtIn);
+      seen.add(builtIn.id);
+    }
+    final custom = <Space>[];
+    for (final key in _settingsBox.keys) {
+      if (key is! String || !key.startsWith(_spacePrefix)) continue;
+      final id = key.substring(_spacePrefix.length);
+      if (seen.contains(id)) continue;
+      final value = _settingsBox.get(key);
+      if (value is Map) custom.add(Space.fromMap(value));
+    }
+    custom.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    result.addAll(custom);
+    return result;
+  }
+
+  Future<void> saveSpace(Space space) async {
+    await _settingsBox.put('$_spacePrefix${space.id}', space.toMap());
   }
 }

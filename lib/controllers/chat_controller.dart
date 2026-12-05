@@ -18,6 +18,7 @@ import '../core/constants.dart';
 import '../core/ui.dart';
 import '../models/chat_message.dart';
 import '../models/chat_session.dart';
+import '../models/space.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import '../services/hive_service.dart';
 import '../services/inference_service.dart';
@@ -65,6 +66,19 @@ class ChatController extends GetxController {
   final sessions = <ChatSession>[].obs;
   final messages = <ChatMessage>[].obs;
   final currentSessionId = ''.obs;
+  // Phase 4 — the space the current chat runs in. The session stores the
+  // id; this is the live, observable copy the UI and prompt read.
+  final activeSpaceId = 'general'.obs;
+
+  /// The space of the current chat. Unknown/deleted ids fall back to
+  /// General, never to an empty context.
+  Space get activeSpace =>
+      _hive.getSpace(activeSpaceId.value) ?? Space.general;
+
+  /// Every space the picker offers: built-ins (with stored edits) plus
+  /// any custom ones, straight from Hive.
+  List<Space> get spaces => _hive.getSpaces();
+
   final isLoading = false.obs;
   final inputText = ''.obs;
   final selectedImagePath = Rxn<String>();
@@ -111,6 +125,14 @@ class ChatController extends GetxController {
     super.onInit();
     scrollController.addListener(_handleUserScroll);
     _scrollListenerAttached = true;
+    // Phase 4: new chats start in the space last chosen. A bad/unknown
+    // stored id resolves to General, never to an empty context.
+    final lastSpace = _hive.getSetting<String>(
+      AppConstants.keyLastSpaceId,
+      defaultValue: Space.general.id,
+    );
+    activeSpaceId.value =
+        (_hive.getSpace(lastSpace ?? '') ?? Space.general).id;
     batchModeAccepted.value = _hive.getSetting<bool>(
             AppConstants.keyBatchModeWarningAccepted,
             defaultValue: false) ??
@@ -199,10 +221,51 @@ class ChatController extends GetxController {
 
   void createNewChat() {
     final id = _uuid.v4();
-    final session = ChatSession(id: id, title: 'New Chat');
+    // The new chat inherits the space the user is in right now.
+    final session = ChatSession(
+      id: id,
+      title: 'New Chat',
+      spaceId: activeSpaceId.value,
+    );
     _hive.saveSession(id, session.toMap());
     sessions.insert(0, session);
     openChat(id);
+  }
+
+  /// Binds the current chat to another space (Phase 4).
+  ///
+  /// A chat with history is never reinterpreted: switching space there
+  /// starts a fresh chat in the chosen space, and the old session keeps
+  /// the space it actually ran in. An empty chat is rebound in place.
+  /// The choice is remembered for the next new chat.
+  Future<void> setActiveSpace(String spaceId) async {
+    final space = _hive.getSpace(spaceId) ?? Space.general;
+    activeSpaceId.value = space.id;
+
+    // Bind the chat first, synchronously, so the UI flips at once; the
+    // small writes below only persist what is already decided.
+    final current = _currentSession;
+    if (current != null) {
+      if (messages.isNotEmpty) {
+        createNewChat();
+      } else {
+        final updated = current.copyWith(spaceId: space.id);
+        await _hive.saveSession(updated.id, updated.toMap());
+        _replaceSession(updated);
+      }
+    }
+    await _hive.setSetting(AppConstants.keyLastSpaceId, space.id);
+  }
+
+  ChatSession? get _currentSession {
+    final id = currentSessionId.value;
+    if (id.isEmpty) return null;
+    return sessions.firstWhereOrNull((s) => s.id == id);
+  }
+
+  void _replaceSession(ChatSession session) {
+    final idx = sessions.indexWhere((s) => s.id == session.id);
+    if (idx >= 0) sessions[idx] = session;
   }
 
   void _resetInferenceContext() {
@@ -215,6 +278,12 @@ class ChatController extends GetxController {
   void openChat(String sessionId) {
     stopGenerating();
     currentSessionId.value = sessionId;
+    // A chat reads the space it was created in; pre-space sessions are
+    // General. Switching happens only through setActiveSpace().
+    final sessionSpace =
+        sessions.firstWhereOrNull((s) => s.id == sessionId)?.spaceId;
+    activeSpaceId.value =
+        (_hive.getSpace(sessionSpace ?? '') ?? Space.general).id;
     final raw = _hive.getMessagesForChat(sessionId);
     messages.value = raw.map((m) => ChatMessage.fromMap(m)).toList()
       ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
@@ -772,7 +841,7 @@ class ChatController extends GetxController {
       // selection. The loop injects for itself and never reads this
       // packet's system prompt, so nothing is injected twice. No-op
       // when memory is off or empty.
-      var chatSystemPrompt = _effectiveSystemPrompt;
+      var chatSystemPrompt = effectiveSystemPrompt;
       var chatSummary = '';
       if (Get.isRegistered<AgentMemoryService>()) {
         final memory = Get.find<AgentMemoryService>();
@@ -803,7 +872,7 @@ class ChatController extends GetxController {
         final loop = await Get.find<AgentService>().runToolLoop(
           history: budgetedHistory,
           lastUserText: effectiveText,
-          systemPrompt: _effectiveSystemPrompt,
+          systemPrompt: effectiveSystemPrompt,
           // Phase 2/3: the session id lets the loop keep the live
           // session summary and track task runs for this chat.
           sessionId: currentSessionId.value.isEmpty
@@ -1140,15 +1209,18 @@ class ChatController extends GetxController {
     });
   }
 
-  String get _effectiveSystemPrompt {
+  /// The system prompt for the next reply: the active space's short card,
+  /// then the user's own prompt (global or per-model). Used by both the
+  /// plain-chat path and the agent loop, so a space applies to both.
+  String get effectiveSystemPrompt {
     final settings = Get.find<SettingsController>();
     final inference = Get.find<InferenceService>();
     final modelName = settings.inferenceMode.value == 'local'
         ? inference.loadedModelName.value
         : settings.selectedCloudModelName;
-    return settings.effectiveSystemPromptForModel(
-      modelName,
-    );
+    final base = settings.effectiveSystemPromptForModel(modelName);
+    final card = activeSpace.promptCard;
+    return base.trim().isEmpty ? card : '$card\n\n$base';
   }
 
   String _attachmentTypeForExtension(String extension) {

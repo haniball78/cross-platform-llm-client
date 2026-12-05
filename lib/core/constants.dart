@@ -9,6 +9,8 @@ class AppConstants {
 
   // Settings Keys
   static const String keyInferenceMode = 'inference_mode'; // 'local' or 'cloud'
+  // Phase 4 — the space last picked for a chat; new chats start there.
+  static const String keyLastSpaceId = 'last_space_id';
   static const String keyAgentBrainMode =
       'agent_brain_mode'; // 'both' | 'local' | 'cloud'
   // The cloud provider the user picked as their cloud model (set by the
