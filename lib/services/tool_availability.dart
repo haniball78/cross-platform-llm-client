@@ -133,6 +133,7 @@ class ToolAvailability {
       names.addAll(['guestDownload', 'guestSearch']);
     }
     if (guestReady && backgroundTasks) names.add('backgroundShell');
+    if (guestReady) names.addAll(['opencodeRun', 'claudeRun']);
     return names;
   }
 }

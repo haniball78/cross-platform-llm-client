@@ -28,6 +28,13 @@ void main() {
       expect(out, isNot(contains('ABCDEFGHIJ12')));
     });
 
+    test('masks bare Groq keys', () {
+      final out = redactSecrets(
+          "GROQ_API_KEY='gsk_0123456789abcdef' opencode run 'hi'");
+      expect(out, isNot(contains('gsk_0123456789abcdef')));
+      expect(out, contains('gsk_[REDACTED]'));
+    });
+
     test('leaves ordinary text untouched', () {
       const input = 'Model failed to load: out of memory (task=sk)';
       expect(redactSecrets(input), input);

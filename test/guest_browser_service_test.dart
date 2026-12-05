@@ -925,6 +925,8 @@ void main() {
           'guestDownload',
           'guestSearch',
           'backgroundShell',
+          'opencodeRun',
+          'claudeRun',
         ],
       );
     });

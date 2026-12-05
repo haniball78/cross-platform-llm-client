@@ -1,0 +1,227 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:privatelm/core/redact.dart';
+import 'package:privatelm/services/agent_plan.dart';
+import 'package:privatelm/services/agent_service.dart';
+import 'package:privatelm/services/cli_tools.dart';
+import 'package:privatelm/services/tool_availability.dart';
+import 'package:privatelm/services/tool_registry.dart';
+
+/// The CLI coding tools (opencodeRun / claudeRun): the app accepts
+/// them with no key configured, the key is read from Hive settings
+/// at call time and passed to the guest as an environment variable
+/// for one command only — never written to a file, never logged.
+/// agy deliberately has no tool: no documented headless mode was
+/// found for it, so only its Gemini key field exists in Settings.
+void main() {
+  group('CliTools.validateTask', () {
+    test('empty and blank tasks fail', () {
+      expect(CliTools.validateTask('opencodeRun', ''),
+          'opencodeRun failed: task is required');
+      expect(CliTools.validateTask('claudeRun', '   '),
+          'claudeRun failed: task is required');
+    });
+
+    test('an over-long task fails, a max-length task passes', () {
+      final tooLong = 'x' * (CliTools.maxTaskChars + 1);
+      expect(CliTools.validateTask('opencodeRun', tooLong),
+          contains('too long'));
+      expect(
+          CliTools.validateTask(
+              'opencodeRun', 'x' * CliTools.maxTaskChars),
+          isNull);
+      expect(CliTools.validateTask('opencodeRun', 'fix the bug'), isNull);
+    });
+  });
+
+  group('CliTools.noKeyMessage', () {
+    test('names the tool, the key, and where to add it', () {
+      final message = CliTools.noKeyMessage('opencodeRun', 'Groq API key');
+      expect(message, contains('opencodeRun failed'));
+      expect(message, contains('Groq API key'));
+      expect(message, contains('Settings → CLI tools'));
+    });
+
+    test('a no-key result is a failed step, never a done one', () {
+      expect(
+          AgentPlan.looksFailed(
+              CliTools.noKeyMessage('claudeRun', 'Anthropic API key')),
+          isTrue);
+    });
+  });
+
+  group('CliTools command building', () {
+    test('opencode command probes the binary, then runs with the '
+        'Groq key as a one-command env var', () {
+      final command =
+          CliTools.buildOpencodeCommand("say 'hi'", 'gsk_testkey123');
+      expect(command, startsWith('command -v opencode'));
+      expect(command, contains(CliTools.notInstalledMarker));
+      expect(
+          command,
+          contains(
+              "GROQ_API_KEY='gsk_testkey123' opencode run "));
+      expect(command, endsWith('--format json'));
+      // The task's quote is escaped, never left to break out of
+      // the quoting; the key is a per-command prefix, never
+      // exported into the session.
+      expect(command, contains('\'"\'"\''));
+      expect(command, isNot(contains('export ')));
+    });
+
+    test('claude command probes the binary, then runs with the '
+        'Anthropic key as a one-command env var', () {
+      final command =
+          CliTools.buildClaudeCommand('fix the bug', 'sk-ant-test123');
+      expect(command, startsWith('command -v claude'));
+      expect(command, contains(CliTools.notInstalledMarker));
+      expect(
+          command,
+          contains(
+              "ANTHROPIC_API_KEY='sk-ant-test123' claude -p "));
+      expect(command, endsWith('--output-format json'));
+      expect(command, isNot(contains('export ')));
+    });
+  });
+
+  group('CliTools.parseGuestResult', () {
+    test('splits the exit= envelope from the body', () {
+      final parsed = CliTools.parseGuestResult('exit=0\nhello\nworld');
+      expect(parsed.exitCode, 0);
+      expect(parsed.output, 'hello\nworld');
+    });
+
+    test('a non-zero exit keeps its code and body', () {
+      final parsed = CliTools.parseGuestResult('exit=3\nerr');
+      expect(parsed.exitCode, 3);
+      expect(parsed.output, 'err');
+    });
+
+    test('a result without the envelope reads as exit -1', () {
+      final parsed = CliTools.parseGuestResult('no envelope');
+      expect(parsed.exitCode, -1);
+      expect(parsed.output, 'no envelope');
+    });
+  });
+
+  group('CliTools.formatResult', () {
+    test('a successful run hands back its output', () {
+      expect(
+          CliTools.formatResult(
+              tool: 'opencodeRun',
+              binary: 'opencode',
+              raw: 'exit=0\ndone'),
+          'done');
+    });
+
+    test('a long successful run is capped at the tail', () {
+      final body = 'x' * (CliTools.maxOutputChars + 500);
+      final out = CliTools.formatResult(
+          tool: 'opencodeRun', binary: 'opencode', raw: 'exit=0\n$body');
+      expect(out.length, CliTools.maxOutputChars);
+      expect(out, body.substring(body.length - CliTools.maxOutputChars));
+    });
+
+    test('an empty successful run is a finish, not a failure', () {
+      final out = CliTools.formatResult(
+          tool: 'opencodeRun', binary: 'opencode', raw: 'exit=0\n');
+      expect(out, contains('finished'));
+      expect(AgentPlan.looksFailed(out), isFalse);
+    });
+
+    test('the install probe turns into the honest not-installed '
+        'message', () {
+      final out = CliTools.formatResult(
+          tool: 'opencodeRun',
+          binary: 'opencode',
+          raw: 'exit=127\n${CliTools.notInstalledMarker}');
+      expect(out, contains('opencodeRun failed'));
+      expect(out, contains('opencode is not installed'));
+      expect(AgentPlan.looksFailed(out), isTrue);
+    });
+
+    test('a non-zero exit is a failure with the tail of the output',
+        () {
+      final out = CliTools.formatResult(
+          tool: 'claudeRun',
+          binary: 'claude',
+          raw: 'exit=1\n401 Unauthorized');
+      expect(out, contains('claudeRun failed (exit 1)'));
+      expect(out, contains('401 Unauthorized'));
+      expect(AgentPlan.looksFailed(out), isTrue);
+    });
+  });
+
+  group('registry + availability', () {
+    test('both tools are registered with task required, guest-gated',
+        () {
+      final opencode = ToolRegistry.byName('opencodeRun');
+      expect(opencode, isNotNull);
+      expect(opencode!.requiredArgs, ['task']);
+      expect(opencode.need, ToolNeed.guestReady);
+      final claude = ToolRegistry.byName('claudeRun');
+      expect(claude, isNotNull);
+      expect(claude!.requiredArgs, ['task']);
+      expect(claude.need, ToolNeed.guestReady);
+    });
+
+    test('required args come from the registry, like every tool', () {
+      expect(AgentService.missingToolArgs({'tool': 'opencodeRun'}),
+          contains('task'));
+      expect(
+          AgentService.missingToolArgs(
+              {'tool': 'opencodeRun', 'task': 'fix it'}),
+          isNull);
+      expect(AgentService.missingToolArgs({'tool': 'claudeRun'}),
+          contains('task'));
+    });
+
+    test('listed with the guest tools, hidden without the guest', () {
+      final names = ToolAvailability.all().toolNames;
+      expect(names.sublist(names.length - 2),
+          ['opencodeRun', 'claudeRun']);
+      const noGuest = ToolAvailability();
+      expect(noGuest.toolNames, isNot(contains('opencodeRun')));
+      expect(noGuest.toolNames, isNot(contains('claudeRun')));
+      const ready = ToolAvailability(guestReady: true);
+      expect(ready.toolNames, contains('opencodeRun'));
+      expect(ready.toolNames, contains('claudeRun'));
+      expect(
+          ToolRegistry.available(ready).map((d) => d.name),
+          containsAll(['opencodeRun', 'claudeRun']));
+      expect(ToolRegistry.render(ready), contains('opencodeRun'));
+      expect(ToolRegistry.render(ready), contains('claudeRun'));
+      expect(ToolRegistry.render(noGuest), isNot(contains('opencodeRun')));
+    });
+  });
+
+  group('log redaction — no key value may ever appear in a log line',
+      () {
+    test('the tool-call audit line carries the task, never a key',
+        () {
+      final line = AgentService.toolCallLogLine(
+          'opencodeRun', {'task': 'fix the login bug'});
+      expect(line, contains('opencodeRun'));
+      expect(line, contains('fix the login bug'));
+    });
+
+    test('a secret-looking call argument is redacted in the audit '
+        'line', () {
+      final line = AgentService.toolCallLogLine(
+          'opencodeRun', {'task': 'x', 'api_key': 'gsk_0123456789abcdef'});
+      expect(line, contains('[redacted]'));
+      expect(line, isNot(contains('gsk_0123456789abcdef')));
+    });
+
+    test('the app-log backstop masks a Groq key even if one ever '
+        'reached a log line', () {
+      const key = 'gsk_0123456789abcdef';
+      final command = CliTools.buildOpencodeCommand('hi', key);
+      // The command carries the key by design (env var to the
+      // guest only) — the log layer must still mask it.
+      expect(command, contains(key));
+      final redacted = redactSecrets(command);
+      expect(redacted, isNot(contains(key)));
+      expect(redacted, contains('gsk_[REDACTED]'));
+    });
+  });
+}

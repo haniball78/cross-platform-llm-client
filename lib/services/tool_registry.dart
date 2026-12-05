@@ -409,6 +409,28 @@ class ToolRegistry {
       keywords: ['shell', 'background'],
       need: ToolNeed.guestBackground,
     ),
+    ToolDefinition(
+      name: 'opencodeRun',
+      description: 'runs a coding task with opencode in the Linux guest '
+          '(headless, uses the Groq API key saved in Settings → CLI '
+          'tools); one instruction per call — pass "timeout" in seconds '
+          '(max 120) for a long task',
+      example: '{"tool":"opencodeRun","task":"..."}',
+      requiredArgs: ['task'],
+      keywords: ['opencode', 'code', 'coding', 'cli'],
+      need: ToolNeed.guestReady,
+    ),
+    ToolDefinition(
+      name: 'claudeRun',
+      description: 'runs a coding task with Claude Code in the Linux '
+          'guest (headless, uses the Anthropic API key saved in '
+          'Settings → CLI tools); one instruction per call — pass '
+          '"timeout" in seconds (max 120) for a long task',
+      example: '{"tool":"claudeRun","task":"..."}',
+      requiredArgs: ['task'],
+      keywords: ['claude', 'code', 'coding', 'cli'],
+      need: ToolNeed.guestReady,
+    ),
   ];
 
   /// The definition for [name], or null when no such tool exists.

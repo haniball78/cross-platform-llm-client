@@ -20,6 +20,7 @@ import 'agent_memory_service.dart';
 import 'agent_plan.dart';
 import 'app_log_service.dart';
 import 'background_task_service.dart';
+import 'cli_tools.dart';
 import 'cloud_escalation_policy.dart';
 import 'cloud_service.dart';
 import 'cluster_service.dart';
@@ -1299,6 +1300,8 @@ class AgentService extends GetxService {
         'guestShare',
         'guestWriteDocx',
         'wirelessShell',
+        'opencodeRun',
+        'claudeRun',
       };
       if (AgentPlan.looksFailed(result) &&
           !selfLoggedTools.contains(name) &&
@@ -3071,6 +3074,8 @@ class AgentService extends GetxService {
       case 'guestList':
       case 'guestShare':
       case 'guestWriteDocx':
+      case 'opencodeRun':
+      case 'claudeRun':
         if (!availability.guestReady) {
           return '$name is not available — the Linux guest is not set '
               'up yet. Open the Terminal tab to set it up.';
@@ -3327,6 +3332,26 @@ class AgentService extends GetxService {
           return 'Background job started (id: $jobId). It keeps running '
               'while the app is in the background; see Settings → '
               'Background tasks.';
+        case 'opencodeRun':
+          return await _runCliTool(
+            tool: 'opencodeRun',
+            binary: CliTools.opencodeBinary,
+            hiveKey: AppConstants.keyGroqKey,
+            keyLabel: 'Groq API key',
+            task: '${call['task'] ?? ''}',
+            timeout: (call['timeout'] as num?)?.toInt(),
+            buildCommand: CliTools.buildOpencodeCommand,
+          );
+        case 'claudeRun':
+          return await _runCliTool(
+            tool: 'claudeRun',
+            binary: CliTools.claudeBinary,
+            hiveKey: AppConstants.keyAnthropicKey,
+            keyLabel: 'Anthropic API key',
+            task: '${call['task'] ?? ''}',
+            timeout: (call['timeout'] as num?)?.toInt(),
+            buildCommand: CliTools.buildClaudeCommand,
+          );
         case 'guestBrowserNavigate':
           final browser = _browser;
           if (browser == null) {
@@ -3672,6 +3697,60 @@ class AgentService extends GetxService {
       }
     }
     return out;
+  }
+
+  /// Reads a CLI key from Hive settings at call time. No service
+  /// registered, or no key saved, reads as empty — the caller then
+  /// fails honestly instead of running without a key.
+  String _cliKey(String hiveKey) {
+    if (!Get.isRegistered<HiveService>()) return '';
+    return Get.find<HiveService>().getSetting<String>(hiveKey) ?? '';
+  }
+
+  /// Runs one headless CLI coding task in the Linux guest
+  /// (`opencodeRun` / `claudeRun`): the key is read from Hive at
+  /// call time and passed to the guest as an environment variable
+  /// for this one command only — never written to a file, never
+  /// persisted, and never logged. The command string itself must
+  /// never reach the app log (it carries the key), so this sends it
+  /// straight to the native channel instead of the logging
+  /// [guestShell] path, and logs only the tool name and the CLI
+  /// result tail on failure. No key saved, or no binary installed,
+  /// is an honest failure string (see [CliTools]) — never a crash,
+  /// never a fake success.
+  Future<String> _runCliTool({
+    required String tool,
+    required String binary,
+    required String hiveKey,
+    required String keyLabel,
+    required String task,
+    required int? timeout,
+    required String Function(String task, String key) buildCommand,
+  }) async {
+    final invalid = CliTools.validateTask(tool, task);
+    if (invalid != null) return invalid;
+    final key = _cliKey(hiveKey);
+    if (key.isEmpty) return CliTools.noKeyMessage(tool, keyLabel);
+    if (!guestReady) {
+      return '$tool is not available — the Linux guest is not set '
+          'up yet. Open the Terminal tab to set it up.';
+    }
+    final command = buildCommand(task, key);
+    final out = await _callString('agentGuestShell', {
+      'command': command,
+      'timeout': (timeout ?? 120).clamp(1, 120),
+    });
+    if (out.isEmpty) {
+      _logToolFailure('$tool failed: no output from the guest');
+      return '$tool failed: no output from the guest — open the '
+          'Terminal tab to check the guest is running.';
+    }
+    final result = CliTools.formatResult(tool: tool, binary: binary, raw: out);
+    if (AgentPlan.looksFailed(result)) {
+      // The result tail only — never the command: it carries the key.
+      _logToolFailure('Tool $tool failed', details: _tail(result));
+    }
+    return result;
   }
 
   Future<String> guestWrite(String path, String content) async {

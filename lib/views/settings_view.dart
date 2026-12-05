@@ -178,6 +178,16 @@ class SettingsView extends GetView<SettingsController> {
                   },
                 ),
               ]),
+            const SectionHeader('CLI tools'),
+            AppGroup(dividerIndent: 60, children: [
+              _navRow(
+                context,
+                icon: Icons.terminal_rounded,
+                title: 'CLI tools',
+                value: _cliToolsSummary(),
+                builder: (ctx) => _buildCliToolsPage(ctx),
+              ),
+            ]),
             const SectionHeader('Background tasks'),
             if (Get.isRegistered<BackgroundTaskService>())
               AppGroup(dividerIndent: 60, children: [
@@ -429,6 +439,73 @@ class SettingsView extends GetView<SettingsController> {
         },
       ),
     ]);
+  }
+
+  /// Summary for the CLI tools row: how many of the three keys are set.
+  String _cliToolsSummary() {
+    final set = [
+      controller.groqKey.value,
+      controller.anthropicKey.value,
+      controller.googleKey.value,
+    ].where((k) => k.trim().isNotEmpty).length;
+    return '$set of 3 keys set';
+  }
+
+  /// The CLI tools page: one obscured key field per tool. The fields
+  /// reuse the cloud-provider keys already stored in settings
+  /// (Groq, Anthropic, Google) — no second copy of any key. Keys are
+  /// typed here by the user, stored in Hive settings, and passed to
+  /// the guest as environment variables only when a task runs —
+  /// never written to a file, never sent to the agent in chat.
+  Widget _buildCliToolsPage(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _CliKeyField(
+          label: 'opencode — Groq API key',
+          hint: 'Paste Groq key (gsk_…)',
+          textController: controller.groqKeyController,
+          note: 'opencode runs in the Linux guest with this key — the '
+              'same key as the Groq cloud provider.',
+          onSave: (value) async {
+            await controller.setApiKey('groq', value);
+            if (context.mounted) {
+              _confirmSaved(context, 'Groq API key saved');
+            }
+          },
+        ),
+        const SectionHeader('Claude Code'),
+        _CliKeyField(
+          label: 'Claude Code — Anthropic API key',
+          hint: 'Paste Anthropic key (sk-ant-…)',
+          textController: controller.anthropicKeyController,
+          note: 'Claude Code runs in the Linux guest with this key — '
+              'the same key as the Anthropic cloud provider.',
+          onSave: (value) async {
+            await controller.setApiKey('anthropic', value);
+            if (context.mounted) {
+              _confirmSaved(context, 'Anthropic API key saved');
+            }
+          },
+        ),
+        const SectionHeader('agy'),
+        _CliKeyField(
+          label: 'agy — Gemini API key',
+          hint: 'Paste Gemini key (AIza…)',
+          textController: controller.googleKeyController,
+          note: 'agy runs in the guest terminal with this key — the '
+              'same key as the Google cloud provider. There is no chat '
+              'tool for agy yet: run it in the Terminal tab, or sign '
+              'in to Google there instead of a key.',
+          onSave: (value) async {
+            await controller.setApiKey('google', value);
+            if (context.mounted) {
+              _confirmSaved(context, 'Gemini API key saved');
+            }
+          },
+        ),
+      ],
+    );
   }
 
   Widget _buildUpdatesRow(BuildContext context) {
@@ -1273,4 +1350,90 @@ class _SettingsPage extends StatelessWidget {
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         children: [const SizedBox(height: 8), builder(context)],
       );
+}
+
+/// One obscured key field on the CLI tools page: label, text field
+/// with a show/hide eye, a note, and a Save button. The value lives
+/// in the shared settings controller (the same Hive key the cloud
+/// providers use) — this widget never holds a key of its own, and
+/// the eye only reveals it on this screen.
+class _CliKeyField extends StatefulWidget {
+  const _CliKeyField({
+    required this.label,
+    required this.hint,
+    required this.textController,
+    required this.note,
+    required this.onSave,
+  });
+
+  final String label;
+  final String hint;
+  final TextEditingController textController;
+  final String note;
+  final Future<void> Function(String value) onSave;
+
+  @override
+  State<_CliKeyField> createState() => _CliKeyFieldState();
+}
+
+class _CliKeyFieldState extends State<_CliKeyField> {
+  var _obscure = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTokens.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(widget.label, style: t.body),
+          const SizedBox(height: 10),
+          TextField(
+            controller: widget.textController,
+            obscureText: _obscure,
+            autocorrect: false,
+            enableSuggestions: false,
+            style: t.mono.copyWith(fontSize: 14),
+            decoration: appInputDecoration(
+              context,
+              hint: widget.hint,
+              suffix: IconButton(
+                tooltip: _obscure ? 'Show key' : 'Hide key',
+                onPressed: () => setState(() => _obscure = !_obscure),
+                icon: Icon(
+                  _obscure
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  size: 20,
+                  color: t.muted,
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 8, 0, 0),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(widget.note, style: t.small),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                PillButton(
+                  label: 'Save',
+                  primary: true,
+                  onPressed: () =>
+                      widget.onSave(widget.textController.text),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

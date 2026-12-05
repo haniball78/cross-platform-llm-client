@@ -52,6 +52,8 @@ void main() {
           'guestDownload',
           'guestSearch',
           'backgroundShell',
+          'opencodeRun',
+          'claudeRun',
         ],
       );
       const guestOnly = ToolAvailability(guestReady: true);
@@ -344,6 +346,8 @@ void main() {
           'guestDownload',
           'guestSearch',
           'backgroundShell',
+          'opencodeRun',
+          'claudeRun',
         ],
       );
     });
