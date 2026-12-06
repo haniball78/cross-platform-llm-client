@@ -89,6 +89,12 @@ void main() {
     await File('${modelsDir.path}/gemma-4-E2B-it.litertlm').create();
     await File('${modelsDir.path}/qwen3-1.7b-instruct-q4_k_m.gguf').create();
     Get.put<ModelController>(ModelController());
+    // ModelController.onInit fires refreshDownloaded() unawaited, and
+    // its getModelsDir() re-creates the models/ dir. Await a refresh
+    // here so no stray refresh is still alive at tearDown to
+    // re-create models/ mid-delete — that race fails tearDown with
+    // "Directory not empty" (ENOTEMPTY) about one run in three.
+    await Get.find<ModelController>().refreshDownloaded();
     Get.put<HomeController>(HomeController());
     final chat = ChatController();
     Get.put<ChatController>(chat);
