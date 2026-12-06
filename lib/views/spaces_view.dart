@@ -7,13 +7,18 @@ import '../models/space.dart';
 import '../services/hive_service.dart';
 import '../services/tool_registry.dart';
 
-/// Phase 4, slice 4 — the Spaces settings screen and its editor.
+/// Phase 4, slices 4–5 — the Spaces settings screen and its editor.
 ///
 /// The list shows every stored space (the five built-ins plus any custom
 /// one) and opens [SpaceEditView] for the chosen id. Saving goes through
 /// [HiveService.saveSpace], which writes one `space_<id>` row — the same
 /// row `_seedSpaces` only writes when absent, so a user edit is never
 /// overwritten by a later launch.
+///
+/// "New space" asks for a starting kind, creates a custom space from
+/// that kind's built-in template ([HiveService.createSpace]) and opens
+/// its editor at once. The row is stored on creation, so the picker
+/// offers it immediately (`ChatController.spaces` reads Hive live).
 ///
 /// Built-in spaces are editable but not deletable: their id is also the
 /// fallback every session relies on. Deletion is offered only for a
@@ -66,6 +71,72 @@ class _SpacesViewState extends State<SpacesView> {
     }
   }
 
+  /// Ask for a starting kind, create the custom space and open it for
+  /// editing. Cancelling the kind sheet creates nothing.
+  Future<void> _newSpace() async {
+    if (!Get.isRegistered<HiveService>()) return;
+    Haptics.selectionClick();
+    final kind = await _pickKind();
+    if (kind == null || !mounted) return;
+    final Space space;
+    try {
+      space = await Get.find<HiveService>().createSpace(kind: kind);
+    } catch (e) {
+      if (mounted) {
+        showToast('Not created', 'The space could not be created: $e',
+            tone: ToastTone.error);
+      }
+      return;
+    }
+    if (!mounted) return;
+    _reload();
+    await _edit(space);
+  }
+
+  /// The kind sheet: one row per built-in template, General first (the
+  /// default). Returns null when dismissed.
+  Future<SpaceKind?> _pickKind() {
+    final t = AppTokens.of(context);
+    return showModalBottomSheet<SpaceKind>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: t.isDark ? const Color(0xFF1C1C1E) : Colors.white,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('New space', style: t.title),
+              const SizedBox(height: 6),
+              Text(
+                'Pick a starting template. General is the default — the '
+                'editor lets you change the name, rules, tools, memory and '
+                'cloud policy.',
+                style: t.small,
+              ),
+              const SizedBox(height: 14),
+              AppGroup(dividerIndent: 60, children: [
+                for (final template in Space.builtIns)
+                  AppRow(
+                    icon: _spaceIcon(template.kind),
+                    title: template.name,
+                    subtitle: template.kind == SpaceKind.general
+                        ? 'Default — ${template.description}'
+                        : template.description,
+                    onTap: () => Navigator.of(ctx).pop(template.kind),
+                  ),
+              ]),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = AppTokens.of(context);
@@ -86,6 +157,17 @@ class _SpacesViewState extends State<SpacesView> {
                 chevron: true,
                 onTap: () => _edit(space),
               ),
+          ]),
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(
+              child: PillButton(
+                label: 'New space',
+                icon: Icons.add_rounded,
+                primary: true,
+                onPressed: _newSpace,
+              ),
+            ),
           ]),
           const SizedBox(height: 12),
           Padding(

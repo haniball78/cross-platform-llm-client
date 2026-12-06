@@ -10,6 +10,7 @@ import 'package:privatelm/controllers/home_controller.dart';
 import 'package:privatelm/controllers/model_controller.dart';
 import 'package:privatelm/controllers/settings_controller.dart';
 import 'package:privatelm/models/chat_message.dart';
+import 'package:privatelm/models/space.dart';
 import 'package:privatelm/services/download_service.dart';
 import 'package:privatelm/services/hive_service.dart';
 import 'package:privatelm/services/inference_service.dart';
@@ -138,6 +139,29 @@ void main() {
     // The old chat keeps the space it actually ran in.
     final old = chat.sessions.firstWhere((s) => s.id == oldId);
     expect(old.spaceId, 'general');
+  });
+
+  group('a newly created space', () {
+    late Space created;
+
+    // Runs before the test body's fake-async zone, so the Hive write
+    // lands normally; the test itself only reads through the app.
+    setUp(() async {
+      created = await Get.find<HiveService>()
+          .createSpace(kind: SpaceKind.writing);
+    });
+
+    testWidgets('appears in the picker without a relaunch', (tester) async {
+      expect(created.isBuiltIn, isFalse);
+      await pumpChat(tester);
+
+      await tester.tap(find.text('General'));
+      await tester.pumpAndSettle();
+
+      // It is offered next to the five built-ins, read live from Hive.
+      expect(find.text('New writing space'), findsOneWidget);
+      expect(chat.spaces.any((s) => s.id == created.id), isTrue);
+    });
   });
 }
 

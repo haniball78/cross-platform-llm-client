@@ -29,6 +29,14 @@ Future<void> _reveal(WidgetTester tester, Finder finder) async {
   await tester.pumpAndSettle();
 }
 
+/// Get.snackbar keeps a 3 s timer alive; a test that ends with a toast on
+/// screen fails the binding's pending-timer invariant and leaks the
+/// snackbar into the next test. Let it dismiss first.
+Future<void> _clearToast(WidgetTester tester) async {
+  await tester.pump(const Duration(seconds: 4));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -159,6 +167,76 @@ void main() {
     });
   });
 
+    test('a new space is built from its kind template and stored at once',
+        () async {
+      final created = await realHive.createSpace(kind: SpaceKind.coding);
+      final template =
+          Space.builtIns.firstWhere((s) => s.kind == SpaceKind.coding);
+
+      expect(created.id, startsWith('custom_'));
+      expect(created.isBuiltIn, isFalse);
+      expect(created.kind, SpaceKind.coding);
+      expect(created.name, 'New coding space');
+      expect(created.description, template.description);
+      expect(created.systemCard, template.systemCard);
+      expect(created.allowedTools, template.allowedTools);
+      expect(created.memory.scope, template.memory.scope);
+      expect(created.memory.longTerm, template.memory.longTerm);
+      expect(created.cloud, template.cloud);
+      expect(created.chatStyle, template.chatStyle);
+      // Stored at once, so every reader (the picker reads getSpaces)
+      // sees it without waiting for the editor's Save.
+      expect(realHive.getSpace(created.id)!.name, 'New coding space');
+      final all = realHive.getSpaces();
+      expect(all.any((s) => s.id == created.id), isTrue);
+      expect(all.indexWhere((s) => s.id == created.id), greaterThanOrEqualTo(5));
+    });
+
+    test('general is the default kind; private keeps its locks', () async {
+      final plain = await realHive.createSpace();
+      expect(plain.kind, SpaceKind.general);
+      expect(plain.name, 'New space');
+      expect(plain.cloud, SpaceCloudPolicy.allowed);
+      expect(plain.memory.longTerm, isTrue);
+
+      final secret = await realHive.createSpace(kind: SpaceKind.private);
+      expect(secret.kind, SpaceKind.private);
+      expect(secret.name, 'New private space');
+      expect(secret.cloud, SpaceCloudPolicy.localOnly);
+      expect(secret.memory.longTerm, isFalse);
+      expect(secret.memory.readGlobal, isFalse);
+      expect(secret.allowedTools, isNot(contains('guestShell')));
+    });
+
+    test('every creation gets a unique id and an untaken name', () async {
+      final a = await realHive.createSpace();
+      final b = await realHive.createSpace();
+      final c = await realHive.createSpace();
+
+      expect({a.id, b.id, c.id}.length, 3);
+      expect(a.name, 'New space');
+      expect(b.name, 'New space 2');
+      expect(c.name, 'New space 3');
+      for (final space in [a, b, c]) {
+        expect(realHive.getSpace(space.id), isNotNull, reason: space.id);
+      }
+    });
+
+    test('seeding never overwrites a custom space', () async {
+      final created = await realHive.createSpace(kind: SpaceKind.writing);
+      await realHive.saveSpace(created.copyWith(name: 'My drafts'));
+
+      // A new HiveService on the same boxes re-runs the seeding pass.
+      final relaunched = await HiveService().init();
+      final loaded = relaunched.getSpace(created.id)!;
+      expect(loaded.name, 'My drafts');
+      expect(loaded.isBuiltIn, isFalse);
+      expect(loaded.kind, SpaceKind.writing);
+      expect(relaunched.getSpaces().any((s) => s.id == created.id), isTrue);
+      // The five built-ins are still seeded next to it.
+      expect(relaunched.getSpaces().length, 6);
+    });
+
   group('Spaces list', () {
     Future<void> pumpSpaces(WidgetTester tester) async {
       tester.view.physicalSize = const Size(1440, 2400);
@@ -198,6 +276,55 @@ void main() {
       await _reveal(tester, find.text('Save'));
       expect(find.text('Delete space'), findsNothing);
     });
+
+    testWidgets('New space asks for a kind, creates and opens the editor',
+        (tester) async {
+      await pumpSpaces(tester);
+      await _reveal(tester, find.text('New space'));
+      await tester.tap(find.text('New space'));
+      await tester.pumpAndSettle();
+
+      // The sheet lists the templates; General is marked as the default.
+      expect(find.textContaining('Default —'), findsOneWidget);
+      expect(hive.createdKind, isNull);
+
+      await tester.tap(find.text('Coding / Linux').last);
+      await tester.pumpAndSettle();
+
+      expect(hive.createdKind, SpaceKind.coding);
+      expect(find.text('Edit New coding space'), findsOneWidget);
+
+      await _reveal(tester, find.text('Save'));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      final saved = hive.lastSaved!;
+      expect(saved.kind, SpaceKind.coding);
+      expect(saved.isBuiltIn, isFalse);
+      // The editor saves in registry order, not template order.
+      expect(saved.allowedTools.toSet(),
+          Space.byId('coding').allowedTools.toSet());
+      expect(saved.allowedTools.first, 'listTools');
+      expect(saved.cloud, SpaceCloudPolicy.allowed);
+      await _clearToast(tester);
+    });
+
+    testWidgets('dismissing the kind sheet creates nothing', (tester) async {
+      await pumpSpaces(tester);
+      await _reveal(tester, find.text('New space'));
+      await tester.tap(find.text('New space'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pick a starting template. General is the default — the '
+          'editor lets you change the name, rules, tools, memory and '
+          'cloud policy.'), findsOneWidget);
+
+      // Tap the modal barrier above the sheet.
+      await tester.tapAt(const Offset(240, 40));
+      await tester.pumpAndSettle();
+
+      expect(hive.createdKind, isNull);
+      expect(find.text('Edit New coding space'), findsNothing);
+    });
   });
 
   group('Space editor', () {
@@ -217,13 +344,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    // Get.snackbar keeps a 3 s timer alive; a test that ends with a
-    // toast on screen fails the binding's pending-timer invariant and
-    // leaks the snackbar into the next test. Let it dismiss first.
-    Future<void> clearToast(WidgetTester tester) async {
-      await tester.pump(const Duration(seconds: 4));
-      await tester.pumpAndSettle();
-    }
+    Future<void> clearToast(WidgetTester tester) => _clearToast(tester);
 
     testWidgets('name, description and rules are saved through saveSpace',
         (tester) async {
@@ -386,6 +507,29 @@ void main() {
 class _RecordingHive extends HiveService {
   Space? lastSaved;
   final deleteRequests = <String>[];
+  SpaceKind? createdKind;
+  int _createCalls = 0;
+
+  @override
+  Future<Space> createSpace({SpaceKind kind = SpaceKind.general}) async {
+    createdKind = kind;
+    _createCalls += 1;
+    final template = Space.builtIns.firstWhere((s) => s.kind == kind);
+    final space = Space(
+      id: 'custom_$_createCalls',
+      name: 'New ${kind.name} space',
+      description: template.description,
+      kind: kind,
+      systemCard: template.systemCard,
+      allowedTools: template.allowedTools,
+      memory: template.memory,
+      chatStyle: template.chatStyle,
+      cloud: template.cloud,
+      isBuiltIn: false,
+    );
+    await saveSpace(space);
+    return space;
+  }
 
   @override
   Future<void> saveSpace(Space space) async {

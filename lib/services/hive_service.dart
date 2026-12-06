@@ -221,4 +221,72 @@ class HiveService extends GetxService {
     await _settingsBox.delete(key);
     return true;
   }
+
+  /// Creates and stores a custom space from the built-in template of
+  /// [kind], then returns it. The row is written immediately so the
+  /// space is usable from the picker right away; the editor opens on
+  /// the returned object so the user can rename it and tune its
+  /// policies. `saveSpace` writes the same `space_<id>` row, and
+  /// `_seedSpaces` only fills built-in ids that are absent — so this
+  /// row is never overwritten by a later launch.
+  ///
+  /// The template supplies the kind's rules, tools, memory policy,
+  /// chat style and cloud policy; only the id, name and built-in flag
+  /// differ, so a coding space starts with the coding tools rather than
+  /// with nothing (or with everything).
+  Future<Space> createSpace({SpaceKind kind = SpaceKind.general}) async {
+    final template = Space.builtIns.firstWhere(
+      (s) => s.kind == kind,
+      orElse: () => Space.general,
+    );
+    final space = Space(
+      id: _newCustomSpaceId(),
+      name: _uniqueSpaceName(_placeholderName(kind)),
+      description: template.description,
+      kind: kind,
+      systemCard: template.systemCard,
+      allowedTools: template.allowedTools,
+      memory: template.memory,
+      chatStyle: template.chatStyle,
+      cloud: template.cloud,
+      isBuiltIn: false,
+    );
+    await saveSpace(space);
+    return space;
+  }
+
+  /// A name for a not-yet-renamed custom space, by kind.
+  static String _placeholderName(SpaceKind kind) => switch (kind) {
+        SpaceKind.general => 'New space',
+        SpaceKind.coding => 'New coding space',
+        SpaceKind.phoneAutomation => 'New phone space',
+        SpaceKind.writing => 'New writing space',
+        SpaceKind.private => 'New private space',
+      };
+
+  /// [base], or `base 2`, `base 3` … when that name is already taken.
+  /// Two untouched "New space" rows would be indistinguishable in the
+  /// picker, so a second creation gets a number.
+  String _uniqueSpaceName(String base) {
+    final names = {for (final s in getSpaces()) s.name.toLowerCase()};
+    if (!names.contains(base.toLowerCase())) return base;
+    for (var n = 2;; n++) {
+      final candidate = '$base $n';
+      if (!names.contains(candidate.toLowerCase())) return candidate;
+    }
+  }
+
+  /// A fresh id that no stored or built-in space uses. The timestamp
+  /// keeps ids readable; the loop keeps them unique when two creations
+  /// land in the same millisecond.
+  String _newCustomSpaceId() {
+    final taken = {for (final s in getSpaces()) s.id};
+    var n = DateTime.now().millisecondsSinceEpoch;
+    var id = 'custom_$n';
+    while (taken.contains(id)) {
+      n += 1;
+      id = 'custom_$n';
+    }
+    return id;
+  }
 }
