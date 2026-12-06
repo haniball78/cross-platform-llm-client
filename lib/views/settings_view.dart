@@ -25,6 +25,7 @@ import 'log_view.dart';
 import 'spaces_view.dart';
 import 'skills_view.dart';
 import 'create_bot_sheet.dart';
+import 'bot_skills_sheet.dart';
 import '../core/haptics.dart';
 
 const _tabular = [FontFeature.tabularFigures()];
@@ -178,12 +179,18 @@ class SettingsView extends GetView<SettingsController> {
             const SectionHeader('Bots'),
             // Bots are on by default: the list is always shown.
             // Custom bots can be created here and deleted from
-            // their row; built-ins have no delete action.
+            // their row; built-ins have no delete action. Tapping a
+            // row opens that bot's skill assignment: the summary
+            // line under each name names the skills it loads.
             if (Get.isRegistered<HiveService>())
               Obx(() {
                 final hive = Get.find<HiveService>();
                 // Read so the list rebuilds on every bot save/delete.
                 hive.botsVersion.value;
+                // And on every skill save/delete: a renamed skill
+                // changes the summary line under a bot's name.
+                hive.skillsVersion.value;
+                final skills = hive.getSkills();
                 return AppGroup(dividerIndent: 60, children: [
                   for (final bot in hive.getBots())
                     AppRow(
@@ -192,7 +199,8 @@ class SettingsView extends GetView<SettingsController> {
                           ? null
                           : _BotLetterAvatar(bot.name),
                       title: bot.name,
-                      subtitle: bot.description,
+                      subtitle:
+                          '${bot.description}\nSkills: ${bot.skillLabels(skills).join(', ')}',
                       trailing: bot.isBuiltIn
                           ? null
                           : IconButton(
@@ -202,6 +210,7 @@ class SettingsView extends GetView<SettingsController> {
                               onPressed: () =>
                                   _deleteBot(context, bot.id, bot.name),
                             ),
+                      onTap: () => showBotSkillsSheet(context, bot),
                     ),
                   AppRow(
                     icon: Icons.add_rounded,

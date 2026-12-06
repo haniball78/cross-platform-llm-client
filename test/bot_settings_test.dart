@@ -82,7 +82,9 @@ void main() {
     for (final name in ['General Bot', 'Chat Bot', 'Phone Bot']) {
       expect(find.text(name), findsOneWidget, reason: name);
     }
-    expect(find.text('Does everything: plans, tools, files, browser.'),
+    // The subtitle is two lines now: the description plus the skill
+    // summary (slice 3), so match the description as a substring.
+    expect(find.textContaining('Does everything: plans, tools, files, browser.'),
         findsOneWidget);
   });
 

@@ -12,8 +12,10 @@ import '../controllers/settings_controller.dart';
 import '../controllers/model_controller.dart';
 import '../controllers/home_controller.dart';
 import '../models/space.dart';
+import '../models/skill.dart';
 import '../services/agent_service.dart';
 import '../services/cluster_service.dart';
+import '../services/hive_service.dart';
 import '../services/inference_service.dart';
 import '../services/local_image_service.dart';
 import '../ffi/sd_ffi_bindings.dart';
@@ -100,6 +102,30 @@ class _CustomBadge extends StatelessWidget {
       child: Text('Custom',
           style: GoogleFonts.inter(
               fontSize: 10.5, fontWeight: FontWeight.w600, color: hint)),
+    );
+  }
+}
+
+/// One skill chip in the bot picker row: a skill name, "All skills"
+/// when the bot loads everything, "No skills" when it loads none.
+/// Same shape as [_CustomBadge], one size smaller than the row text.
+class _SkillChip extends StatelessWidget {
+  const _SkillChip(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final hint = Theme.of(context).hintColor;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: hint.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(label,
+          style: GoogleFonts.inter(
+              fontSize: 10.5, fontWeight: FontWeight.w500, color: hint)),
     );
   }
 }
@@ -1011,6 +1037,12 @@ class ChatView extends GetView<ChatController> {
           child: Obx(() {
             final activeId = controller.activeBotId.value;
             final bots = controller.bots;
+            // The skills behind each bot's chips. Guarded: the picker
+            // never runs without HiveService in the app, but a test
+            // pumping ChatView alone must not crash on the lookup.
+            final skills = Get.isRegistered<HiveService>()
+                ? Get.find<HiveService>().getSkills()
+                : const <Skill>[];
             final text = isDark ? Colors.white : const Color(0xFF0B0B0C);
             final blue = _appleBlue(ctx);
             final hint = Theme.of(ctx).hintColor;
@@ -1082,6 +1114,16 @@ class ChatView extends GetView<ChatController> {
                                       overflow: TextOverflow.ellipsis,
                                       style: GoogleFonts.inter(
                                           fontSize: 12.5, color: hint)),
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    children: [
+                                      for (final label
+                                          in bot.skillLabels(skills))
+                                        _SkillChip(label),
+                                    ],
+                                  ),
                                 ]),
                           ),
                           const SizedBox(width: 8),

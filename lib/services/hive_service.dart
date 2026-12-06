@@ -319,9 +319,25 @@ class HiveService extends GetxService {
   /// One bot by id: the stored version when present, otherwise the
   /// built-in. Unknown ids fall back to General Bot — a deleted
   /// custom bot never leaves a session without a bot.
+  ///
+  /// A stored row written before skills existed has no `skillIds`
+  /// key: the built-in defaults are applied on read (Chat: no
+  /// skills, Phone: the phone skill), so a user who never touched
+  /// skills sees exactly today's behaviour. General's default is
+  /// null, which [Bot.fromMap] already gives, and a custom bot
+  /// keeps null (all skills). No Hive migration is needed.
   Bot? getBot(String id) {
     final value = _settingsBox.get('$_botPrefix$id');
-    if (value is Map) return Bot.fromMap(value);
+    if (value is Map) {
+      final bot = Bot.fromMap(value);
+      if (!value.containsKey('skillIds')) {
+        for (final builtIn in Bot.builtIns) {
+          if (builtIn.id != id || builtIn.skillIds == null) continue;
+          return bot.copyWith(skillIds: builtIn.skillIds);
+        }
+      }
+      return bot;
+    }
     for (final bot in Bot.builtIns) {
       if (bot.id == id) return bot;
     }
