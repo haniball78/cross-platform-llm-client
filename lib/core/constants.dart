@@ -11,6 +11,9 @@ class AppConstants {
   static const String keyInferenceMode = 'inference_mode'; // 'local' or 'cloud'
   // Phase 4 — the space last picked for a chat; new chats start there.
   static const String keyLastSpaceId = 'last_space_id';
+  // Bots — the bot last picked for a chat; new chats start there.
+  // Bots are on by default, so this is always read, never gated.
+  static const String keyLastBotId = 'last_bot_id';
   // Phase 4 slice 6 — spaces are opt-in. Off (the default) means the app
   // behaves exactly as it did before spaces: no picker, no space bound to
   // new chats, no prompt card, no tool/memory filtering, no cloud lock.

@@ -18,6 +18,7 @@ import '../core/constants.dart';
 import '../core/ui.dart';
 import '../models/chat_message.dart';
 import '../models/chat_session.dart';
+import '../models/bot.dart';
 import '../models/space.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import '../services/hive_service.dart';
@@ -99,6 +100,25 @@ class ChatController extends GetxController {
   /// policy is the pre-space behaviour the services already implement:
   /// no prompt card, no tool filter, no memory scoping, no cloud lock.
   Space? get policySpace => spacesEnabled ? activeSpace : null;
+
+  // Bots — the bot the current chat talks to. The session stores the
+  // id; this is the live, observable copy the UI and prompt read.
+  // Bots are ON by default: there is no toggle and no "off" state.
+  // A session created before bots existed reads as General Bot.
+  final activeBotId = Bot.generalBotId.obs;
+
+  /// The bot of the current chat. Unknown/deleted ids fall back to
+  /// General Bot, never to an empty persona.
+  Bot get activeBot => _hive.getBot(activeBotId.value) ?? Bot.generalBot;
+
+  /// Every bot the picker offers: built-ins (with stored edits) plus
+  /// any custom ones, straight from Hive.
+  List<Bot> get bots => _hive.getBots();
+
+  /// The bot policy for this run — always the active bot. Unlike
+  /// spaces, bots are never null: the General Bot is the default
+  /// for every chat, old or new.
+  Bot get policyBot => activeBot;
 
   final isLoading = false.obs;
   final inputText = ''.obs;
@@ -269,10 +289,13 @@ class ChatController extends GetxController {
     // The new chat inherits the space the user is in right now — only
     // when spaces are enabled. While off, a session carries no space at
     // all, exactly like chats created before spaces existed.
+    // The bot is always bound: bots are on by default and General Bot
+    // is the default for every new chat.
     final session = ChatSession(
       id: id,
       title: 'New Chat',
       spaceId: spacesEnabled ? activeSpaceId.value : null,
+      botId: activeBotId.value,
     );
     _hive.saveSession(id, session.toMap());
     sessions.insert(0, session);
@@ -380,6 +403,9 @@ class ChatController extends GetxController {
   /// space saves the fact under its own id so no other space reads
   /// it. A save failure never breaks sending. While spaces are off the
   /// fact is saved globally, exactly as before spaces existed.
+  /// Bots: a bot-scoped bot saves the fact under its own id so no
+  /// other bot reads it. The bot scope wins over the space scope —
+  /// the bot is who the chat talks to; the space is only its context.
   Future<void> _saveExplicitRememberRequest(String text) async {
     final fact = extractRememberRequest(text);
     if (fact == null) return;
@@ -388,14 +414,21 @@ class ChatController extends GetxController {
     if (!memory.enabled.value) return;
     final space = policySpace;
     if (space != null && !space.memory.longTerm) return;
+    final bot = policyBot;
+    if (!bot.memory.longTerm) return;
+    final botScope = bot.memory.scope == BotMemoryScope.bot;
     final spaceScope =
-        space != null && space.memory.scope == SpaceMemoryScope.space;
+        !botScope && space != null && space.memory.scope == SpaceMemoryScope.space;
     try {
       await memory.remember(
         fact,
-        scope:
-            spaceScope ? MemoryFactScope.space : MemoryFactScope.global,
+        scope: botScope
+            ? MemoryFactScope.bot
+            : spaceScope
+                ? MemoryFactScope.space
+                : MemoryFactScope.global,
         spaceId: spaceScope ? space.id : null,
+        botId: botScope ? bot.id : null,
       );
     } catch (_) {
       // A save failure must never break sending the message.
@@ -436,6 +469,40 @@ class ChatController extends GetxController {
         return '${space.name} space is local-only — the agent brain is '
             'set to cloud. Set the brain to local or both in Settings, '
             'or switch this chat to another space. This chat will not '
+            'use the cloud.';
+      }
+    }
+    return null;
+  }
+
+  /// The honest refusal text when the active bot forbids cloud
+  /// inference for this run, or null when the run may proceed.
+  /// Mirrors [spaceCloudRefusal] exactly, naming the bot instead of
+  /// the space. No built-in bot is local-only, so this is dormant
+  /// until a local-only bot exists — the mechanism is proven by
+  /// test, not by a built-in.
+  String? botCloudRefusal({
+    required String inferenceMode,
+    required bool localModelLoaded,
+  }) {
+    final bot = activeBot;
+    if (bot.cloud != BotCloudPolicy.localOnly) return null;
+    if (inferenceMode != 'local') {
+      return '${bot.name} is local-only — inference is set to '
+          'cloud. Load a local model in Models, or switch this chat to '
+          'another bot. This chat will not use the cloud.';
+    }
+    if (!localModelLoaded) {
+      return '${bot.name} is local-only — no local model is '
+          'loaded. Load a GGUF or LiteRT-LM model in Models, or switch '
+          'this chat to another bot. This chat will not use the cloud.';
+    }
+    if (Get.isRegistered<AgentService>()) {
+      final agent = Get.find<AgentService>();
+      if (agent.toolsEnabled.value && agent.brainMode.value == 'cloud') {
+        return '${bot.name} is local-only — the agent brain is '
+            'set to cloud. Set the brain to local or both in Settings, '
+            'or switch this chat to another bot. This chat will not '
             'use the cloud.';
       }
     }
@@ -904,10 +971,14 @@ class ChatController extends GetxController {
         'local';
     final localModelLoaded = Get.isRegistered<InferenceService>() &&
         Get.find<InferenceService>().isModelLoaded.value;
-    final refusal = spaceCloudRefusal(
-      inferenceMode: inferenceMode,
-      localModelLoaded: localModelLoaded,
-    );
+    final refusal = botCloudRefusal(
+          inferenceMode: inferenceMode,
+          localModelLoaded: localModelLoaded,
+        ) ??
+        spaceCloudRefusal(
+          inferenceMode: inferenceMode,
+          localModelLoaded: localModelLoaded,
+        );
     if (refusal != null) {
       _saveAssistantMessage(content: refusal);
       isLoading.value = false;
@@ -979,6 +1050,7 @@ class ChatController extends GetxController {
           chatSystemPrompt,
           memory,
           space: spacePolicy,
+          bot: policyBot,
         );
         if (memory.enabled.value &&
             (spacePolicy?.memory.longTerm ?? true) &&
@@ -1017,7 +1089,11 @@ class ChatController extends GetxController {
           // Phase 4 slice 3 — the space filters the tools and the
           // memory of this run and, for Private, locks out the cloud.
           // Slice 6: null while spaces are off (the old behaviour).
+          // Bots: the bot filters the same way, always — the bot's
+          // allow-list intersects the space's, so a bot can never
+          // widen what its space forbids.
           space: policySpace,
+          bot: policyBot,
           onToolUse: (line) {
             if (generationId != _generationSerial) return;
             _saveAssistantMessage(content: line);
@@ -1349,11 +1425,13 @@ class ChatController extends GetxController {
     });
   }
 
-  /// The system prompt for the next reply: the active space's short card,
-  /// then the user's own prompt (global or per-model). Used by both the
-  /// plain-chat path and the agent loop, so a space applies to both.
-  /// While spaces are off no card is injected — the prompt is the
-  /// user's own, exactly as before spaces existed.
+  /// The system prompt for the next reply: the active bot's short
+  /// card first, then the active space's card, then the user's own
+  /// prompt (global or per-model). Used by both the plain-chat path
+  /// and the agent loop, so a bot applies to both. The bot card is
+  /// always injected — bots are on by default. While spaces are off
+  /// no space card is injected — the prompt is the user's own,
+  /// exactly as before spaces existed.
   String get effectiveSystemPrompt {
     final settings = Get.find<SettingsController>();
     final inference = Get.find<InferenceService>();
@@ -1361,9 +1439,11 @@ class ChatController extends GetxController {
         ? inference.loadedModelName.value
         : settings.selectedCloudModelName;
     final base = settings.effectiveSystemPromptForModel(modelName);
-    final card = policySpace?.promptCard;
-    if (card == null) return base;
-    return base.trim().isEmpty ? card : '$card\n\n$base';
+    final spaceCard = policySpace?.promptCard;
+    final cards = spaceCard == null
+        ? policyBot.promptCard
+        : '${policyBot.promptCard}\n\n$spaceCard';
+    return base.trim().isEmpty ? cards : '$cards\n\n$base';
   }
 
   String _attachmentTypeForExtension(String extension) {

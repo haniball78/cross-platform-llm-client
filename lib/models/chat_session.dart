@@ -11,6 +11,13 @@ class ChatSession {
   /// spaces existed — they are read as General.
   final String? spaceId;
 
+  /// The bot this chat talks to. A session is bound to exactly one
+  /// bot, the same rule as spaces: switching bots never reinterprets
+  /// existing history, it starts a new chat instead. Null on
+  /// sessions created before bots existed — they are read as
+  /// General Bot.
+  final String? botId;
+
   ChatSession({
     required this.id,
     String? title,
@@ -18,6 +25,7 @@ class ChatSession {
     DateTime? updatedAt,
     this.lastMessage,
     this.spaceId,
+    this.botId,
   })  : title = title ?? 'New Chat',
         createdAt = createdAt ?? DateTime.now(),
         updatedAt = updatedAt ?? DateTime.now();
@@ -29,6 +37,7 @@ class ChatSession {
         'updatedAt': updatedAt.toIso8601String(),
         'lastMessage': lastMessage,
         'spaceId': spaceId,
+        'botId': botId,
       };
 
   factory ChatSession.fromMap(Map<dynamic, dynamic> map) => ChatSession(
@@ -41,6 +50,9 @@ class ChatSession {
             map['spaceId'] is String && (map['spaceId'] as String).isNotEmpty
                 ? map['spaceId'] as String
                 : null,
+        botId: map['botId'] is String && (map['botId'] as String).isNotEmpty
+            ? map['botId'] as String
+            : null,
       );
 
   ChatSession copyWith({
@@ -48,6 +60,7 @@ class ChatSession {
     DateTime? updatedAt,
     String? lastMessage,
     String? spaceId,
+    String? botId,
   }) =>
       ChatSession(
         id: id,
@@ -56,5 +69,6 @@ class ChatSession {
         updatedAt: updatedAt ?? DateTime.now(),
         lastMessage: lastMessage ?? this.lastMessage,
         spaceId: spaceId ?? this.spaceId,
+        botId: botId ?? this.botId,
       );
 }

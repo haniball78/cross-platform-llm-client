@@ -33,7 +33,7 @@ extension MemoryFactTypeLabel on MemoryFactType {
 /// Which scope a fact belongs to. Global facts are used everywhere;
 /// space/session facts only inside their scope (session scope is
 /// reserved for future use — today everything is global).
-enum MemoryFactScope { global, space, session }
+enum MemoryFactScope { global, space, session, bot }
 
 extension MemoryFactScopeLabel on MemoryFactScope {
   String get label => name;
@@ -85,6 +85,11 @@ class MemoryFact {
   /// (they are unattributable, so no space can claim them).
   final String? spaceId;
 
+  /// The bot a `bot`-scoped fact belongs to. Null for every other
+  /// fact. A bot-scoped fact is only read inside its own bot — the
+  /// same rule as a space-scoped fact, for bots.
+  final String? botId;
+
   /// Last time this fact was selected for a prompt (or created).
   /// Drives the recency bonus in selective retrieval.
   final DateTime lastUsedAt;
@@ -96,6 +101,7 @@ class MemoryFact {
     this.scope = MemoryFactScope.global,
     this.importance = MemoryFactImportance.medium,
     this.spaceId,
+    this.botId,
     DateTime? lastUsedAt,
   }) : lastUsedAt = lastUsedAt ?? DateTime.now();
 
@@ -115,6 +121,7 @@ class MemoryFact {
         'scope': scope.name,
         'importance': importance.name,
         if (spaceId != null) 'spaceId': spaceId,
+        if (botId != null) 'botId': botId,
         'lastUsedAt': lastUsedAt.toIso8601String(),
       };
 
@@ -127,6 +134,7 @@ class MemoryFact {
       importance:
           MemoryFactImportanceLabel.fromName(map['importance'] as String?),
       spaceId: map['spaceId'] == null ? null : '${map['spaceId']}',
+      botId: map['botId'] == null ? null : '${map['botId']}',
       lastUsedAt: DateTime.tryParse('${map['lastUsedAt'] ?? ''}') ??
           DateTime.now(),
     );
@@ -138,6 +146,7 @@ class MemoryFact {
     MemoryFactScope? scope,
     MemoryFactImportance? importance,
     String? spaceId,
+    String? botId,
     DateTime? lastUsedAt,
   }) =>
       MemoryFact(
@@ -147,6 +156,7 @@ class MemoryFact {
         scope: scope ?? this.scope,
         importance: importance ?? this.importance,
         spaceId: spaceId ?? this.spaceId,
+        botId: botId ?? this.botId,
         lastUsedAt: lastUsedAt ?? this.lastUsedAt,
       );
 }
@@ -191,6 +201,7 @@ class MemoryFactStore {
     MemoryFactScope scope = MemoryFactScope.global,
     MemoryFactImportance importance = MemoryFactImportance.medium,
     String? spaceId,
+    String? botId,
   }) {
     final clean = redactSecrets(fact.trim());
     if (clean.isEmpty || clean.length > maxFactLength) return facts;
@@ -204,6 +215,7 @@ class MemoryFactStore {
         scope: scope,
         importance: importance,
         spaceId: spaceId,
+        botId: botId,
       ));
     while (next.length > maxFacts) {
       next.removeAt(0);
@@ -215,14 +227,17 @@ class MemoryFactStore {
   /// long-term memory gets nothing at all; otherwise global facts
   /// come through only when [readGlobal], and a space-scoped fact
   /// only in the exact space it was saved in ([spaceId]) — a fact
-  /// saved in Coding never leaks into Writing. Session-scoped facts
-  /// are excluded here: they belong to the live session summary path,
-  /// never to the cross-chat fact list.
+  /// saved in Coding never leaks into Writing. A bot-scoped fact
+  /// only in the exact bot it was saved in ([botId]) — the same
+  /// rule, for bots. Session-scoped facts are excluded here: they
+  /// belong to the live session summary path, never to the
+  /// cross-chat fact list.
   static List<String> forSpace(
     List<MemoryFact> facts, {
     required bool longTerm,
     required bool readGlobal,
     String? spaceId,
+    String? botId,
   }) {
     if (!longTerm) return const [];
     return [
@@ -230,7 +245,10 @@ class MemoryFactStore {
         if ((fact.scope == MemoryFactScope.global && readGlobal) ||
             (fact.scope == MemoryFactScope.space &&
                 spaceId != null &&
-                fact.spaceId == spaceId))
+                fact.spaceId == spaceId) ||
+            (fact.scope == MemoryFactScope.bot &&
+                botId != null &&
+                fact.botId == botId))
           fact.text,
     ];
   }

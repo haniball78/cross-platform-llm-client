@@ -206,6 +206,7 @@ class AgentMemoryService extends GetxService {
     MemoryFactScope scope = MemoryFactScope.global,
     MemoryFactImportance importance = MemoryFactImportance.medium,
     String? spaceId,
+    String? botId,
   }) async {
     final next = MemoryFactStore.addFact(
       factObjects.toList(),
@@ -214,6 +215,7 @@ class AgentMemoryService extends GetxService {
       scope: scope,
       importance: importance,
       spaceId: spaceId,
+      botId: botId,
     );
     if (next.length == factObjects.length) return false;
     factObjects.assignAll(next);

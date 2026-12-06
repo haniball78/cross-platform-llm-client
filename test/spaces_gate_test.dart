@@ -7,6 +7,7 @@ import 'package:privatelm/controllers/chat_controller.dart';
 import 'package:privatelm/controllers/settings_controller.dart';
 import 'package:privatelm/core/constants.dart';
 import 'package:privatelm/models/chat_session.dart';
+import 'package:privatelm/models/bot.dart';
 import 'package:privatelm/models/space.dart';
 import 'package:privatelm/services/hive_service.dart';
 import 'package:privatelm/services/inference_service.dart';
@@ -82,7 +83,10 @@ void main() {
 
     test('the system prompt has no space card', () {
       final base = settings.effectiveSystemPromptForModel('');
-      expect(chat.effectiveSystemPrompt, base);
+      // Bots are on by default, so the General Bot card rides the
+      // prompt even while spaces are off — but no space card does.
+      expect(chat.effectiveSystemPrompt,
+          '${Bot.generalBot.promptCard}\n\n$base');
       expect(chat.effectiveSystemPrompt, isNot(contains('Work in the')));
     });
 
@@ -130,9 +134,16 @@ void main() {
 
     test('the space card leads the system prompt', () async {
       await chat.setActiveSpace('coding');
+      // The bot card leads (bots are always on); the space card
+      // follows it, ahead of the user's own prompt.
       expect(
         chat.effectiveSystemPrompt,
-        startsWith(Space.byId('coding').promptCard),
+        startsWith(Bot.generalBot.promptCard),
+      );
+      expect(
+        chat.effectiveSystemPrompt,
+        contains(
+            '${Bot.generalBot.promptCard}\n\n${Space.byId('coding').promptCard}'),
       );
     });
 

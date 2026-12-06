@@ -8,6 +8,7 @@ import 'package:privatelm/controllers/settings_controller.dart';
 import 'package:privatelm/core/constants.dart';
 import 'package:privatelm/models/chat_message.dart';
 import 'package:privatelm/models/chat_session.dart';
+import 'package:privatelm/models/bot.dart';
 import 'package:privatelm/models/space.dart';
 import 'package:privatelm/services/hive_service.dart';
 import 'package:privatelm/services/inference_service.dart';
@@ -182,7 +183,14 @@ void main() {
     test('the active space card leads the system prompt', () async {
       await chat.setActiveSpace('coding');
       final prompt = chat.effectiveSystemPrompt;
-      expect(prompt, startsWith(Space.byId('coding').promptCard));
+      // The bot card leads (bots are always on); the space card
+      // follows it, ahead of the user's own prompt.
+      expect(prompt, startsWith(Bot.generalBot.promptCard));
+      expect(
+        prompt,
+        contains(
+            '${Bot.generalBot.promptCard}\n\n${Space.byId('coding').promptCard}'),
+      );
       expect(prompt, contains(AppConstants.systemPrompt));
     });
 

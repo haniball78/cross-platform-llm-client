@@ -1,6 +1,7 @@
 import 'package:get/get.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import '../core/constants.dart';
+import '../models/bot.dart';
 import '../models/space.dart';
 
 class HiveService extends GetxService {
@@ -32,6 +33,7 @@ class HiveService extends GetxService {
         !currentServerKeys.contains(key));
     await _settingsBox.deleteAll(obsoleteServerKeys);
     await _seedSpaces();
+    await _seedBots();
     return this;
   }
 
@@ -288,5 +290,64 @@ class HiveService extends GetxService {
       id = 'custom_$n';
     }
     return id;
+  }
+
+  // ─── Bots ────────────────────────────────────────────────
+  // Stored in the settings box as plain maps, keyed `bot_<id>` —
+  // the same shape as spaces, but a separate prefix and a separate
+  // entity: bots are never spaces. A stored edit (a future
+  // custom-bot editor) survives reseeding: only missing built-ins
+  // are filled. Bots are ON by default, so there is no enable
+  // toggle and no "off" state to restore.
+  static const String _botPrefix = 'bot_';
+
+  /// Seeds the built-in bots once. Idempotent: an existing row is
+  /// never overwritten.
+  Future<void> _seedBots() async {
+    for (final bot in Bot.builtIns) {
+      final key = '$_botPrefix${bot.id}';
+      if (!_settingsBox.containsKey(key)) {
+        await _settingsBox.put(key, bot.toMap());
+      }
+    }
+  }
+
+  /// One bot by id: the stored version when present, otherwise the
+  /// built-in. Unknown ids fall back to General Bot — a deleted
+  /// custom bot never leaves a session without a bot.
+  Bot? getBot(String id) {
+    final value = _settingsBox.get('$_botPrefix$id');
+    if (value is Map) return Bot.fromMap(value);
+    for (final bot in Bot.builtIns) {
+      if (bot.id == id) return bot;
+    }
+    return null;
+  }
+
+  /// Every bot: the built-ins in their canonical order (with stored
+  /// overrides applied), then any custom bot stored under the
+  /// prefix. Custom-bot creation is a later slice; this already
+  /// lists one if it exists.
+  List<Bot> getBots() {
+    final result = <Bot>[];
+    for (final builtIn in Bot.builtIns) {
+      result.add(getBot(builtIn.id) ?? builtIn);
+    }
+    final custom = <Bot>[];
+    for (final key in _settingsBox.keys) {
+      if (key is! String || !key.startsWith(_botPrefix)) continue;
+      final id = key.substring(_botPrefix.length);
+      if (Bot.builtIns.any((b) => b.id == id)) continue;
+      final value = _settingsBox.get(key);
+      if (value is Map) custom.add(Bot.fromMap(value));
+    }
+    custom.sort((a, b) => a.name.compareTo(b.name));
+    result.addAll(custom);
+    return result;
+  }
+
+  /// Stores a bot (a built-in edit, or a future custom bot).
+  Future<void> saveBot(Bot bot) async {
+    await _settingsBox.put('$_botPrefix${bot.id}', bot.toMap());
   }
 }

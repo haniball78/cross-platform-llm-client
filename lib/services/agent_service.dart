@@ -11,6 +11,7 @@ import '../core/redact.dart';
 import '../controllers/cloud_model_controller.dart';
 import '../controllers/model_controller.dart';
 import '../controllers/settings_controller.dart';
+import '../models/bot.dart';
 import '../models/space.dart';
 import '../models/task_run.dart';
 import '../utils/base64_lenient.dart';
@@ -601,16 +602,26 @@ class AgentService extends GetxService {
     String systemPrompt,
     AgentMemoryService? memory, {
     Space? space,
+    Bot? bot,
   }) {
     if (memory == null || !memory.enabled.value) return systemPrompt;
     final policy = space?.memory;
-    final facts = space == null
+    final botPolicy = bot?.memory;
+    // A bot that keeps no long-term memory reads nothing, same as
+    // a space that keeps none. Global facts need both policies to
+    // allow them.
+    final longTerm =
+        (policy?.longTerm ?? true) && (botPolicy?.longTerm ?? true);
+    final readGlobal =
+        (policy?.readGlobal ?? true) && (botPolicy?.readGlobal ?? true);
+    final facts = space == null && bot == null
         ? memory.facts.toList()
         : MemoryFactStore.forSpace(
             memory.factObjects.toList(),
-            longTerm: policy?.longTerm ?? true,
-            readGlobal: policy?.readGlobal ?? true,
-            spaceId: space.id,
+            longTerm: longTerm,
+            readGlobal: readGlobal,
+            spaceId: space?.id,
+            botId: bot?.id,
           );
     if (facts.isEmpty) return systemPrompt;
     return '$systemPrompt\n\n${AgentMemoryStore.memorySection(facts)}';
@@ -653,6 +664,7 @@ class AgentService extends GetxService {
     required String systemPrompt,
     String? sessionId,
     Space? space,
+    Bot? bot,
     void Function(String line)? onToolUse,
     bool Function()? shouldStop,
   }) async {
@@ -660,8 +672,13 @@ class AgentService extends GetxService {
     // forbids the cloud outright (the loop never escalates, even when
     // the brain mode says cloud), and every space narrows the tools
     // and the memory it may use. No space means the old behaviour,
+    // unchanged, for non-chat callers. Bots: the bot is a policy the
+    // same way — a local-only bot locks out the cloud, and the bot's
+    // allow-list intersects the space's, so a bot can never widen
+    // what its space forbids. No bot means the old behaviour,
     // unchanged, for non-chat callers.
-    final cloudAllowed = space?.cloud != SpaceCloudPolicy.localOnly;
+    final cloudAllowed = space?.cloud != SpaceCloudPolicy.localOnly &&
+        bot?.cloud != BotCloudPolicy.localOnly;
     final toolUses = <String>[];
     final messages = List<Map<String, String>>.from(history);
     var lastUserTurn = lastUserText;
@@ -729,18 +746,22 @@ class AgentService extends GetxService {
     // engine's conversation resets on every run.
     final memory = _memory;
     final memoryPolicy = space?.memory;
-    final longTermMemory = memoryPolicy?.longTerm ?? true;
+    final botMemoryPolicy = bot?.memory;
+    final longTermMemory =
+        (memoryPolicy?.longTerm ?? true) && (botMemoryPolicy?.longTerm ?? true);
     final memoryFacts = memory == null ||
             !memory.enabled.value ||
             !longTermMemory
         ? <String>[]
-        : space == null
+        : space == null && bot == null
             ? memory.facts.toList()
             : MemoryFactStore.forSpace(
                 memory.factObjects.toList(),
                 longTerm: longTermMemory,
-                readGlobal: memoryPolicy?.readGlobal ?? true,
-                spaceId: space.id,
+                readGlobal: (memoryPolicy?.readGlobal ?? true) &&
+                    (botMemoryPolicy?.readGlobal ?? true),
+                spaceId: space?.id,
+                botId: bot?.id,
               );
     String summaryText = '';
     if (memory != null &&
@@ -757,11 +778,37 @@ class AgentService extends GetxService {
     // Computed once per run, never cached across runs; executeTool
     // re-checks it before running anything.
     final availability = await toolAvailability();
-    // The space's allow-list intersected with what is usable right
-    // now, in the space's order. It filters listTools, the run
-    // context, and executeTool (defense in depth) — a real tool the
-    // space does not allow is refused exactly like a disabled one.
-    final allowedToolNames = space?.allowedFrom(availability.toolNames);
+    // The bot's allow-list intersected with the space's, then with
+    // what is usable right now, in the bot's order. It filters
+    // listTools, the run context, and executeTool (defense in depth)
+    // — a real tool the bot or the space does not allow is refused
+    // exactly like a disabled one. A null bot list means every tool;
+    // a null space means no space filter.
+    final botAllowed = bot?.allowedFrom(availability.toolNames);
+    final List<String>? allowedToolNames;
+    if (space == null) {
+      allowedToolNames = botAllowed;
+    } else {
+      final spaceAllowed =
+          space.allowedFrom(availability.toolNames).toSet();
+      allowedToolNames = [
+        for (final t in (botAllowed ?? availability.toolNames))
+          if (spaceAllowed.contains(t)) t
+      ];
+    }
+    // The policy-level intersection (no availability filter) for
+    // executeTool: availability is re-checked live there, while the
+    // bot and space policies never widen.
+    final List<String>? policyAllowedTools = bot == null
+        ? space?.allowedTools
+        : bot.allowedTools == null
+            ? space?.allowedTools
+            : space == null
+                ? bot.allowedTools
+                : [
+                    for (final t in bot.allowedTools!)
+                      if (space.allowedTools.contains(t)) t
+                  ];
 
     // The frozen system prompt for this run: the base prompt plus
     // the tools pointer plus the plan format — the same string on
@@ -1342,10 +1389,12 @@ class AgentService extends GetxService {
                   availability: availability,
                   name: name,
                   space: space,
-                  // The space's own list, not the run snapshot's
-                  // intersection: availability is re-checked live by
-                  // executeTool, while the space policy never widens.
-                  allowedTools: space?.allowedTools);
+                  bot: bot,
+                  // The bot's and space's own lists, not the run
+                  // snapshot's intersection: availability is
+                  // re-checked live by executeTool, while the bot
+                  // and space policies never widen.
+                  allowedTools: policyAllowedTools);
       final toolDurationMs =
           DateTime.now().difference(toolStartedAt).inMilliseconds;
       final normalized = ResultNormalizer.normalize(result);
@@ -3273,6 +3322,7 @@ class AgentService extends GetxService {
     required ToolAvailability availability,
     required String name,
     Space? space,
+    Bot? bot,
     List<String>? allowedTools,
   }) async {
     try {
@@ -3280,6 +3330,7 @@ class AgentService extends GetxService {
         call,
         availability: availability,
         space: space,
+        bot: bot,
         allowedTools: allowedTools,
       ).timeout(toolExecutionTimeout);
     } on TimeoutException {
@@ -3301,18 +3352,25 @@ class AgentService extends GetxService {
     Map<String, dynamic> call, {
     ToolAvailability? availability,
     Space? space,
+    Bot? bot,
     Iterable<String>? allowedTools,
   }) async {
     final name = '${call['tool'] ?? call['action'] ?? ''}';
     final avail = availability ?? await toolAvailability();
     // Phase 4 slice 3 — the space's allow-list is a hard gate here
     // too, not only in the list: a plan hint, a stale call, or a
-    // hand-written JSON cannot run a tool the space forbids.
-    final allowed = allowedTools?.toSet() ?? space?.allowedTools.toSet();
+    // hand-written JSON cannot run a tool the space forbids. Bots:
+    // the bot's allow-list gates the same way — a bot can never run
+    // a tool outside its own list, whatever the space allows.
+    final allowed = allowedTools?.toSet() ??
+        bot?.allowedTools?.toSet() ??
+        space?.allowedTools.toSet();
     if (allowed != null && !allowed.contains(name)) {
-      return space == null
-          ? '$name is not available.'
-          : '$name is not available in the ${space.name} space.';
+      return bot != null
+          ? '$name is not available for the ${bot.name}.'
+          : space == null
+              ? '$name is not available.'
+              : '$name is not available in the ${space.name} space.';
     }
     final blocked = await _unavailableReason(avail, name);
     if (blocked != null) return blocked;
@@ -3429,18 +3487,25 @@ class AgentService extends GetxService {
           if (fact.trim().isEmpty) {
             return 'remember failed: fact is required';
           }
-          // A space-scoped space saves its facts under its own id, so
-          // another space can never read them; a space that keeps no
+          // A bot-scoped bot saves its facts under its own id, so
+          // another bot can never read them; a space-scoped space
+          // saves its facts under its own id. The bot scope wins
+          // over the space scope. A bot or space that keeps no
           // long-term memory never reaches here (remember is not in
-          // its allow-list) but the scope is still the safest default.
+          // its allow-list) but the scope is still the safest
+          // default.
+          final botScope = bot?.memory.scope == BotMemoryScope.bot;
           final spaceScope =
-              space?.memory.scope == SpaceMemoryScope.space;
+              !botScope && space?.memory.scope == SpaceMemoryScope.space;
           final saved = await memory.remember(
             fact,
-            scope: spaceScope
-                ? MemoryFactScope.space
-                : MemoryFactScope.global,
+            scope: botScope
+                ? MemoryFactScope.bot
+                : spaceScope
+                    ? MemoryFactScope.space
+                    : MemoryFactScope.global,
             spaceId: spaceScope ? space!.id : null,
+            botId: botScope ? bot!.id : null,
           );
           return saved
               ? 'Remembered: ${fact.trim()}'
