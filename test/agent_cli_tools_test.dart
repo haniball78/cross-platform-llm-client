@@ -38,7 +38,7 @@ void main() {
       final message = CliTools.noKeyMessage('opencodeRun', 'Groq API key');
       expect(message, contains('opencodeRun failed'));
       expect(message, contains('Groq API key'));
-      expect(message, contains('Settings → CLI tools'));
+      expect(message, contains('Models → CLI tools'));
     });
 
     test('a no-key result is a failed step, never a done one', () {

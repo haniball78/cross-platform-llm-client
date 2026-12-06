@@ -10,6 +10,7 @@ import '../models/ai_model.dart';
 import '../services/download_service.dart';
 import '../services/inference_service.dart';
 import '../services/local_image_service.dart';
+import 'cli_tools_view.dart';
 
 const _tabular = [FontFeature.tabularFigures()];
 
@@ -83,6 +84,28 @@ class ModelView extends GetView<ModelController> {
                 ..._buildBrowse(context),
               ] else
                 _buildOnlineProviders(context),
+              const SectionHeader('CLI tools',
+                  padding: EdgeInsets.fromLTRB(4, 20, 4, 8)),
+              AppGroup(
+                dividerIndent: 60,
+                children: [
+                  AppRow(
+                    icon: Icons.terminal_rounded,
+                    title: 'CLI tools',
+                    trailing: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 140),
+                      child: Text(
+                        cliToolsSummary(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: t.caption.copyWith(fontSize: 14),
+                      ),
+                    ),
+                    chevron: true,
+                    onTap: () => Get.to(() => const CliToolsPage()),
+                  ),
+                ],
+              ),
             ],
           );
         }),

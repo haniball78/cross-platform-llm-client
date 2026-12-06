@@ -14,7 +14,7 @@
 /// agy has no tool here on purpose: no documented headless/print
 /// mode was found for it (its Gemini CLI lineage suggests a
 /// possible -p flag, UNCONFIRMED), so the app offers only its
-/// Gemini key field in Settings → CLI tools and the guest terminal
+/// Gemini key field in Models → CLI tools and the guest terminal
 /// for running it — never a chat tool that would pretend to drive it.
 library;
 
@@ -26,6 +26,22 @@ class CliTools {
   /// Binaries, as installed in the Linux guest.
   static const String opencodeBinary = 'opencode';
   static const String claudeBinary = 'claude';
+
+  /// The opencode release the Models → CLI tools install button
+  /// installs in the guest (verified present 2026-12-06: the musl
+  /// ARM64 tarball, ~78 MB). Pinned: a floating "latest" would let
+  /// a release rename break the installer silently.
+  static const String opencodeVersion = 'v1.19.6';
+  static const String opencodeReleaseUrl =
+      'https://github.com/anomalyco/opencode/releases/download/'
+      'v1.19.6/opencode-linux-arm64-musl.tar.gz';
+
+  /// Paths the detached opencode installer uses in the guest
+  /// (same shape as the Chromium installer: script + log + done
+  /// marker the UI polls for).
+  static const String installScriptPath = '/tmp/opencode-install.sh';
+  static const String installLogPath = '/tmp/opencode-install.log';
+  static const String installDonePath = '/tmp/opencode-install.done';
 
   /// Environment variables the CLIs read their key from, set for one
   /// command only (never exported, never written to a file).
@@ -61,14 +77,46 @@ class CliTools {
   /// where to add it — the user enters keys in the app, never sends
   /// them to the agent.
   static String noKeyMessage(String tool, String keyLabel) =>
-      '$tool failed: no $keyLabel saved — add it in Settings → CLI '
+      '$tool failed: no $keyLabel saved — add it in Models → CLI '
       'tools, then try again.';
 
   /// Failure string for a call when the binary is not installed in
   /// the guest.
   static String notInstalledMessage(String tool, String binary) =>
       '$tool failed: $binary is not installed in the Linux guest — '
-      'install it from the Terminal tab (guest shell) and try again.';
+      'install it from Models → CLI tools and try again.';
+
+  /// Probe the guest for a working opencode binary: `command -v`
+  /// finds it on PATH, `--version` proves it runs (a stale path or
+  /// a broken download fails instead of looking installed).
+  static String buildOpencodeProbeCommand() =>
+      'command -v $opencodeBinary >/dev/null 2>&1 && '
+      '$opencodeBinary --version 2>&1';
+
+  /// The detached opencode installer script, one line per entry
+  /// (written with printf like the Chromium installer). Downloads
+  /// the pinned musl ARM64 tarball, extracts it, copies the binary
+  /// to /usr/local/bin (root's PATH in the guest — the same shell
+  /// the `command -v` probe runs in), and leaves its exit code in
+  /// the done marker. Carries no key and no secret of any kind.
+  static List<String> buildOpencodeInstallScript() => [
+        '#!/bin/bash',
+        'rm -f $installDonePath',
+        '( set -e',
+        '  cd /tmp',
+        '  rm -rf opencode-install opencode.tar.gz',
+        '  mkdir -p opencode-install',
+        '  curl -fsSL --max-time 600 -o opencode.tar.gz '
+            '$opencodeReleaseUrl',
+        '  tar -xzf opencode.tar.gz -C opencode-install',
+        '  BIN=\$(find opencode-install -name opencode -type f | head -1)',
+        '  [ -n "\$BIN" ] || exit 1',
+        '  cp "\$BIN" /usr/local/bin/opencode',
+        '  chmod +x /usr/local/bin/opencode',
+        '  rm -rf opencode-install opencode.tar.gz',
+        ') > $installLogPath 2>&1',
+        'echo \$? > $installDonePath',
+      ];
 
   /// Builds the guest bash command for `opencode run <task>
   /// --format json` with [key] as an env var for this command only.

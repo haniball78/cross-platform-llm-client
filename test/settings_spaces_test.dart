@@ -11,14 +11,11 @@ import 'package:privatelm/services/device_info_service.dart';
 import 'package:privatelm/services/hive_service.dart';
 import 'package:privatelm/views/settings_view.dart';
 
-/// The CLI tools Settings page: opening it must render the three key
-/// fields, not a red error screen.
+/// The Spaces rows in Settings: off by default (slice 6), and the
+/// Manage row opens the spaces list once turned on.
 ///
-/// Regression test for the GetX "improper use" crash: the page reads
-/// no observables (its fields use plain TextEditingControllers), so
-/// it must not be built inside an Obx — GetX throws when an Obx
-/// builder registers zero observables. The page is therefore opened
-/// with `reactive: false`, like the System prompt page.
+/// (Split out of settings_cli_tools_page_test.dart when the CLI
+/// tools page moved to Models → CLI tools.)
 void main() {
   late Directory dir;
 
@@ -107,29 +104,6 @@ void main() {
     await tester.pumpWidget(const GetMaterialApp(home: SettingsView()));
     await tester.pumpAndSettle();
   }
-
-  testWidgets('opening CLI tools renders the three key fields',
-      (tester) async {
-    await pumpSettings(tester);
-    expect(tester.takeException(), isNull);
-
-    // The row title shares its text with the section header above
-    // it; the row is the last match.
-    final row = find.text('CLI tools').last;
-    await tester.ensureVisible(row);
-    // ensureVisible jumps the scroll position; the render transforms are
-    // only current after a frame, otherwise the tap uses stale offsets
-    // (the row can sit just below an 800-logical-pixel viewport).
-    await tester.pumpAndSettle();
-    await tester.tap(row);
-    await tester.pumpAndSettle();
-
-    expect(tester.takeException(), isNull);
-    expect(find.text('opencode — Groq API key'), findsOneWidget);
-    expect(find.text('Claude Code — Anthropic API key'), findsOneWidget);
-    expect(find.text('agy — Gemini API key'), findsOneWidget);
-    expect(find.byType(TextField), findsNWidgets(3));
-  });
 
   testWidgets('spaces are off by default: switch shown, no manage row',
       (tester) async {

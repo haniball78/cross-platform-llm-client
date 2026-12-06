@@ -237,6 +237,15 @@ class AgentService extends GetxService {
   final guestSetupState = 'not_started'.obs;
   final guestPackagesInstalled = false.obs;
 
+  /// opencode install state for the Models → CLI tools page.
+  /// Mirrors GuestBrowserService.installChrome: the ~78 MB download
+  /// is far beyond the 120 s guestShell cap, so the installer runs
+  /// detached (nohup) and is polled for its done marker; the probe
+  /// afterwards is the proof. Never claims success without it.
+  final opencodeInstalling = false.obs;
+  final opencodeInstallMessage = ''.obs;
+  final opencodeInstalled = false.obs;
+
   /// Setup progress 0.0–1.0 and the current status line, polled from
   /// the native setup thread. Drives the first-run screen's bar.
   final guestSetupProgress = 0.0.obs;
@@ -3832,6 +3841,147 @@ class AgentService extends GetxService {
   String _cliKey(String hiveKey) {
     if (!Get.isRegistered<HiveService>()) return '';
     return Get.find<HiveService>().getSetting<String>(hiveKey) ?? '';
+  }
+
+  /// Probes the guest for a working opencode binary and records
+  /// the result in [opencodeInstalled]. Uses the raw channel (not
+  /// the logging [guestShell] path): a missing binary is the normal
+  /// "not installed yet" state, not a failure to log.
+  Future<bool> probeOpencodeInstalled() async {
+    if (!guestReady) {
+      opencodeInstalled.value = false;
+      return false;
+    }
+    final out = await _callString('agentGuestShell', {
+      'command': CliTools.buildOpencodeProbeCommand(),
+      'timeout': 30,
+    });
+    final ok = CliTools.parseGuestResult(out).exitCode == 0;
+    opencodeInstalled.value = ok;
+    return ok;
+  }
+
+  /// Installs opencode in the Linux guest from the Models → CLI
+  /// tools page. Same shape as GuestBrowserService.installChrome:
+  /// the installer script is written with printf, launched
+  /// detached with nohup, polled for its done marker, and only a
+  /// passing probe afterwards counts as installed. Returns false —
+  /// with [opencodeInstallMessage] saying why — when the guest is
+  /// not ready, the installer fails, it is still running after the
+  /// poll budget, or the binary does not run afterwards. The
+  /// script carries no key, so nothing here needs redaction.
+  Future<bool> installOpencode({
+    Duration pollInterval = const Duration(seconds: 5),
+    int maxAttempts = 120,
+  }) async {
+    if (opencodeInstalling.value) return false;
+    if (!guestReady) {
+      opencodeInstallMessage.value = 'The Linux guest is not set up '
+          'yet — open the Terminal tab to set it up.';
+      return false;
+    }
+    opencodeInstalling.value = true;
+    opencodeInstallMessage.value = 'Installing opencode…';
+    try {
+      await _callString('agentGuestShell', {
+        'command':
+            'rm -f ${CliTools.installDonePath} ${CliTools.installLogPath}',
+        'timeout': 30,
+      });
+      final script = CliTools.buildOpencodeInstallScript();
+      final write = CliTools.parseGuestResult(await _callString(
+        'agentGuestShell',
+        {
+          'command': "printf '%s\\n' ${script.map((l) => "'$l'").join(' ')} "
+              '> ${CliTools.installScriptPath}',
+          'timeout': 30,
+        },
+      ));
+      if (write.exitCode != 0) {
+        opencodeInstallMessage.value = 'Install failed: could not write '
+            'the installer script (exit ${write.exitCode})';
+        return false;
+      }
+      final launch = CliTools.parseGuestResult(await _callString(
+        'agentGuestShell',
+        {
+          'command':
+              'nohup bash ${CliTools.installScriptPath} >/dev/null 2>&1 & echo started',
+          'timeout': 30,
+        },
+      ));
+      if (launch.exitCode != 0) {
+        opencodeInstallMessage.value = 'Install failed: could not start '
+            'the installer (exit ${launch.exitCode})';
+        return false;
+      }
+      final code = await _pollOpencodeInstallDone(pollInterval, maxAttempts);
+      if (code == null) {
+        opencodeInstallMessage.value = 'Install is still running — the '
+            'installer keeps running in the guest; wait a few minutes '
+            'and tap Install again.';
+        return false;
+      }
+      if (code != 0) {
+        final tail = CliTools.parseGuestResult(await _callString(
+          'agentGuestShell',
+          {
+            'command': 'tail -1 ${CliTools.installLogPath} 2>/dev/null',
+            'timeout': 30,
+          },
+        ));
+        final reason = tail.output.trim().isEmpty
+            ? 'installer exit $code'
+            : tail.output.trim();
+        opencodeInstallMessage.value =
+            'Install failed (installer exit $code): $reason';
+        return false;
+      }
+      final ok = await probeOpencodeInstalled();
+      if (!ok) {
+        opencodeInstallMessage.value = 'Installed, but the opencode '
+            'binary does not run — the install did not complete.';
+        return false;
+      }
+      opencodeInstallMessage.value = '';
+      return true;
+    } finally {
+      opencodeInstalling.value = false;
+    }
+  }
+
+  /// Polls for the detached opencode installer's done marker and
+  /// returns its exit code, or null when the poll budget runs out.
+  /// The installer's log tail is shown as progress every ~30 s so
+  /// the UI does not sit on a bare "Installing…" for minutes.
+  Future<int?> _pollOpencodeInstallDone(
+      Duration interval, int maxAttempts) async {
+    for (var i = 0; i < maxAttempts; i++) {
+      final marker = CliTools.parseGuestResult(await _callString(
+        'agentGuestShell',
+        {
+          'command': 'cat ${CliTools.installDonePath} 2>/dev/null',
+          'timeout': 30,
+        },
+      ));
+      final code = int.tryParse(marker.output.trim());
+      if (code != null) return code;
+      if (i % 6 == 5) {
+        final tail = CliTools.parseGuestResult(await _callString(
+          'agentGuestShell',
+          {
+            'command': 'tail -1 ${CliTools.installLogPath} 2>/dev/null',
+            'timeout': 30,
+          },
+        ));
+        final line = tail.output.trim();
+        if (line.isNotEmpty) {
+          opencodeInstallMessage.value = 'Installing opencode… $line';
+        }
+      }
+      await Future.delayed(interval);
+    }
+    return null;
   }
 
   /// Runs one headless CLI coding task in the Linux guest
