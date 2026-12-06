@@ -34,6 +34,7 @@ import 'guest_paths.dart';
 import 'guest_tools.dart';
 import 'hive_service.dart';
 import 'inference_service.dart';
+import 'phone_bot_safety.dart';
 import 'tool_availability.dart';
 import 'tool_registry.dart';
 
@@ -161,6 +162,19 @@ class AgentService extends GetxService {
 
   /// 'both' | 'local' | 'cloud'. Default 'both'.
   final brainMode = 'both'.obs;
+
+  // ── Phone Bot safety (Bots slice 4) ──────────────────────────
+
+  /// The package of the screen the bot last acted on in this run.
+  /// A tap is allowed on that screen (the bot opened it), but never
+  /// on a screen the user switched to. Reset at every run start.
+  String? _phoneBotLastSeenPackage;
+
+  /// The destructive wirelessShell call waiting for the user's yes,
+  /// or null. Set by the approval gate in [executeTool]; the user's
+  /// next message answers it (ChatController), and [runPendingDestructive]
+  /// runs it once approved.
+  Map<String, dynamic>? _pendingDestructiveCall;
 
   /// The user can turn the phone tools off entirely.
   final toolsEnabled = true.obs;
@@ -679,6 +693,9 @@ class AgentService extends GetxService {
     // unchanged, for non-chat callers.
     final cloudAllowed = space?.cloud != SpaceCloudPolicy.localOnly &&
         bot?.cloud != BotCloudPolicy.localOnly;
+    // Bots slice 4 — a new run forgets the screen the last run
+    // acted on: the user may have switched apps since.
+    _phoneBotLastSeenPackage = null;
     final toolUses = <String>[];
     final messages = List<Map<String, String>>.from(history);
     var lastUserTurn = lastUserText;
@@ -3324,6 +3341,11 @@ class AgentService extends GetxService {
     Space? space,
     Bot? bot,
     List<String>? allowedTools,
+    // True only for the user's approved re-run of a stored
+    // destructive command (runPendingDestructive): the approval
+    // gate is skipped for that one call, every other gate still
+    // runs. Never set by the loop.
+    bool approvedDestructive = false,
   }) async {
     try {
       return await executeTool(
@@ -3332,6 +3354,7 @@ class AgentService extends GetxService {
         space: space,
         bot: bot,
         allowedTools: allowedTools,
+        approvedDestructive: approvedDestructive,
       ).timeout(toolExecutionTimeout);
     } on TimeoutException {
       final failure = 'error: $name timed out after '
@@ -3354,6 +3377,10 @@ class AgentService extends GetxService {
     Space? space,
     Bot? bot,
     Iterable<String>? allowedTools,
+    // True only for the user's approved re-run of a stored
+    // destructive command (runPendingDestructive). Skips the
+    // approval gate for that one call; every other gate still runs.
+    bool approvedDestructive = false,
   }) async {
     final name = '${call['tool'] ?? call['action'] ?? ''}';
     final avail = availability ?? await toolAvailability();
@@ -3374,6 +3401,31 @@ class AgentService extends GetxService {
     }
     final blocked = await _unavailableReason(avail, name);
     if (blocked != null) return blocked;
+    // Bots slice 4 — Phone Bot safety, idle gate: a tap-class tool
+    // never injects input while the user is actively using another
+    // app. Runs after the availability gate (a disabled service
+    // already refuses) and before the tool itself, for every bot —
+    // the rule protects the user's screen, not one bot.
+    if (PhoneBotSafety.tapTools.contains(name)) {
+      final idleRefusal = await _checkPhoneIdle();
+      if (idleRefusal != null) return idleRefusal;
+    }
+    // Bots slice 4 — ask before destructive: a wirelessShell
+    // command that deletes, uninstalls, clears, force-stops,
+    // reboots, or changes a setting never runs unseen. The first
+    // time it is asked, it is stored and the model is told to ask
+    // the user; the user's next message answers it (an exact
+    // approval word runs it, anything else cancels it).
+    if (name == 'wirelessShell' &&
+        !approvedDestructive &&
+        PhoneBotSafety.isDestructiveShellCommand(
+            '${call['command'] ?? ''}')) {
+      _pendingDestructiveCall = Map<String, dynamic>.from(call);
+      return 'This command is destructive and needs the user\'s '
+          'confirmation first: `${call['command']}`. Tell the user '
+          'what it would do and ask them to confirm. Do not run it '
+          'again until they say yes.';
+    }
     // Audit trail: what the model actually asked for (e.g. the
     // coordinates of a browser click) — a later retest reads this
     // from app-log.txt instead of guessing from the result line.
@@ -3398,7 +3450,11 @@ class AgentService extends GetxService {
           final y = (call['y'] as num?)?.toDouble();
           if (x == null || y == null) return 'tap failed: x and y are required';
           final ok = await _callBool('agentTap', {'x': x, 'y': y});
-          return ok ? 'tapped ($x, $y)' : 'tap failed';
+          if (!ok) return 'tap failed';
+          // The tap may have opened another app: record the screen
+          // it landed on, so the next tap this run is allowed there.
+          await _notePhoneForeground();
+          return 'tapped ($x, $y)';
         case 'swipe':
           final x1 = (call['x1'] as num?)?.toDouble();
           final y1 = (call['y1'] as num?)?.toDouble();
@@ -3411,20 +3467,28 @@ class AgentService extends GetxService {
             'agentSwipe',
             {'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2},
           );
-          return ok ? 'swiped ($x1,$y1) → ($x2,$y2)' : 'swipe failed';
+          if (!ok) return 'swipe failed';
+          await _notePhoneForeground();
+          return 'swiped ($x1,$y1) → ($x2,$y2)';
         case 'clickText':
           final text = '${call['text'] ?? ''}';
           if (text.isEmpty) return 'clickText failed: text is required';
           final ok = await _callBool('agentClickText', {'text': text});
-          return ok ? 'clicked "$text"' : 'nothing matching "$text" found';
+          if (!ok) return 'nothing matching "$text" found';
+          await _notePhoneForeground();
+          return 'clicked "$text"';
         case 'back':
-          return await _callBool('agentBack') ? 'went back' : 'back failed';
+          if (!await _callBool('agentBack')) return 'back failed';
+          await _notePhoneForeground();
+          return 'went back';
         case 'home':
-          return await _callBool('agentHome') ? 'went home' : 'home failed';
+          if (!await _callBool('agentHome')) return 'home failed';
+          await _notePhoneForeground();
+          return 'went home';
         case 'recents':
-          return await _callBool('agentRecents')
-              ? 'opened recents'
-              : 'recents failed';
+          if (!await _callBool('agentRecents')) return 'recents failed';
+          await _notePhoneForeground();
+          return 'opened recents';
         case 'dumpScreen':
           final dump = await _dumpScreen();
           if (dump.isEmpty) {
@@ -5496,5 +5560,84 @@ class AgentService extends GetxService {
     } catch (_) {
       return '';
     }
+  }
+
+  // ── Phone Bot safety (Bots slice 4) ───────────────────────────
+
+  /// The app in front right now, or null when the query fails (no
+  /// active window, service unreachable, channel error). A null
+  /// answer fails closed: the idle gate refuses the tap.
+  Future<({String? packageName, bool isLauncher})?> _foregroundPackage() async {
+    try {
+      final result = await _channel
+          .invokeMethod<Map<Object?, Object?>>('agentForegroundPackage');
+      if (result == null) return null;
+      return (
+        packageName: result['package'] as String?,
+        isLauncher: result['isLauncher'] == true,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The idle gate for a tap-class tool: null when the tap may run,
+  /// an honest refusal otherwise. Never throws.
+  Future<String?> _checkPhoneIdle() async {
+    final fg = await _foregroundPackage();
+    if (fg == null) {
+      return 'I did not tap: I could not check what is on screen. '
+          'Try again.';
+    }
+    if (!PhoneBotSafety.mayAct(
+      foregroundPackage: fg.packageName,
+      isLauncher: fg.isLauncher,
+      lastSeenPackage: _phoneBotLastSeenPackage,
+    )) {
+      return 'I did not tap: you are using '
+          '${fg.packageName ?? 'another app'} right now. Come back '
+          'to PrivateLM or the home screen and ask again.';
+    }
+    return null;
+  }
+
+  /// Records the screen the bot just acted on, so the next tap in
+  /// this run is allowed on the same screen. A failed query leaves
+  /// the last record alone.
+  Future<void> _notePhoneForeground() async {
+    final fg = await _foregroundPackage();
+    if (fg?.packageName != null) {
+      _phoneBotLastSeenPackage = fg!.packageName;
+    }
+  }
+
+  /// Whether a destructive command is waiting for the user's yes.
+  bool get hasPendingDestructive => _pendingDestructiveCall != null;
+
+  /// The destructive call waiting for a yes, for the UI to name it.
+  Map<String, dynamic>? get pendingDestructiveCall =>
+      _pendingDestructiveCall;
+
+  /// Drops the pending destructive command without running it.
+  void clearPendingDestructive() {
+    _pendingDestructiveCall = null;
+  }
+
+  /// Runs the pending destructive command after the user said yes.
+  /// Returns its output, or null when nothing is pending. The call
+  /// goes through the timed path with the approval gate skipped for
+  /// this one call — asking again would loop forever — while the
+  /// allow-list and availability gates still run. Clears the pending
+  /// command either way, so a yes can never run it twice.
+  Future<String?> runPendingDestructive() async {
+    final call = _pendingDestructiveCall;
+    _pendingDestructiveCall = null;
+    if (call == null) return null;
+    return _executeToolTimed(
+      call,
+      availability: await toolAvailability(),
+      name: 'wirelessShell',
+      approvedDestructive: true,
+    );
   }
 }

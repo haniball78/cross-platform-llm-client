@@ -69,6 +69,15 @@ class PrivateLmAccessibilityService : AccessibilityService() {
     fun recents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
 
     /**
+     * The package of the window in front right now, or null when
+     * there is no active window. The Phone Bot safety gate reads
+     * this before any tap: a tap only runs while PrivateLM itself,
+     * the launcher, or the screen the bot already opened is in
+     * front — never while the user is using another app.
+     */
+    fun foregroundPackage(): String? = rootInActiveWindow?.packageName?.toString()
+
+    /**
      * Clicks the first visible node whose text (or content description)
      * contains [text], walking up to the nearest clickable ancestor.
      */

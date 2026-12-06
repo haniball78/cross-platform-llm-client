@@ -6,6 +6,7 @@ import android.app.DownloadManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -481,6 +482,19 @@ class MainActivity : FlutterActivity() {
                         result.success(if (text.isEmpty()) false else service.clickText(text))
                     }
                     "agentDumpScreen" -> result.success(service.dumpScreen())
+                    "agentForegroundPackage" -> {
+                        // Phone Bot safety: which app is in front, and
+                        // whether it is the default launcher (nothing
+                        // to disturb on the home screen). Null package
+                        // means no active window — the Dart side fails
+                        // closed and does not tap.
+                        val pkg = service.foregroundPackage()
+                        val launcher = defaultLauncherPackage()
+                        result.success(mapOf(
+                            "package" to pkg,
+                            "isLauncher" to (pkg != null && pkg == launcher)
+                        ))
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -533,6 +547,19 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+    }
+
+    /**
+     * The package of the default home-screen launcher, or null when
+     * none resolves. The Phone Bot safety gate uses it to recognise
+     * the home screen, where a tap disturbs nothing.
+     */
+    private fun defaultLauncherPackage(): String? {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolve = packageManager.resolveActivity(
+            intent, PackageManager.MATCH_DEFAULT_ONLY
+        )
+        return resolve?.activityInfo?.packageName
     }
 
     private fun updatesDir(): File =

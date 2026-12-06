@@ -20,6 +20,7 @@ import '../models/chat_message.dart';
 import '../models/chat_session.dart';
 import '../models/bot.dart';
 import '../models/space.dart';
+import '../services/phone_bot_safety.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import '../services/hive_service.dart';
 import '../services/inference_service.dart';
@@ -1008,6 +1009,29 @@ class ChatController extends GetxController {
     if (_localMayBeUsed && Get.isRegistered<ModelController>()) {
       await Get.find<ModelController>()
           .autoLoadLastModel(localMayBeUsed: true);
+    }
+
+    // Bots slice 4 — a pending destructive approval: the user's
+    // next message answers it. An exact approval word runs the
+    // stored command and its output IS the reply; anything else
+    // cancels it and the message proceeds normally. Runs before
+    // the refusal check: answering the pending question wins over
+    // a cloud refusal for this turn (the command is local).
+    if (Get.isRegistered<AgentService>()) {
+      final agent = Get.find<AgentService>();
+      if (agent.hasPendingDestructive) {
+        if (PhoneBotSafety.isApproval(text)) {
+          final output = await agent.runPendingDestructive() ??
+              'Nothing to run.';
+          _saveAssistantMessage(content: output);
+          isLoading.value = false;
+          isStreaming.value = false;
+          streamingAttachmentType.value = null;
+          _scrollToBottom(force: true);
+          return;
+        }
+        agent.clearPendingDestructive();
+      }
     }
 
     // Phase 4 slice 3 — the space policy runs before any model call:
