@@ -153,6 +153,31 @@ void main() {
     expect(guestCommands[1], contains('sk-ant-test-backup-2222'));
   });
 
+  test('opencodeRun passes extra provider keys on every attempt', () async {
+    await settings.setApiKey('groq', 'gsk-test-primary-1111');
+    await settings.setBackupKeysFor('groq', ['gsk-test-backup-2222']);
+    await settings.setOpencodeExtraProviders([
+      (provider: 'google', key: 'AIza-test-extra-1'),
+      (provider: 'mistral', key: 'mistral-test-extra-1'),
+    ]);
+    scriptedOutputs.addAll([
+      'exit=1\nError: Rate limit reached',
+      'exit=0\nTask done.',
+    ]);
+    final result = await service.executeTool(
+        {'tool': 'opencodeRun', 'task': 'say hi'});
+    expect(result, contains('Task done.'));
+    expect(guestCommands, hasLength(2));
+    for (final command in guestCommands) {
+      expect(command,
+          contains("GOOGLE_GENERATIVE_AI_API_KEY='AIza-test-extra-1'"));
+      expect(
+          command, contains("MISTRAL_API_KEY='mistral-test-extra-1'"));
+    }
+    expect(guestCommands[0], contains('gsk-test-primary-1111'));
+    expect(guestCommands[1], contains('gsk-test-backup-2222'));
+  });
+
   test('all keys exhausted says so honestly', () async {
     await settings.setApiKey('groq', 'gsk-test-primary-1111');
     await settings.setBackupKeysFor(

@@ -52,6 +52,8 @@ class AppConstants {
   static const String keyDeepSeekKey = 'deepseek_api_key';
   static const String keyGroqKey = 'groq_api_key';
   static const String keyGroqKeyBackups = 'groq_api_key_backups';
+  static const String keyOpencodeExtraProviders =
+      'opencode_extra_providers';
   static const String keyCerebrasKey = 'cerebras_api_key';
   static const String keyMistralKey = 'mistral_api_key';
   static const String keyCustomCloudName = 'custom_cloud_name';

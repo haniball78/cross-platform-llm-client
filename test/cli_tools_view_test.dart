@@ -167,26 +167,28 @@ void main() {
     expect(find.byType(TextField), findsNWidgets(3));
     expect(find.text('opencode not installed'), findsOneWidget);
     expect(find.text('Install opencode'), findsOneWidget);
-    // The backup connections are collapsed by default: one row per
-    // tool, no field open until tapped.
-    expect(find.text('Other connections'), findsNWidgets(3));
-    expect(find.text('No other connections'), findsNWidgets(3));
-    expect(find.text('Add connection'), findsNothing);
+    // The backup keys are collapsed by default: one row per
+    // tool, no field open until tapped. The backup keys belong to
+    // the same connection — the "other providers" list below is
+    // opencode-only.
+    expect(find.text('Backup keys'), findsNWidgets(3));
+    expect(find.text('No backup keys'), findsNWidgets(3));
+    expect(find.text('Add backup key'), findsNothing);
   });
 
-  testWidgets('backup connections open on tap, save and identify '
+  testWidgets('backup keys open on tap, save and identify '
       'each key', (tester) async {
     await pumpCliTools(tester);
     expect(tester.takeException(), isNull);
 
     // The first row is opencode's: tap to open its list.
-    await tester.tap(find.text('Other connections').first);
+    await tester.tap(find.text('Backup keys').first);
     await tester.pumpAndSettle();
-    expect(find.text('Add connection'), findsOneWidget);
+    expect(find.text('Add backup key'), findsOneWidget);
 
-    await tester.tap(find.text('Add connection'));
+    await tester.tap(find.text('Add backup key'));
     await tester.pumpAndSettle();
-    expect(find.text('opencode — connection 2'), findsOneWidget);
+    expect(find.text('opencode — backup key 1'), findsOneWidget);
 
     // The new field is the second TextField on the page (after the
     // opencode primary), and its Save is the second Save button.
@@ -198,12 +200,51 @@ void main() {
     expect(Get.find<SettingsController>().backupKeysFor('groq'),
         ['gsk-test-backup-1']);
 
-    // Collapse again: the row identifies the saved connection by
+    // Collapse again: the row identifies the saved key by
     // its last 4 characters.
-    await tester.tap(find.text('Other connections').first);
+    await tester.tap(find.text('Backup keys').first);
     await tester.pumpAndSettle();
     expect(find.text('1 key · …up-1'), findsOneWidget);
-    expect(find.text('Add connection'), findsNothing);
+    expect(find.text('Add backup key'), findsNothing);
+  });
+
+  testWidgets('other providers section is opencode-only and prefills '
+      'from saved keys', (tester) async {
+    final settings = Get.find<SettingsController>();
+    // Set the Google key on the Rx directly, not via setApiKey: a
+    // real Hive write before the first pump hangs behind fake-async
+    // IO (same hazard the tearDown comment notes for
+    // deleteFromDisk). The prefill reads googleKey.value, so this
+    // is all it needs; the Hive round-trip is covered by the
+    // rotation test in a plain test().
+    settings.googleKey.value = 'AIza-test-google-1';
+    await pumpCliTools(tester);
+    expect(tester.takeException(), isNull);
+
+    // Only opencode has the section.
+    expect(find.text('Other providers'), findsOneWidget);
+    expect(find.text('No other providers'), findsOneWidget);
+
+    await tester.tap(find.text('Other providers'));
+    await tester.pumpAndSettle();
+    // The add buttons offer the providers not yet added.
+    expect(find.text('Add Google'), findsOneWidget);
+    expect(find.text('Add Mistral'), findsOneWidget);
+
+    await tester.tap(find.text('Add Google'));
+    await tester.pumpAndSettle();
+    expect(find.text('opencode — Google key'), findsOneWidget);
+    // Prefilled from the Google key already saved (for agy).
+    final field = tester.widget<TextField>(find.byType(TextField).at(1));
+    expect(field.controller?.text, 'AIza-test-google-1');
+
+    // Collapse again: the row names the provider. The save path
+    // itself is not tapped here: a real Hive write hangs inside
+    // testWidgets fake async (same lesson as slice 6), and it is
+    // covered by the rotation test in a plain test() instead.
+    await tester.tap(find.text('Other providers'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 provider · Google'), findsOneWidget);
   });
 
   testWidgets('install button installs opencode and reports the '

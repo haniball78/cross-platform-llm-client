@@ -3469,6 +3469,7 @@ class AgentService extends GetxService {
               'while the app is in the background; see Settings → '
               'Background tasks.';
         case 'opencodeRun':
+          final extraEnv = _opencodeExtraEnv();
           return await _runCliTool(
             tool: 'opencodeRun',
             binary: CliTools.opencodeBinary,
@@ -3477,7 +3478,8 @@ class AgentService extends GetxService {
             keyLabel: 'Groq API key',
             task: '${call['task'] ?? ''}',
             timeout: (call['timeout'] as num?)?.toInt(),
-            buildCommand: CliTools.buildOpencodeCommand,
+            buildCommand: (task, key) => CliTools.buildOpencodeCommand(
+                task, key, extraEnv: extraEnv),
           );
         case 'claudeRun':
           return await _runCliTool(
@@ -3860,6 +3862,23 @@ class AgentService extends GetxService {
       }
     }
     return keys.where((k) => k.isNotEmpty).toList();
+  }
+
+  /// Env vars for the extra providers the user added for opencode
+  /// (Google, Mistral, ...): passed on every opencode run, on
+  /// every key attempt, so opencode sees those providers too,
+  /// alongside its Groq key. Empty when nothing was added — the
+  /// command is then exactly the old one.
+  Map<String, String> _opencodeExtraEnv() {
+    if (!Get.isRegistered<SettingsController>()) return const {};
+    final extras =
+        Get.find<SettingsController>().opencodeExtraProviders();
+    final env = <String, String>{};
+    for (final e in extras) {
+      final envVar = CliTools.opencodeProviderEnvVar(e.provider);
+      if (envVar != null && e.key.isNotEmpty) env[envVar] = e.key;
+    }
+    return env;
   }
 
   /// Probes the guest for a working opencode binary and records

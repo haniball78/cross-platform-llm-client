@@ -48,6 +48,47 @@ class CliTools {
   static const String groqEnvVar = 'GROQ_API_KEY';
   static const String anthropicEnvVar = 'ANTHROPIC_API_KEY';
 
+  /// Providers opencode can use besides Groq, in the order the
+  /// picker offers them. Each maps to the env var opencode reads
+  /// for that provider — passing the key as an env var is how
+  /// opencode "sees" the provider. Groq itself is not listed: it
+  /// is opencode's primary key, and its backups live in the
+  /// backup-keys list instead.
+  static const List<String> opencodeExtraProviderIds = [
+    'google',
+    'mistral',
+    'openai',
+    'anthropic',
+    'deepseek',
+    'openrouter',
+  ];
+
+  static const Map<String, String> opencodeProviderEnvVars = {
+    'google': 'GOOGLE_GENERATIVE_AI_API_KEY',
+    'mistral': 'MISTRAL_API_KEY',
+    'openai': 'OPENAI_API_KEY',
+    'anthropic': 'ANTHROPIC_API_KEY',
+    'deepseek': 'DEEPSEEK_API_KEY',
+    'openrouter': 'OPENROUTER_API_KEY',
+  };
+
+  static const Map<String, String> opencodeProviderNames = {
+    'google': 'Google',
+    'mistral': 'Mistral',
+    'openai': 'OpenAI',
+    'anthropic': 'Anthropic',
+    'deepseek': 'DeepSeek',
+    'openrouter': 'OpenRouter',
+  };
+
+  /// The env var opencode reads for [provider], or null when
+  /// opencode has no such provider (or it is Groq, the primary).
+  static String? opencodeProviderEnvVar(String provider) =>
+      opencodeProviderEnvVars[provider];
+
+  static String opencodeProviderName(String provider) =>
+      opencodeProviderNames[provider] ?? provider;
+
   /// Longest task the model may send in one call.
   static const int maxTaskChars = 4000;
 
@@ -149,12 +190,14 @@ class CliTools {
   /// The probe first: when the binary is absent the command prints
   /// the marker and exits 127 instead of failing with a bare
   /// "command not found".
-  static String buildOpencodeCommand(String task, String key) =>
+  static String buildOpencodeCommand(String task, String key,
+          {Map<String, String> extraEnv = const {}}) =>
       _buildCommand(
         binary: opencodeBinary,
         envVar: groqEnvVar,
         key: key,
         args: 'run ${shellQuote(task)} --format json',
+        extraEnv: extraEnv,
       );
 
   /// Builds the guest bash command for `claude -p <task>
@@ -173,10 +216,19 @@ class CliTools {
     required String envVar,
     required String key,
     required String args,
-  }) =>
-      'command -v $binary >/dev/null 2>&1 || '
-      '{ echo $notInstalledMarker; exit 127; }; '
-      '$envVar=${shellQuote(key)} $binary $args';
+    Map<String, String> extraEnv = const {},
+  }) {
+    // The primary key first, then the extra providers' keys, each
+    // as a one-command env var. Names come from our own const map
+    // (never user input); values are shell-quoted like the key.
+    final envPrefix = [
+      '$envVar=${shellQuote(key)}',
+      for (final e in extraEnv.entries) '${e.key}=${shellQuote(e.value)}',
+    ].join(' ');
+    return 'command -v $binary >/dev/null 2>&1 || '
+        '{ echo $notInstalledMarker; exit 127; }; '
+        '$envPrefix $binary $args';
+  }
 
   /// Splits a guest-shell result ("exit=<code>\n<body>") into its
   /// exit code and body. A result without the envelope reads as

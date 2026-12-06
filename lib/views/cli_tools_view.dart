@@ -86,6 +86,9 @@ class _CliToolsPageState extends State<CliToolsPage> {
                 'automatically.',
             onSaved: (message) => _confirmSaved(context, message),
           ),
+          _ExtraProvidersSection(
+            onSaved: (message) => _confirmSaved(context, message),
+          ),
           const SectionHeader('Installation'),
           const _InstallOpencodeCard(),
           const SectionHeader('Claude Code'),
@@ -216,13 +219,15 @@ class _InstallOpencodeCard extends StatelessWidget {
   }
 }
 
-/// Backup keys for one CLI provider, as extra *connections*:
-/// the primary key stays the main option above, and these are the
-/// other connections, tried in order when a key's usage runs out.
-/// Collapsed by default — the row shows how many connections are
+/// Backup keys for one CLI provider, for the SAME connection:
+/// the primary key stays the main option above, and these are
+/// additional keys for the same provider, tried in order when a
+/// key's usage runs out. (They are not other connections: each
+/// tool's backups belong to its own provider.)
+/// Collapsed by default — the row shows how many backup keys are
 /// saved and the last 4 characters of each (so the user can tell
 /// them apart), and a tap opens the list to add, edit or remove
-/// one. Each connection's key is obscured like the primary.
+/// one. Each backup key is obscured like the primary.
 class _BackupKeysSection extends StatefulWidget {
   const _BackupKeysSection({
     required this.provider,
@@ -289,7 +294,7 @@ class _BackupKeysSectionState extends State<_BackupKeysSection> {
         .where((k) => k.isNotEmpty)
         .toList();
     final value = saved.isEmpty
-        ? 'No other connections'
+        ? 'No backup keys'
         : '${saved.length} ${saved.length == 1 ? 'key' : 'keys'} · '
             '${saved.take(2).map((k) => '…${_last4(k)}').join(' · ')}'
             '${saved.length > 2 ? ' · +${saved.length - 2} more' : ''}';
@@ -298,7 +303,7 @@ class _BackupKeysSectionState extends State<_BackupKeysSection> {
       children: [
         AppRow(
           icon: Icons.link_rounded,
-          title: 'Other connections',
+          title: 'Backup keys',
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -330,7 +335,7 @@ class _BackupKeysSectionState extends State<_BackupKeysSection> {
           ),
           for (var i = 0; i < _controllers.length; i++)
             _CliKeyField(
-              label: '${widget.toolLabel} — connection ${i + 2}',
+              label: '${widget.toolLabel} — backup key ${i + 1}',
               hint: 'Paste backup key',
               textController: _controllers[i],
               note: 'Tried in order after the primary key.',
@@ -342,12 +347,168 @@ class _BackupKeysSectionState extends State<_BackupKeysSection> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: PillButton(
-                label: 'Add connection',
+                label: 'Add backup key',
                 icon: Icons.add_rounded,
                 onPressed: _add,
               ),
             ),
           ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Other providers for opencode ONLY: opencode is a multi-provider
+/// client, so besides its own Groq key it can also use keys from
+/// other providers (Google, Mistral, ...). Each row here is one
+/// provider's key, passed to opencode as an env var on every run,
+/// so opencode sees that provider too. Adding a provider fills
+/// its key in from the one already saved for that provider (e.g.
+/// the Google key saved for agy) — change it here if needed.
+/// Collapsed by default, like the backup keys. Claude Code and
+/// agy do not get this section: their keys belong to one provider
+/// each, and only opencode combines providers.
+class _ExtraProvidersSection extends StatefulWidget {
+  const _ExtraProvidersSection({required this.onSaved});
+
+  final void Function(String message) onSaved;
+
+  @override
+  State<_ExtraProvidersSection> createState() =>
+      _ExtraProvidersSectionState();
+}
+
+class _ExtraProvidersSectionState extends State<_ExtraProvidersSection> {
+  var _open = false;
+  late final List<({String provider, TextEditingController controller})>
+      _rows;
+
+  @override
+  void initState() {
+    super.initState();
+    final settings = Get.find<SettingsController>();
+    _rows = settings
+        .opencodeExtraProviders()
+        .map((e) => (
+              provider: e.provider,
+              controller: TextEditingController(text: e.key),
+            ))
+        .toList();
+  }
+
+  @override
+  void dispose() {
+    for (final r in _rows) {
+      r.controller.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _saveAll() async {
+    final settings = Get.find<SettingsController>();
+    await settings.setOpencodeExtraProviders(_rows
+        .map((r) => (provider: r.provider, key: r.controller.text))
+        .toList());
+    if (mounted) widget.onSaved('Other providers saved');
+  }
+
+  void _add(String provider) {
+    final settings = Get.find<SettingsController>();
+    setState(() => _rows.add((
+          provider: provider,
+          controller: TextEditingController(
+              text: settings.savedKeyForProvider(provider)),
+        )));
+  }
+
+  Future<void> _remove(int index) async {
+    final removed = _rows.removeAt(index);
+    removed.controller.dispose();
+    await _saveAll();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTokens.of(context);
+    final added = _rows.map((r) => r.provider).toSet();
+    final remaining = CliTools.opencodeExtraProviderIds
+        .where((p) => !added.contains(p))
+        .toList();
+    final value = _rows.isEmpty
+        ? 'No other providers'
+        : '${_rows.length} ${_rows.length == 1 ? 'provider' : 'providers'} · '
+            '${_rows.take(2).map((r) => CliTools.opencodeProviderName(r.provider)).join(' · ')}'
+            '${_rows.length > 2 ? ' · +${_rows.length - 2} more' : ''}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AppRow(
+          icon: Icons.hub_outlined,
+          title: 'Other providers',
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 180),
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.caption.copyWith(fontSize: 14),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                _open
+                    ? Icons.expand_less_rounded
+                    : Icons.expand_more_rounded,
+                size: 20,
+                color: t.muted,
+              ),
+            ],
+          ),
+          onTap: () => setState(() => _open = !_open),
+        ),
+        if (_open) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(
+              'opencode sees these keys too — add a provider it can '
+              'use besides Groq. The key fills in from the one already '
+              'saved for that provider; change it here if needed.',
+              style: t.small,
+            ),
+          ),
+          for (var i = 0; i < _rows.length; i++)
+            _CliKeyField(
+              label:
+                  'opencode — ${CliTools.opencodeProviderName(_rows[i].provider)} key',
+              hint:
+                  'Paste ${CliTools.opencodeProviderName(_rows[i].provider)} key',
+              textController: _rows[i].controller,
+              note:
+                  'Passed to opencode as ${CliTools.opencodeProviderEnvVar(_rows[i].provider) ?? ''}.',
+              onSave: (_) => _saveAll(),
+              onDelete: () => _remove(i),
+            ),
+          if (remaining.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final p in remaining)
+                    PillButton(
+                      label: 'Add ${CliTools.opencodeProviderName(p)}',
+                      icon: Icons.add_rounded,
+                      onPressed: () => _add(p),
+                    ),
+                ],
+              ),
+            ),
         ],
       ],
     );
@@ -431,7 +592,7 @@ class _CliKeyFieldState extends State<_CliKeyField> {
                 const SizedBox(width: 12),
                 if (widget.onDelete != null)
                   IconButton(
-                    tooltip: 'Remove this connection',
+                    tooltip: 'Remove this backup key',
                     onPressed: widget.onDelete,
                     icon: Icon(
                       Icons.delete_outline_rounded,

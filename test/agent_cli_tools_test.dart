@@ -279,4 +279,41 @@ void main() {
     // (_runCliTool) applies it only to failure results, so a
     // successful run that merely mentions a quota never retries.
   });
+
+  group('CliTools.buildOpencodeCommand extra providers', () {
+    test('extra provider keys ride along as env vars', () {
+      final command = CliTools.buildOpencodeCommand(
+        'hi',
+        'gsk-test-primary',
+        extraEnv: {
+          'GOOGLE_GENERATIVE_AI_API_KEY': 'AIza-test-google',
+          'MISTRAL_API_KEY': 'mistral-test-key',
+        },
+      );
+      expect(command, contains("GROQ_API_KEY='gsk-test-primary'"));
+      expect(command,
+          contains("GOOGLE_GENERATIVE_AI_API_KEY='AIza-test-google'"));
+      expect(command, contains("MISTRAL_API_KEY='mistral-test-key'"));
+      expect(command, contains("opencode run 'hi' --format json"));
+    });
+
+    test('no extras leaves the command unchanged', () {
+      final command = CliTools.buildOpencodeCommand('hi', 'gsk-test-primary');
+      expect(command,
+          contains("GROQ_API_KEY='gsk-test-primary' opencode run 'hi'"));
+      expect(command, isNot(contains('GOOGLE_GENERATIVE_AI_API_KEY')));
+      expect(command, isNot(contains('MISTRAL_API_KEY')));
+    });
+
+    test('provider env var lookup', () {
+      expect(CliTools.opencodeProviderEnvVar('google'),
+          'GOOGLE_GENERATIVE_AI_API_KEY');
+      expect(
+          CliTools.opencodeProviderEnvVar('mistral'), 'MISTRAL_API_KEY');
+      expect(CliTools.opencodeProviderEnvVar('groq'), isNull);
+      expect(CliTools.opencodeProviderEnvVar('nope'), isNull);
+      expect(CliTools.opencodeProviderName('google'), 'Google');
+      expect(CliTools.opencodeProviderName('mistral'), 'Mistral');
+    });
+  });
 }

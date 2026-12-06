@@ -522,6 +522,61 @@ class SettingsController extends GetxController {
         _ => null,
       };
 
+  /// The primary key already saved for [provider] ('groq' |
+  /// 'anthropic' | 'google' | ...), or '' when none is saved.
+  /// Used to prefill opencode's extra-provider rows, so a key the
+  /// user already entered (e.g. the Google key for agy) does not
+  /// have to be typed again.
+  String savedKeyForProvider(String provider) => switch (provider) {
+        'openai' => openaiKey.value,
+        'anthropic' => anthropicKey.value,
+        'google' => googleKey.value,
+        'kimi' => kimiKey.value,
+        'deepseek' => deepSeekKey.value,
+        'groq' => groqKey.value,
+        'cerebras' => cerebrasKey.value,
+        'mistral' => mistralKey.value,
+        'openrouter' => openRouterKey.value,
+        _ => '',
+      };
+
+  /// Extra providers opencode may use besides Groq: each entry is
+  /// a provider id plus the key opencode sees for it (as an env
+  /// var on every opencode run). Stored as a Hive list of maps
+  /// under [AppConstants.keyOpencodeExtraProviders] — one row per
+  /// provider, first row wins on duplicates, empty keys dropped.
+  List<({String provider, String key})> opencodeExtraProviders() {
+    final raw =
+        _hive.getSetting<List>(AppConstants.keyOpencodeExtraProviders);
+    if (raw == null) return const [];
+    final seen = <String>{};
+    final out = <({String provider, String key})>[];
+    for (final entry in raw.whereType<Map>()) {
+      final provider = '${entry['provider'] ?? ''}'.trim();
+      final key = '${entry['key'] ?? ''}'.trim();
+      if (provider.isEmpty || key.isEmpty || !seen.add(provider)) {
+        continue;
+      }
+      out.add((provider: provider, key: key));
+    }
+    return out;
+  }
+
+  Future<void> setOpencodeExtraProviders(
+      List<({String provider, String key})> extras) async {
+    final clean = <Map<String, String>>[];
+    final seen = <String>{};
+    for (final e in extras) {
+      final key = e.key.trim();
+      if (e.provider.isEmpty || key.isEmpty || !seen.add(e.provider)) {
+        continue;
+      }
+      clean.add({'provider': e.provider, 'key': key});
+    }
+    await _hive.setSetting(
+        AppConstants.keyOpencodeExtraProviders, clean);
+  }
+
   void cancelApiKeyDebounce() {
     _apiKeyDebounceTimer?.cancel();
   }
