@@ -117,6 +117,10 @@ void main() {
     // it; the row is the last match.
     final row = find.text('CLI tools').last;
     await tester.ensureVisible(row);
+    // ensureVisible jumps the scroll position; the render transforms are
+    // only current after a frame, otherwise the tap uses stale offsets
+    // (the row can sit just below an 800-logical-pixel viewport).
+    await tester.pumpAndSettle();
     await tester.tap(row);
     await tester.pumpAndSettle();
 
@@ -125,5 +129,23 @@ void main() {
     expect(find.text('Claude Code — Anthropic API key'), findsOneWidget);
     expect(find.text('agy — Gemini API key'), findsOneWidget);
     expect(find.byType(TextField), findsNWidgets(3));
+  });
+
+  testWidgets('the Spaces row opens the spaces list', (tester) async {
+    await pumpSettings(tester);
+    expect(tester.takeException(), isNull);
+
+    // The row title shares its text with the section header above it;
+    // the row is the last match.
+    final row = find.text('Spaces').last;
+    await tester.ensureVisible(row);
+    await tester.pumpAndSettle();
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('General'), findsOneWidget);
+    expect(find.text('Coding / Linux'), findsOneWidget);
+    expect(find.text('Private'), findsOneWidget);
   });
 }

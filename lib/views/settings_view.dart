@@ -22,6 +22,7 @@ import '../services/overlay_service.dart';
 import 'package:llama_flutter_android/llama_flutter_android.dart';
 import 'cluster_view.dart';
 import 'log_view.dart';
+import 'spaces_view.dart';
 import '../core/haptics.dart';
 
 const _tabular = [FontFeature.tabularFigures()];
@@ -98,6 +99,20 @@ class SettingsView extends GetView<SettingsController> {
                     ]),
               ),
             ]),
+            const SectionHeader('Spaces'),
+            if (Get.isRegistered<HiveService>())
+              AppGroup(dividerIndent: 60, children: [
+                AppRow(
+                  icon: Icons.workspaces_outline,
+                  title: 'Spaces',
+                  subtitle: 'Rules, tools and memory for each kind of chat',
+                  trailing: Text(
+                      '${Get.find<HiveService>().getSpaces().length} spaces',
+                      style: t.caption.copyWith(fontSize: 14)),
+                  chevron: true,
+                  onTap: () => Get.to(() => const SpacesView()),
+                ),
+              ]),
             const SectionHeader('Agent memory'),
             if (Get.isRegistered<AgentMemoryService>())
               AppGroup(dividerIndent: 60, children: [

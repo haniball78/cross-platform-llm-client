@@ -208,4 +208,17 @@ class HiveService extends GetxService {
   Future<void> saveSpace(Space space) async {
     await _settingsBox.put('$_spacePrefix${space.id}', space.toMap());
   }
+
+  /// Removes a custom space. Built-in ids are refused: they ship in code
+  /// and every session, stored fact and fallback path may point at one —
+  /// a deleted built-in would silently turn those into General. Returns
+  /// true only when a stored row was actually removed.
+  Future<bool> deleteSpace(String id) async {
+    if (id.isEmpty) return false;
+    if (Space.builtIns.any((s) => s.id == id)) return false;
+    final key = '$_spacePrefix$id';
+    if (!_settingsBox.containsKey(key)) return false;
+    await _settingsBox.delete(key);
+    return true;
+  }
 }

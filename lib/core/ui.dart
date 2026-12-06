@@ -1005,7 +1005,14 @@ void showToast(
     ToastTone.error => (Icons.error_rounded, const Color(0xFFFF453A)),
     ToastTone.info => (Icons.info_rounded, const Color(0xFF8E8E93)),
   };
-  if (Get.isSnackbarOpen) Get.closeCurrentSnackbar();
+  if (Get.isSnackbarOpen) {
+    // A snackbar whose overlay entry was already torn down can still
+    // count as open for a moment; GetX's close then throws. A stale
+    // toast must never block the next one.
+    try {
+      Get.closeCurrentSnackbar();
+    } catch (_) {}
+  }
   Get.snackbar(
     title,
     message,
