@@ -1127,7 +1127,11 @@ class ChatController extends GetxController {
           !(inferenceMode == 'local' &&
               Get.isRegistered<LocalImageService>() &&
               Get.find<LocalImageService>().isModelLoaded.value);
-      if (toolsAvailable) {
+      // Bots slice 3 — the Chat Bot never runs the tool loop: it has
+      // no tools, so it answers directly in one turn. No plan probe,
+      // no tool calls, and the "Plan reply did not parse" failure
+      // class cannot occur — the fast path is genuinely faster.
+      if (toolsAvailable && !policyBot.isChatBot) {
         final loop = await Get.find<AgentService>().runToolLoop(
           history: budgetedHistory,
           lastUserText: effectiveText,
