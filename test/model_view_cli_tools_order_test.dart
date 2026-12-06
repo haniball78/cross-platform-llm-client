@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import 'package:privatelm/controllers/home_controller.dart';
 import 'package:privatelm/controllers/model_controller.dart';
 import 'package:privatelm/controllers/settings_controller.dart';
 import 'package:privatelm/core/constants.dart';
+import 'package:privatelm/core/ui.dart';
 import 'package:privatelm/services/agent_service.dart';
 import 'package:privatelm/services/cloud_service.dart';
 import 'package:privatelm/services/download_service.dart';
@@ -194,5 +196,69 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.text('opencode — Groq API key'), findsOneWidget);
+  });
+
+  testWidgets('tapping Unload asks first; cancelling keeps the model '
+      'loaded', (tester) async {
+    await pumpModelView(tester);
+    expect(tester.takeException(), isNull);
+    final inf = Get.find<InferenceService>();
+    expect(inf.isModelLoaded.value, isTrue);
+
+    await tester.tap(find.widgetWithText(PillButton, 'Unload'));
+    await tester.pumpAndSettle();
+
+    // The confirm sheet names the model and says what stops — and
+    // nothing has unloaded yet: the sheet only asks.
+    expect(find.text('Unload gemma-4-E2B-it?'), findsOneWidget);
+    expect(
+        find.text(
+            'Chat and image generation stop until you load a model again.'),
+        findsOneWidget);
+    expect(inf.isModelLoaded.value, isTrue);
+
+    await tester.tap(find.widgetWithText(TonalButton, 'Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(inf.isModelLoaded.value, isTrue);
+    expect(find.widgetWithText(PillButton, 'Unload'), findsOneWidget);
+    expect(find.text('Unload gemma-4-E2B-it?'), findsNothing);
+  });
+
+  testWidgets('confirming Unload invokes the unload with the banner '
+      'source', (tester) async {
+    await pumpModelView(tester);
+    expect(tester.takeException(), isNull);
+    final inf = Get.find<InferenceService>();
+    expect(inf.isModelLoaded.value, isTrue);
+
+    // The whole flow runs inside one zone so the unload's print —
+    // emitted from the confirm sheet's async continuation — is
+    // captured with it.
+    final printed = <String>[];
+    await runZoned(() async {
+      await tester.tap(find.widgetWithText(PillButton, 'Unload'));
+      await tester.pumpAndSettle();
+      expect(find.text('Unload gemma-4-E2B-it?'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(TonalButton, 'Unload'));
+      await tester.pumpAndSettle();
+    }, zoneSpecification: ZoneSpecification(
+      print: (self, parent, zone, line) => printed.add(line),
+    ));
+
+    expect(tester.takeException(), isNull);
+    // The sheet is gone and the unload was invoked with the banner as
+    // its source. The unload itself finishes asynchronously — its Hive
+    // writes stall under fake-async pumps (same class as the known
+    // Hive-write stall in widget tests) — so completion (flag drop +
+    // marker clear) is covered by the plain tests in
+    // inference_gpu_fallback_test.dart instead of here.
+    expect(find.text('Unload gemma-4-E2B-it?'), findsNothing);
+    expect(printed,
+        contains('[ModelController] unloadModel (source: banner)'));
+    expect(printed,
+        contains('[InferenceService] unloadModel (source: banner)'));
   });
 }

@@ -758,9 +758,23 @@ class ChatView extends GetView<ChatController> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: TonalButton.destructive(ctx, label: 'Unload',
-                            onTap: () {
+                            onTap: () async {
                           Navigator.pop(ctx);
-                          Get.find<ModelController>().unloadModel();
+                          // One tap used to drop both loaded models with no
+                          // undo (test #12) — ask first, on the page's
+                          // context, after this sheet is gone.
+                          final confirmed = await confirmSheet(
+                            context,
+                            title: 'Unload ${info.name}?',
+                            message:
+                                'Chat and image generation stop until you load a model again.',
+                            confirmLabel: 'Unload',
+                            destructive: true,
+                          );
+                          if (confirmed) {
+                            Get.find<ModelController>()
+                                .unloadModel(source: 'chat-sheet');
+                          }
                         }),
                       ),
                     ],

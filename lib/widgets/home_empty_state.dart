@@ -32,7 +32,10 @@ class HomeEmptyState extends StatelessWidget {
       return SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 8),
         child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: box.maxHeight - 16),
+          // A tiny viewport (keyboard open, first layout) can make
+          // maxHeight < 16, which used to throw "negative minimum height".
+          constraints: BoxConstraints(
+              minHeight: box.maxHeight > 16 ? box.maxHeight - 16 : 0),
           child: IntrinsicHeight(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,

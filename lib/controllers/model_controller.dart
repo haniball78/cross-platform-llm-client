@@ -851,7 +851,7 @@ class ModelController extends GetxController {
           );
     if (loadAction == _ModelLoadAction.cancel) return;
     if (loadAction == _ModelLoadAction.unloadAndContinue) {
-      await unloadModel();
+      await unloadModel(source: 'loadModel');
     }
     if (isLiteRt && !await _confirmLiteRtGpuWarning()) return;
 
@@ -1373,8 +1373,12 @@ class ModelController extends GetxController {
     }
   }
 
-  Future<void> unloadModel() async {
-    await _inference.unloadModel();
+  Future<void> unloadModel({String source = 'unknown'}) async {
+    // Attribution (test #12): one tap used to drop both loaded models
+    // silently. The caller names itself so the next unload is traceable
+    // in the log: 'banner', 'chat-sheet', or 'load'.
+    print('[ModelController] unloadModel (source: $source)');
+    await _inference.unloadModel(source: source);
     await _localImage.unloadModel();
   }
 

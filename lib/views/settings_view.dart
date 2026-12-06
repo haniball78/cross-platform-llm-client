@@ -1192,7 +1192,7 @@ class SettingsView extends GetView<SettingsController> {
   Widget _buildPermissionsGroup(BuildContext context) {
     final t = AppTokens.of(context);
     if (!Get.isRegistered<OverlayService>()) {
-      return AppRow(
+      return const AppRow(
         icon: Icons.shield_outlined,
         title: 'Permissions & background',
         subtitle: 'Unavailable in this build',

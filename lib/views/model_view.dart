@@ -271,7 +271,7 @@ class ModelView extends GetView<ModelController> {
           dot: t.green,
           action: PillButton(
             label: 'Unload',
-            onPressed: busy ? null : () => controller.unloadModel(),
+            onPressed: busy ? null : () => _confirmUnloadModel(context, _prettyModel(name)),
           ),
         ),
       );
@@ -1511,6 +1511,21 @@ class ModelView extends GetView<ModelController> {
       destructive: true,
     );
     if (confirmed) await controller.deleteModel(filename);
+  }
+
+  /// Unload is one tap that drops BOTH loaded models (chat + image) with
+  /// no undo, so it asks first (test #12: a stray tap unloaded the model
+  /// silently and the chat went dark).
+  Future<void> _confirmUnloadModel(
+      BuildContext context, String name) async {
+    final confirmed = await confirmSheet(
+      context,
+      title: 'Unload $name?',
+      message: 'Chat and image generation stop until you load a model again.',
+      confirmLabel: 'Unload',
+      destructive: true,
+    );
+    if (confirmed) controller.unloadModel(source: 'banner');
   }
 
   Widget _buildModelCard(BuildContext context, AiModel model,

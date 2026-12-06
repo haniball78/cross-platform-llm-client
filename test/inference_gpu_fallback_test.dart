@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -296,6 +297,38 @@ void main() {
       expect(message, contains('CPU'));
       // The retry landed on the CPU: no live GPU session to protect.
       expect(ggufPending(), isFalse);
+    });
+  });
+
+  group('unload attribution logging (test #12)', () {
+    test('unloadModel logs the caller source', () async {
+      await inference.loadModel('/models/$ggufModel', modelName: ggufModel);
+      expect(inference.isModelLoaded.value, isTrue);
+
+      final printed = <String>[];
+      await runZoned(() async {
+        await inference.unloadModel(source: 'banner');
+      }, zoneSpecification: ZoneSpecification(
+        print: (self, parent, zone, line) => printed.add(line),
+      ));
+
+      expect(printed,
+          contains('[InferenceService] unloadModel (source: banner)'));
+      expect(inference.isModelLoaded.value, isFalse);
+    });
+
+    test('unloadModel without a source logs unknown', () async {
+      await inference.loadModel('/models/$ggufModel', modelName: ggufModel);
+
+      final printed = <String>[];
+      await runZoned(() async {
+        await inference.unloadModel();
+      }, zoneSpecification: ZoneSpecification(
+        print: (self, parent, zone, line) => printed.add(line),
+      ));
+
+      expect(printed,
+          contains('[InferenceService] unloadModel (source: unknown)'));
     });
   });
 }

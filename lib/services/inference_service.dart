@@ -347,7 +347,11 @@ class InferenceService extends GetxService {
     }
   }
 
-  Future<void> unloadModel() async {
+  Future<void> unloadModel({String source = 'unknown'}) async {
+    // Silent until test #12: the unload that dropped the chat model left
+    // no line in the log, so its caller could not be identified. Name
+    // the caller (banner / chat-sheet / load) so the next one is.
+    print('[InferenceService] unloadModel (source: $source)');
     // A clean unload means no crash: the GPU session ended deliberately.
     await _clearGpuPendingMarkers();
     final engine = _engine;
