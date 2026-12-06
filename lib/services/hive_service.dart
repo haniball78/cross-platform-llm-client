@@ -3,7 +3,9 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../core/constants.dart';
 import '../models/bot.dart';
+import '../models/skill.dart';
 import '../models/space.dart';
+import 'tool_registry.dart';
 
 class HiveService extends GetxService {
   late Box _sessionsBox;
@@ -35,6 +37,7 @@ class HiveService extends GetxService {
     await _settingsBox.deleteAll(obsoleteServerKeys);
     await _seedSpaces();
     await _seedBots();
+    await _seedSkills();
     return this;
   }
 
@@ -426,6 +429,137 @@ class HiveService extends GetxService {
     String freshId() =>
         'bot_custom_${uuid.v4().replaceAll('-', '').substring(0, 8)}';
     final taken = {for (final b in getBots()) b.id};
+    var id = freshId();
+    while (taken.contains(id)) {
+      id = freshId();
+    }
+    return id;
+  }
+
+  // ─── Skills ────────────────────────────────────────────────
+  // Stored in the settings box as plain maps, keyed `skill_<id>` —
+  // the same shape as bots, but a separate prefix and a separate
+  // entity: skills are never bots. A stored edit survives reseeding:
+  // only missing built-ins are filled.
+  static const String _skillPrefix = 'skill_';
+
+  /// Seeds the built-in skills once. Idempotent: an existing row is
+  /// never overwritten.
+  Future<void> _seedSkills() async {
+    for (final skill in Skill.builtIns) {
+      final key = '$_skillPrefix${skill.id}';
+      if (!_settingsBox.containsKey(key)) {
+        await _settingsBox.put(key, skill.toMap());
+      }
+    }
+  }
+
+  /// One skill by id: the stored version when present, otherwise the
+  /// built-in. Unknown ids return null — a deleted custom skill
+  /// never leaves a caller with a stale skill.
+  Skill? getSkill(String id) {
+    final value = _settingsBox.get('$_skillPrefix$id');
+    if (value is Map) return Skill.fromMap(value);
+    for (final skill in Skill.builtIns) {
+      if (skill.id == id) return skill;
+    }
+    return null;
+  }
+
+  /// Every skill: the built-ins in their catalog order (with stored
+  /// overrides applied), then any custom skill stored under the
+  /// prefix, sorted by name. Custom skills created by [createSkill]
+  /// are listed here after the built-ins.
+  List<Skill> getSkills() {
+    final result = <Skill>[];
+    for (final builtIn in Skill.builtIns) {
+      result.add(getSkill(builtIn.id) ?? builtIn);
+    }
+    final custom = <Skill>[];
+    for (final key in _settingsBox.keys) {
+      if (key is! String || !key.startsWith(_skillPrefix)) continue;
+      final id = key.substring(_skillPrefix.length);
+      if (Skill.builtIns.any((s) => s.id == id)) continue;
+      final value = _settingsBox.get(key);
+      if (value is Map) custom.add(Skill.fromMap(value));
+    }
+    custom.sort((a, b) => a.name.compareTo(b.name));
+    result.addAll(custom);
+    return result;
+  }
+
+  /// Bumped on every skill save/delete so a future Skills list (an
+  /// Obx on this value) rebuilds without a navigation round-trip.
+  final skillsVersion = 0.obs;
+
+  /// Stores a skill (a built-in edit, or a custom skill).
+  Future<void> saveSkill(Skill skill) async {
+    await _settingsBox.put('$_skillPrefix${skill.id}', skill.toMap());
+    skillsVersion.value++;
+  }
+
+  /// Creates and stores a custom skill, then returns it. The row is
+  /// written immediately so the skill is usable right away. A custom
+  /// skill names its own tools: only real registry tools survive —
+  /// a typo must never ship a skill that promises a tool that does
+  /// not exist. The id is stable and never reused — a deleted custom
+  /// skill's id is gone for good.
+  Future<Skill> createSkill({
+    required String name,
+    required SkillCategory category,
+    String instructions = '',
+    List<String> toolNames = const [],
+  }) async {
+    final trimmedName = name.trim();
+    final trimmedInstructions = instructions.trim();
+    final firstLine = trimmedInstructions.split('\n').first.trim();
+    final knownTools = <String>[];
+    for (final raw in toolNames) {
+      final tool = raw.trim();
+      if (tool.isEmpty || knownTools.contains(tool)) continue;
+      if (ToolRegistry.byName(tool) == null) continue;
+      knownTools.add(tool);
+    }
+    final skill = Skill(
+      id: _newCustomSkillId(),
+      name: trimmedName,
+      description: firstLine.isEmpty
+          ? 'Custom skill'
+          : firstLine.length > 80
+              ? '${firstLine.substring(0, 80)}…'
+              : firstLine,
+      category: category,
+      systemCard: trimmedInstructions.isEmpty
+          ? 'Use this skill\'s tools when the task needs them.'
+          : trimmedInstructions,
+      toolNames: knownTools,
+      isBuiltIn: false,
+    );
+    await saveSkill(skill);
+    return skill;
+  }
+
+  /// Removes a custom skill. Built-in ids are refused: they ship in
+  /// code and every catalog entry may point at one. Returns true
+  /// only when a stored row was actually removed.
+  Future<bool> deleteSkill(String id) async {
+    if (id.isEmpty) return false;
+    if (Skill.builtIns.any((s) => s.id == id)) return false;
+    final key = '$_skillPrefix$id';
+    if (!_settingsBox.containsKey(key)) return false;
+    await _settingsBox.delete(key);
+    skillsVersion.value++;
+    return true;
+  }
+
+  /// A fresh id that no stored or built-in skill uses. Eight hex
+  /// chars of a uuid v4 — short enough to read, unique enough that
+  /// the loop below is a formality.
+  String _newCustomSkillId() {
+    const uuid = Uuid();
+    String freshId() =>
+        'skill_custom_${uuid.v4().replaceAll('-', '').substring(0, 8)}';
+    final taken = {for (final s in getSkills()) s.id};
     var id = freshId();
     while (taken.contains(id)) {
       id = freshId();
