@@ -26,6 +26,7 @@ class CliTools {
   /// Binaries, as installed in the Linux guest.
   static const String opencodeBinary = 'opencode';
   static const String claudeBinary = 'claude';
+  static const String agyBinary = 'agy';
 
   /// The opencode release the Models → CLI tools install button
   /// installs in the guest (verified present 2026-12-06: the musl
@@ -36,12 +37,42 @@ class CliTools {
       'https://github.com/anomalyco/opencode/releases/download/'
       'v1.19.6/opencode-linux-arm64-musl.tar.gz';
 
+  /// The official Claude Code and agy installers the Models → CLI
+  /// tools install buttons run in the guest. Both verified
+  /// 2026-12-06: each script fetched and read, manifests checked
+  /// live (Claude Code 2.1.337, linux-arm64 in the manifest,
+  /// 411,100,672 B; agy 1.5.25, linux_arm64 tarball, 99,467,579
+  /// B). No npm anywhere: the npm route fails on this guest (the
+  /// linux-arm64-android package was never published, 404) — both
+  /// installers are self-contained native binaries. Neither URL is
+  /// pinned to a version: both installers resolve "latest"
+  /// themselves (Claude Code via downloads.claude.ai/latest, agy
+  /// via its manifest), and both verify checksums (SHA256 / SHA512)
+  /// before installing. Both put their launcher at ~/.local/bin
+  /// (claude / agy) — NOT on PATH in the guest shell — so each
+  /// install script also symlinks it into /usr/local/bin (root's
+  /// PATH, same as opencode), which is what the probes below rely
+  /// on.
+  static const String claudeInstallUrl = 'https://claude.ai/install.sh';
+  static const String agyInstallUrl =
+      'https://antigravity.google/cli/install.sh';
+
   /// Paths the detached opencode installer uses in the guest
   /// (same shape as the Chromium installer: script + log + done
   /// marker the UI polls for).
   static const String installScriptPath = '/tmp/opencode-install.sh';
   static const String installLogPath = '/tmp/opencode-install.log';
   static const String installDonePath = '/tmp/opencode-install.done';
+
+  /// Same shape for the Claude Code installer.
+  static const String claudeInstallScriptPath = '/tmp/claude-install.sh';
+  static const String claudeInstallLogPath = '/tmp/claude-install.log';
+  static const String claudeInstallDonePath = '/tmp/claude-install.done';
+
+  /// Same shape for the agy installer.
+  static const String agyInstallScriptPath = '/tmp/agy-install.sh';
+  static const String agyInstallLogPath = '/tmp/agy-install.log';
+  static const String agyInstallDonePath = '/tmp/agy-install.done';
 
   /// Environment variables the CLIs read their key from, set for one
   /// command only (never exported, never written to a file).
@@ -160,6 +191,18 @@ class CliTools {
       'command -v $opencodeBinary >/dev/null 2>&1 && '
       '$opencodeBinary --version 2>&1';
 
+  /// Probe the guest for a working Claude Code binary, same shape:
+  /// the install script symlinks ~/.local/bin/claude into
+  /// /usr/local/bin, so `command -v` finds it there.
+  static String buildClaudeProbeCommand() =>
+      'command -v $claudeBinary >/dev/null 2>&1 && '
+      '$claudeBinary --version 2>&1';
+
+  /// Probe the guest for a working agy binary, same shape.
+  static String buildAgyProbeCommand() =>
+      'command -v $agyBinary >/dev/null 2>&1 && '
+      '$agyBinary --version 2>&1';
+
   /// The detached opencode installer script, one line per entry
   /// (written with printf like the Chromium installer). Downloads
   /// the pinned musl ARM64 tarball, extracts it, copies the binary
@@ -183,6 +226,42 @@ class CliTools {
         '  rm -rf opencode-install opencode.tar.gz',
         ') > $installLogPath 2>&1',
         'echo \$? > $installDonePath',
+      ];
+
+  /// The detached Claude Code installer script, same shape as
+  /// opencode's. Runs Anthropic's official installer (it downloads
+  /// the linux-arm64 binary, ~411 MB, verifies its SHA256, and
+  /// puts the launcher at ~/.local/bin/claude), then symlinks the
+  /// launcher into /usr/local/bin so `command -v` finds it. The
+  /// pipe needs pipefail: without it a failed curl would still
+  /// exit 0 through the pipe and the install would look done.
+  /// Carries no key and no secret of any kind.
+  static List<String> buildClaudeInstallScript() => [
+        '#!/bin/bash',
+        'rm -f $claudeInstallDonePath',
+        '( set -e; set -o pipefail',
+        '  curl -fsSL --max-time 900 $claudeInstallUrl | bash',
+        '  ln -sf "\$HOME/.local/bin/claude" /usr/local/bin/claude',
+        ') > $claudeInstallLogPath 2>&1',
+        'echo \$? > $claudeInstallDonePath',
+      ];
+
+  /// The detached agy installer script, same shape as opencode's.
+  /// Runs Google's official installer (it fetches its manifest,
+  /// downloads the linux_arm64 tarball, ~95 MB, verifies its
+  /// SHA512, and puts the binary at ~/.local/bin/agy), then
+  /// symlinks it into /usr/local/bin so `command -v` finds it.
+  /// agy has no chat tool by design — this installs the binary
+  /// for the Terminal tab only. Carries no key and no secret of
+  /// any kind.
+  static List<String> buildAgyInstallScript() => [
+        '#!/bin/bash',
+        'rm -f $agyInstallDonePath',
+        '( set -e; set -o pipefail',
+        '  curl -fsSL --max-time 600 $agyInstallUrl | bash',
+        '  ln -sf "\$HOME/.local/bin/agy" /usr/local/bin/agy',
+        ') > $agyInstallLogPath 2>&1',
+        'echo \$? > $agyInstallDonePath',
       ];
 
   /// Builds the guest bash command for `opencode run <task>

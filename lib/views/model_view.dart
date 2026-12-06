@@ -73,17 +73,6 @@ class ModelView extends GetView<ModelController> {
             children: [
               _buildScopeToggle(context),
               const SizedBox(height: 16),
-              _buildActiveModelBanner(context),
-              _buildActiveDownloadsBanner(context),
-              if (scope == 'local') ...[
-                _buildImportingProgress(context),
-                ..._buildLibrary(context),
-              ] else if (scope == 'browse') ...[
-                _buildFeatured(context),
-                _buildLocalFilterChips(context),
-                ..._buildBrowse(context),
-              ] else
-                _buildOnlineProviders(context),
               const SectionHeader('CLI tools',
                   padding: EdgeInsets.fromLTRB(4, 20, 4, 8)),
               AppGroup(
@@ -106,6 +95,17 @@ class ModelView extends GetView<ModelController> {
                   ),
                 ],
               ),
+              _buildActiveModelBanner(context),
+              _buildActiveDownloadsBanner(context),
+              if (scope == 'local') ...[
+                _buildImportingProgress(context),
+                ..._buildLibrary(context),
+              ] else if (scope == 'browse') ...[
+                _buildFeatured(context),
+                _buildLocalFilterChips(context),
+                ..._buildBrowse(context),
+              ] else
+                _buildOnlineProviders(context),
             ],
           );
         }),

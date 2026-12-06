@@ -45,7 +45,10 @@ class _CliToolsPageState extends State<CliToolsPage> {
   void initState() {
     super.initState();
     if (Get.isRegistered<AgentService>()) {
-      unawaited(Get.find<AgentService>().probeOpencodeInstalled());
+      final agent = Get.find<AgentService>();
+      unawaited(agent.probeOpencodeInstalled());
+      unawaited(agent.probeClaudeInstalled());
+      unawaited(agent.probeAgyInstalled());
     }
   }
 
@@ -58,6 +61,9 @@ class _CliToolsPageState extends State<CliToolsPage> {
   Widget build(BuildContext context) {
     final t = AppTokens.of(context);
     final settings = Get.find<SettingsController>();
+    final agent = Get.isRegistered<AgentService>()
+        ? Get.find<AgentService>()
+        : null;
     return Scaffold(
       backgroundColor: t.bg,
       appBar: appScreenBar(context, title: 'CLI tools', showBack: true),
@@ -90,7 +96,25 @@ class _CliToolsPageState extends State<CliToolsPage> {
             onSaved: (message) => _confirmSaved(context, message),
           ),
           const SectionHeader('Installation'),
-          const _InstallOpencodeCard(),
+          if (agent != null)
+            _InstallCliCard(
+              installedTitle:
+                  'opencode ${CliTools.opencodeVersion} installed',
+              notInstalledTitle: 'opencode not installed',
+              installedNote: 'The agent tool opencodeRun can run tasks in '
+                  'the Linux guest.',
+              notInstalledNote:
+                  'Downloaded into the Linux guest (~78 MB) — '
+                  'opencodeRun needs it to run tasks.',
+              installLabel: 'Install opencode',
+              reinstallLabel: 'Reinstall opencode',
+              isInstalling: agent.opencodeInstalling,
+              installMessage: agent.opencodeInstallMessage,
+              isInstalled: agent.opencodeInstalled,
+              onInstall: () async {
+                await agent.installOpencode();
+              },
+            ),
           const SectionHeader('Claude Code'),
           _CliKeyField(
             label: 'Claude Code — Anthropic API key',
@@ -112,6 +136,24 @@ class _CliToolsPageState extends State<CliToolsPage> {
                 'automatically.',
             onSaved: (message) => _confirmSaved(context, message),
           ),
+          if (agent != null)
+            _InstallCliCard(
+              installedTitle: 'Claude Code installed',
+              notInstalledTitle: 'Claude Code not installed',
+              installedNote: 'The agent tool claudeRun can run tasks in '
+                  'the Linux guest.',
+              notInstalledNote:
+                  'Downloaded into the Linux guest (~411 MB) — '
+                  'claudeRun needs it to run tasks.',
+              installLabel: 'Install Claude Code',
+              reinstallLabel: 'Reinstall Claude Code',
+              isInstalling: agent.claudeInstalling,
+              installMessage: agent.claudeInstallMessage,
+              isInstalled: agent.claudeInstalled,
+              onInstall: () async {
+                await agent.installClaude();
+              },
+            ),
           const SectionHeader('agy'),
           _CliKeyField(
             label: 'agy — Gemini API key',
@@ -135,32 +177,73 @@ class _CliToolsPageState extends State<CliToolsPage> {
                 'tool yet, so nothing switches automatically.',
             onSaved: (message) => _confirmSaved(context, message),
           ),
+          if (agent != null)
+            _InstallCliCard(
+              installedTitle: 'agy installed',
+              notInstalledTitle: 'agy not installed',
+              installedNote: 'Run it from the Terminal tab — there is no '
+                  'chat tool for agy.',
+              notInstalledNote:
+                  'Downloaded into the Linux guest (~95 MB) — run it '
+                  'from the Terminal tab. There is no chat tool for agy.',
+              installLabel: 'Install agy',
+              reinstallLabel: 'Reinstall agy',
+              isInstalling: agent.agyInstalling,
+              installMessage: agent.agyInstallMessage,
+              isInstalled: agent.agyInstalled,
+              onInstall: () async {
+                await agent.installAgy();
+              },
+            ),
         ],
       ),
     );
   }
 }
 
-/// The opencode installer card: status + Install / Reinstall button.
-/// The button starts AgentService.installOpencode (detached installer
-/// + done-marker poll, like the Chromium installer); the status line
-/// shows its progress and its honest failure reason. Only a passing
-/// probe afterwards counts as installed — the card never claims
-/// success from the installer exit code alone.
-class _InstallOpencodeCard extends StatelessWidget {
-  const _InstallOpencodeCard();
+/// One installer card for a CLI tool in the Linux guest: status +
+/// Install / Reinstall button. Same visual shape for all three
+/// tools; only the texts and the AgentService fields differ. The
+/// button starts the tool's detached installer (script + done-
+/// marker poll, like the Chromium installer); the status line
+/// shows its progress and its honest failure reason. Only a
+/// passing probe afterwards counts as installed — the card never
+/// claims success from the installer exit code alone.
+class _InstallCliCard extends StatelessWidget {
+  const _InstallCliCard({
+    required this.installedTitle,
+    required this.notInstalledTitle,
+    required this.installedNote,
+    required this.notInstalledNote,
+    required this.installLabel,
+    required this.reinstallLabel,
+    required this.isInstalling,
+    required this.installMessage,
+    required this.isInstalled,
+    required this.onInstall,
+  });
+
+  final String installedTitle;
+  final String notInstalledTitle;
+  final String installedNote;
+  final String notInstalledNote;
+  final String installLabel;
+  final String reinstallLabel;
+  final RxBool isInstalling;
+  final RxString installMessage;
+  final RxBool isInstalled;
+  final Future<void> Function() onInstall;
 
   @override
   Widget build(BuildContext context) {
     if (!Get.isRegistered<AgentService>()) {
       return const SizedBox.shrink();
     }
-    final agent = Get.find<AgentService>();
     return Obx(() {
       final t = AppTokens.of(context);
-      final installing = agent.opencodeInstalling.value;
-      final installed = agent.opencodeInstalled.value;
-      final message = agent.opencodeInstallMessage.value;
+      final installing = isInstalling.value;
+      final installed = isInstalled.value;
+      final message = installMessage.value;
       return AppCard(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
         child: Column(
@@ -175,18 +258,12 @@ class _InstallOpencodeCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        installed
-                            ? 'opencode ${CliTools.opencodeVersion} installed'
-                            : 'opencode not installed',
+                        installed ? installedTitle : notInstalledTitle,
                         style: t.bodyStrong,
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        installed
-                            ? 'The agent tool opencodeRun can run tasks in '
-                                'the Linux guest.'
-                            : 'Downloaded into the Linux guest (~78 MB) — '
-                                'opencodeRun needs it to run tasks.',
+                        installed ? installedNote : notInstalledNote,
                         style: t.small,
                       ),
                     ],
@@ -203,13 +280,13 @@ class _InstallOpencodeCard extends StatelessWidget {
               label: installing
                   ? 'Installing…'
                   : installed
-                      ? 'Reinstall opencode'
-                      : 'Install opencode',
+                      ? reinstallLabel
+                      : installLabel,
               primary: true,
               onPressed: installing
                   ? null
                   : () async {
-                      await agent.installOpencode();
+                      await onInstall();
                     },
             ),
           ],

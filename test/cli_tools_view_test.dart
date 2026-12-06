@@ -27,9 +27,13 @@ import 'package:privatelm/views/settings_view.dart';
 void main() {
   late Directory dir;
   var installerRan = false;
+  var installerRanClaude = false;
+  var installerRanAgy = false;
 
   setUp(() async {
     installerRan = false;
+    installerRanClaude = false;
+    installerRanAgy = false;
     dir = await Directory.systemTemp.createTemp('cli_tools_view_test');
     Hive.init(dir.path);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -88,12 +92,32 @@ void main() {
           if (command.contains('command -v opencode')) {
             return installerRan ? 'exit=0\nopencode 1.19.6' : 'exit=1\n';
           }
+          if (command.contains('command -v claude')) {
+            return installerRanClaude
+                ? 'exit=0\nclaude 2.1.337'
+                : 'exit=1\n';
+          }
+          if (command.contains('command -v agy')) {
+            return installerRanAgy ? 'exit=0\nagy 1.5.25' : 'exit=1\n';
+          }
           if (command.contains('nohup bash')) {
-            installerRan = true;
+            if (command.contains('claude-install.sh')) {
+              installerRanClaude = true;
+            } else if (command.contains('agy-install.sh')) {
+              installerRanAgy = true;
+            } else {
+              installerRan = true;
+            }
             return 'exit=0\nstarted';
           }
           if (command.contains('cat ${CliTools.installDonePath}')) {
             return installerRan ? 'exit=0\n0' : 'exit=1\n';
+          }
+          if (command.contains('cat ${CliTools.claudeInstallDonePath}')) {
+            return installerRanClaude ? 'exit=0\n0' : 'exit=1\n';
+          }
+          if (command.contains('cat ${CliTools.agyInstallDonePath}')) {
+            return installerRanAgy ? 'exit=0\n0' : 'exit=1\n';
           }
           return 'exit=0\n';
         }
@@ -261,6 +285,38 @@ void main() {
         findsOneWidget);
     expect(find.text('Reinstall opencode'), findsOneWidget);
     expect(Get.find<AgentService>().opencodeInstalled.value, isTrue);
+  });
+
+  testWidgets('Claude Code and agy install cards render', (tester) async {
+    await pumpCliTools(tester);
+    expect(tester.takeException(), isNull);
+
+    expect(find.text('Claude Code not installed'), findsOneWidget);
+    expect(find.text('Install Claude Code'), findsOneWidget);
+    expect(find.text('agy not installed'), findsOneWidget);
+    expect(find.text('Install agy'), findsOneWidget);
+  });
+
+  testWidgets('install buttons install Claude Code and agy and report '
+      'them installed', (tester) async {
+    await pumpCliTools(tester);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('Install Claude Code'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Claude Code installed'), findsOneWidget);
+    expect(find.text('Reinstall Claude Code'), findsOneWidget);
+    expect(Get.find<AgentService>().claudeInstalled.value, isTrue);
+
+    await tester.tap(find.text('Install agy'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('agy installed'), findsOneWidget);
+    expect(find.text('Reinstall agy'), findsOneWidget);
+    expect(Get.find<AgentService>().agyInstalled.value, isTrue);
   });
 
   testWidgets('Settings no longer lists CLI tools', (tester) async {

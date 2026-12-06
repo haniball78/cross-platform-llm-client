@@ -246,6 +246,21 @@ class AgentService extends GetxService {
   final opencodeInstallMessage = ''.obs;
   final opencodeInstalled = false.obs;
 
+  /// Claude Code install state, same shape as opencode. The ~411 MB
+  /// download is far beyond the 120 s guestShell cap, so the
+  /// installer runs detached (nohup) and is polled for its done
+  /// marker; the probe afterwards is the proof.
+  final claudeInstalling = false.obs;
+  final claudeInstallMessage = ''.obs;
+  final claudeInstalled = false.obs;
+
+  /// agy install state, same shape as opencode. agy has no chat
+  /// tool — the button installs the binary for the Terminal tab
+  /// only, and the probe afterwards is the proof.
+  final agyInstalling = false.obs;
+  final agyInstallMessage = ''.obs;
+  final agyInstalled = false.obs;
+
   /// Setup progress 0.0–1.0 and the current status line, polled from
   /// the native setup thread. Drives the first-run screen's bar.
   final guestSetupProgress = 0.0.obs;
@@ -4015,6 +4030,288 @@ class AgentService extends GetxService {
         final line = tail.output.trim();
         if (line.isNotEmpty) {
           opencodeInstallMessage.value = 'Installing opencode… $line';
+        }
+      }
+      await Future.delayed(interval);
+    }
+    return null;
+  }
+
+  /// Probes the guest for a working Claude Code binary and records
+  /// the result in [claudeInstalled]. Same shape as
+  /// [probeOpencodeInstalled]: raw channel, not the logging
+  /// [guestShell] path.
+  Future<bool> probeClaudeInstalled() async {
+    if (!guestReady) {
+      claudeInstalled.value = false;
+      return false;
+    }
+    final out = await _callString('agentGuestShell', {
+      'command': CliTools.buildClaudeProbeCommand(),
+      'timeout': 30,
+    });
+    final ok = CliTools.parseGuestResult(out).exitCode == 0;
+    claudeInstalled.value = ok;
+    return ok;
+  }
+
+  /// Installs Claude Code in the Linux guest from the Models → CLI
+  /// tools page. Same shape as [installOpencode]: the installer
+  /// script is written with printf, launched detached with nohup,
+  /// polled for its done marker, and only a passing probe
+  /// afterwards counts as installed. Returns false — with
+  /// [claudeInstallMessage] saying why — when the guest is not
+  /// ready, the installer fails, it is still running after the
+  /// poll budget, or the binary does not run afterwards. The
+  /// script carries no key, so nothing here needs redaction.
+  Future<bool> installClaude({
+    Duration pollInterval = const Duration(seconds: 5),
+    int maxAttempts = 120,
+  }) async {
+    if (claudeInstalling.value) return false;
+    if (!guestReady) {
+      claudeInstallMessage.value = 'The Linux guest is not set up '
+          'yet — open the Terminal tab to set it up.';
+      return false;
+    }
+    claudeInstalling.value = true;
+    claudeInstallMessage.value = 'Installing Claude Code…';
+    try {
+      await _callString('agentGuestShell', {
+        'command':
+            'rm -f ${CliTools.claudeInstallDonePath} ${CliTools.claudeInstallLogPath}',
+        'timeout': 30,
+      });
+      final script = CliTools.buildClaudeInstallScript();
+      final write = CliTools.parseGuestResult(await _callString(
+        'agentGuestShell',
+        {
+          'command': "printf '%s\\n' ${script.map((l) => "'$l'").join(' ')} "
+              '> ${CliTools.claudeInstallScriptPath}',
+          'timeout': 30,
+        },
+      ));
+      if (write.exitCode != 0) {
+        claudeInstallMessage.value = 'Install failed: could not write '
+            'the installer script (exit ${write.exitCode})';
+        return false;
+      }
+      final launch = CliTools.parseGuestResult(await _callString(
+        'agentGuestShell',
+        {
+          'command':
+              'nohup bash ${CliTools.claudeInstallScriptPath} >/dev/null 2>&1 & echo started',
+          'timeout': 30,
+        },
+      ));
+      if (launch.exitCode != 0) {
+        claudeInstallMessage.value = 'Install failed: could not start '
+            'the installer (exit ${launch.exitCode})';
+        return false;
+      }
+      final code = await _pollClaudeInstallDone(pollInterval, maxAttempts);
+      if (code == null) {
+        claudeInstallMessage.value = 'Install is still running — the '
+            'installer keeps running in the guest; wait a few minutes '
+            'and tap Install again.';
+        return false;
+      }
+      if (code != 0) {
+        final tail = CliTools.parseGuestResult(await _callString(
+          'agentGuestShell',
+          {
+            'command': 'tail -1 ${CliTools.claudeInstallLogPath} 2>/dev/null',
+            'timeout': 30,
+          },
+        ));
+        final reason = tail.output.trim().isEmpty
+            ? 'installer exit $code'
+            : tail.output.trim();
+        claudeInstallMessage.value =
+            'Install failed (installer exit $code): $reason';
+        return false;
+      }
+      final ok = await probeClaudeInstalled();
+      if (!ok) {
+        claudeInstallMessage.value = 'Installed, but the Claude Code '
+            'binary does not run — the install did not complete.';
+        return false;
+      }
+      claudeInstallMessage.value = '';
+      return true;
+    } finally {
+      claudeInstalling.value = false;
+    }
+  }
+
+  /// Polls for the detached Claude Code installer's done marker and
+  /// returns its exit code, or null when the poll budget runs out.
+  /// The installer's log tail is shown as progress every ~30 s so
+  /// the UI does not sit on a bare "Installing…" for minutes.
+  Future<int?> _pollClaudeInstallDone(
+      Duration interval, int maxAttempts) async {
+    for (var i = 0; i < maxAttempts; i++) {
+      final marker = CliTools.parseGuestResult(await _callString(
+        'agentGuestShell',
+        {
+          'command': 'cat ${CliTools.claudeInstallDonePath} 2>/dev/null',
+          'timeout': 30,
+        },
+      ));
+      final code = int.tryParse(marker.output.trim());
+      if (code != null) return code;
+      if (i % 6 == 5) {
+        final tail = CliTools.parseGuestResult(await _callString(
+          'agentGuestShell',
+          {
+            'command': 'tail -1 ${CliTools.claudeInstallLogPath} 2>/dev/null',
+            'timeout': 30,
+          },
+        ));
+        final line = tail.output.trim();
+        if (line.isNotEmpty) {
+          claudeInstallMessage.value = 'Installing Claude Code… $line';
+        }
+      }
+      await Future.delayed(interval);
+    }
+    return null;
+  }
+
+  /// Probes the guest for a working agy binary and records the
+  /// result in [agyInstalled]. Same shape as [probeOpencodeInstalled]:
+  /// raw channel, not the logging [guestShell] path.
+  Future<bool> probeAgyInstalled() async {
+    if (!guestReady) {
+      agyInstalled.value = false;
+      return false;
+    }
+    final out = await _callString('agentGuestShell', {
+      'command': CliTools.buildAgyProbeCommand(),
+      'timeout': 30,
+    });
+    final ok = CliTools.parseGuestResult(out).exitCode == 0;
+    agyInstalled.value = ok;
+    return ok;
+  }
+
+  /// Installs agy in the Linux guest from the Models → CLI tools
+  /// page. Same shape as [installOpencode]: the installer script
+  /// is written with printf, launched detached with nohup, polled
+  /// for its done marker, and only a passing probe afterwards
+  /// counts as installed. agy has no chat tool — this installs the
+  /// binary for the Terminal tab only. Returns false — with
+  /// [agyInstallMessage] saying why — when the guest is not ready,
+  /// the installer fails, it is still running after the poll
+  /// budget, or the binary does not run afterwards. The script
+  /// carries no key, so nothing here needs redaction.
+  Future<bool> installAgy({
+    Duration pollInterval = const Duration(seconds: 5),
+    int maxAttempts = 120,
+  }) async {
+    if (agyInstalling.value) return false;
+    if (!guestReady) {
+      agyInstallMessage.value = 'The Linux guest is not set up '
+          'yet — open the Terminal tab to set it up.';
+      return false;
+    }
+    agyInstalling.value = true;
+    agyInstallMessage.value = 'Installing agy…';
+    try {
+      await _callString('agentGuestShell', {
+        'command':
+            'rm -f ${CliTools.agyInstallDonePath} ${CliTools.agyInstallLogPath}',
+        'timeout': 30,
+      });
+      final script = CliTools.buildAgyInstallScript();
+      final write = CliTools.parseGuestResult(await _callString(
+        'agentGuestShell',
+        {
+          'command': "printf '%s\\n' ${script.map((l) => "'$l'").join(' ')} "
+              '> ${CliTools.agyInstallScriptPath}',
+          'timeout': 30,
+        },
+      ));
+      if (write.exitCode != 0) {
+        agyInstallMessage.value = 'Install failed: could not write '
+            'the installer script (exit ${write.exitCode})';
+        return false;
+      }
+      final launch = CliTools.parseGuestResult(await _callString(
+        'agentGuestShell',
+        {
+          'command':
+              'nohup bash ${CliTools.agyInstallScriptPath} >/dev/null 2>&1 & echo started',
+          'timeout': 30,
+        },
+      ));
+      if (launch.exitCode != 0) {
+        agyInstallMessage.value = 'Install failed: could not start '
+            'the installer (exit ${launch.exitCode})';
+        return false;
+      }
+      final code = await _pollAgyInstallDone(pollInterval, maxAttempts);
+      if (code == null) {
+        agyInstallMessage.value = 'Install is still running — the '
+            'installer keeps running in the guest; wait a few minutes '
+            'and tap Install again.';
+        return false;
+      }
+      if (code != 0) {
+        final tail = CliTools.parseGuestResult(await _callString(
+          'agentGuestShell',
+          {
+            'command': 'tail -1 ${CliTools.agyInstallLogPath} 2>/dev/null',
+            'timeout': 30,
+          },
+        ));
+        final reason = tail.output.trim().isEmpty
+            ? 'installer exit $code'
+            : tail.output.trim();
+        agyInstallMessage.value =
+            'Install failed (installer exit $code): $reason';
+        return false;
+      }
+      final ok = await probeAgyInstalled();
+      if (!ok) {
+        agyInstallMessage.value = 'Installed, but the agy '
+            'binary does not run — the install did not complete.';
+        return false;
+      }
+      agyInstallMessage.value = '';
+      return true;
+    } finally {
+      agyInstalling.value = false;
+    }
+  }
+
+  /// Polls for the detached agy installer's done marker and returns
+  /// its exit code, or null when the poll budget runs out. The
+  /// installer's log tail is shown as progress every ~30 s so the
+  /// UI does not sit on a bare "Installing…" for minutes.
+  Future<int?> _pollAgyInstallDone(
+      Duration interval, int maxAttempts) async {
+    for (var i = 0; i < maxAttempts; i++) {
+      final marker = CliTools.parseGuestResult(await _callString(
+        'agentGuestShell',
+        {
+          'command': 'cat ${CliTools.agyInstallDonePath} 2>/dev/null',
+          'timeout': 30,
+        },
+      ));
+      final code = int.tryParse(marker.output.trim());
+      if (code != null) return code;
+      if (i % 6 == 5) {
+        final tail = CliTools.parseGuestResult(await _callString(
+          'agentGuestShell',
+          {
+            'command': 'tail -1 ${CliTools.agyInstallLogPath} 2>/dev/null',
+            'timeout': 30,
+          },
+        ));
+        final line = tail.output.trim();
+        if (line.isNotEmpty) {
+          agyInstallMessage.value = 'Installing agy… $line';
         }
       }
       await Future.delayed(interval);
