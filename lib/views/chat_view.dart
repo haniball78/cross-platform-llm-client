@@ -23,6 +23,7 @@ import '../widgets/attachment_preview.dart';
 import '../widgets/agent_inspector.dart';
 import '../widgets/chat_bubble.dart';
 import '../widgets/chat_drawer.dart';
+import 'create_bot_sheet.dart';
 import '../widgets/home_empty_state.dart';
 import '../widgets/shared_file_card.dart';
 import '../core/ui.dart';
@@ -59,6 +60,49 @@ IconData _botIcon(String icon) => switch (icon) {
       'phone' => Icons.phone_iphone_rounded,
       _ => Icons.smart_toy_rounded,
     };
+
+/// A custom bot's icon is the first letter of its name — there is
+/// no icon picker. Built-ins keep their mapped icons.
+class _BotLetterAvatar extends StatelessWidget {
+  const _BotLetterAvatar(this.name, {this.active = false});
+
+  final String name;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final letter =
+        name.trim().isEmpty ? '?' : name.trim()[0].toUpperCase();
+    final color = active ? _appleBlue(context) : Theme.of(context).hintColor;
+    return CircleAvatar(
+      radius: 10,
+      backgroundColor: color.withValues(alpha: 0.18),
+      child: Text(letter,
+          style: GoogleFonts.inter(
+              fontSize: 12, fontWeight: FontWeight.w700, color: color)),
+    );
+  }
+}
+
+/// The small "Custom" mark on a user-made bot in the picker.
+class _CustomBadge extends StatelessWidget {
+  const _CustomBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    final hint = Theme.of(context).hintColor;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: hint.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text('Custom',
+          style: GoogleFonts.inter(
+              fontSize: 10.5, fontWeight: FontWeight.w600, color: hint)),
+    );
+  }
+}
 
 class ChatView extends GetView<ChatController> {
   const ChatView({super.key});
@@ -1006,9 +1050,12 @@ class ChatView extends GetView<ChatController> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 4, vertical: 10),
                         child: Row(children: [
-                          Icon(_botIcon(bot.icon),
-                              size: 20,
-                              color: bot.id == activeId ? blue : hint),
+                          bot.isBuiltIn
+                              ? Icon(_botIcon(bot.icon),
+                                  size: 20,
+                                  color: bot.id == activeId ? blue : hint)
+                              : _BotLetterAvatar(bot.name,
+                                  active: bot.id == activeId),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
@@ -1024,6 +1071,10 @@ class ChatView extends GetView<ChatController> {
                                               fontWeight: FontWeight.w600,
                                               color: text)),
                                     ),
+                                    if (!bot.isBuiltIn) ...[
+                                      const SizedBox(width: 6),
+                                      const _CustomBadge(),
+                                    ],
                                   ]),
                                   const SizedBox(height: 2),
                                   Text(bot.description,
@@ -1040,6 +1091,41 @@ class ChatView extends GetView<ChatController> {
                         ]),
                       ),
                     ),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () async {
+                      Haptics.selectionClick();
+                      Navigator.of(ctx).pop();
+                      final id = await showCreateBotSheet(context);
+                      if (id != null) controller.setActiveBot(id);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 10),
+                      child: Row(children: [
+                        Icon(Icons.add_rounded, size: 20, color: blue),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('Create bot',
+                                    style: GoogleFonts.inter(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                        color: text)),
+                                const SizedBox(height: 2),
+                                Text(
+                                    'Name, instructions and tools for a new bot',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.inter(
+                                        fontSize: 12.5, color: hint)),
+                              ]),
+                        ),
+                      ]),
+                    ),
+                  ),
                   const SizedBox(height: 6),
                   Text(
                       'Switching bot on a chat with history starts a '

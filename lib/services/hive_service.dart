@@ -1,5 +1,6 @@
 import 'package:get/get.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:uuid/uuid.dart';
 import '../core/constants.dart';
 import '../models/bot.dart';
 import '../models/space.dart';
@@ -326,8 +327,8 @@ class HiveService extends GetxService {
 
   /// Every bot: the built-ins in their canonical order (with stored
   /// overrides applied), then any custom bot stored under the
-  /// prefix. Custom-bot creation is a later slice; this already
-  /// lists one if it exists.
+  /// prefix, sorted by name. Custom bots created by [createBot]
+  /// are listed here after the built-ins.
   List<Bot> getBots() {
     final result = <Bot>[];
     for (final builtIn in Bot.builtIns) {
@@ -346,8 +347,89 @@ class HiveService extends GetxService {
     return result;
   }
 
-  /// Stores a bot (a built-in edit, or a future custom bot).
+  /// Bumped on every bot save/delete so the Settings Bots list (an
+  /// Obx on this value) rebuilds without a navigation round-trip.
+  final botsVersion = 0.obs;
+
+  /// Stores a bot (a built-in edit, or a custom bot).
   Future<void> saveBot(Bot bot) async {
     await _settingsBox.put('$_botPrefix${bot.id}', bot.toMap());
+    botsVersion.value++;
+  }
+
+  /// Creates and stores a custom bot, then returns it. The row is
+  /// written immediately so the bot is usable from the picker right
+  /// away. A custom bot is a General-kind bot: every tool, its own
+  /// bot-scoped memory, local brain by default, and the cloud only
+  /// when it is not local-only. The id is stable and never reused —
+  /// a deleted custom bot's id is gone for good, so a session bound
+  /// to it falls back to General Bot instead of resurrecting a
+  /// stranger.
+  Future<Bot> createBot({
+    required String name,
+    String instructions = '',
+    bool localOnly = false,
+  }) async {
+    final trimmedName = name.trim();
+    final trimmedInstructions = instructions.trim();
+    final firstLine =
+        trimmedInstructions.split('\n').first.trim();
+    final bot = Bot(
+      id: _newCustomBotId(),
+      name: trimmedName,
+      description: firstLine.isEmpty
+          ? 'Custom bot'
+          : firstLine.length > 80
+              ? '${firstLine.substring(0, 80)}…'
+              : firstLine,
+      kind: BotKind.general,
+      icon: 'custom',
+      systemCard: trimmedInstructions.isEmpty
+          ? 'You are a helpful assistant. Answer directly and concisely.'
+          : trimmedInstructions,
+      allowedTools: null,
+      cloud: localOnly ? BotCloudPolicy.localOnly : BotCloudPolicy.allowed,
+      preferredBrain: 'local',
+      isBuiltIn: false,
+    );
+    await saveBot(bot);
+    return bot;
+  }
+
+  /// Removes a custom bot. Built-in ids are refused: they ship in code
+  /// and every session, stored fact and fallback path may point at one.
+  /// A deleted custom bot needs no session migration: sessions bound
+  /// to it read back through [getBot], which returns null for an
+  /// unknown id, and every reader falls back to General Bot
+  /// (ChatController's active-bot getter and stored-bot restore both
+  /// do). The last-bot pointer is reset to General when it pointed
+  /// at the deleted bot, so the next new chat starts on General.
+  /// Returns true only when a stored row was actually removed.
+  Future<bool> deleteBot(String id) async {
+    if (id.isEmpty) return false;
+    if (Bot.builtIns.any((b) => b.id == id)) return false;
+    final key = '$_botPrefix$id';
+    if (!_settingsBox.containsKey(key)) return false;
+    await _settingsBox.delete(key);
+    if (_settingsBox.get(AppConstants.keyLastBotId) == id) {
+      await _settingsBox.put(AppConstants.keyLastBotId, Bot.generalBotId);
+    }
+    botsVersion.value++;
+    return true;
+  }
+
+  /// A fresh id that no stored or built-in bot uses. Eight hex chars
+  /// of a uuid v4 — short enough to read, unique enough that the
+  /// loop below is a formality.
+  String _newCustomBotId() {
+    const uuid = Uuid();
+    String freshId() =>
+        'bot_custom_${uuid.v4().replaceAll('-', '').substring(0, 8)}';
+    final taken = {for (final b in getBots()) b.id};
+    var id = freshId();
+    while (taken.contains(id)) {
+      id = freshId();
+    }
+    return id;
   }
 }

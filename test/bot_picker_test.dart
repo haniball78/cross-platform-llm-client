@@ -184,15 +184,89 @@ void main() {
     await tester.pumpAndSettle();
     expect(chat.activeBotId.value, Bot.generalBotId);
   });
+
+  testWidgets('creating a bot from the picker switches to it',
+      (tester) async {
+    await pumpChat(tester);
+
+    await tester.tap(find.text('General Bot'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create bot'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Create bot'), findsWidgets);
+    await tester.enterText(
+        find.byKey(const Key('bot_name_field')), 'My Helper');
+    await tester.enterText(find.byKey(const Key('bot_instructions_field')),
+        'Be helpful and brief.');
+    await tester.ensureVisible(find.byKey(const Key('create_bot_submit')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('create_bot_submit')));
+    await tester.pumpAndSettle();
+
+    expect(chat.activeBotId.value, startsWith('bot_custom_'));
+    expect(find.text('My Helper'), findsOneWidget);
+    final hive = Get.find<HiveService>();
+    expect(hive.getBots().any((b) => b.name == 'My Helper'), isTrue);
+    expect(hive.getBot(chat.activeBotId.value)?.systemCard,
+        'Be helpful and brief.');
+
+    // Reopening the picker marks it as a custom bot.
+    await tester.tap(find.text('My Helper'));
+    await tester.pumpAndSettle();
+    expect(find.text('Custom'), findsOneWidget);
+  });
+
+  testWidgets('an empty name is blocked with an inline error',
+      (tester) async {
+    await pumpChat(tester);
+
+    await tester.tap(find.text('General Bot'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create bot'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('create_bot_submit')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Enter a name for your bot.'), findsOneWidget);
+    // The sheet stays open and nothing was created.
+    expect(find.text('Create bot'), findsWidgets);
+    expect(Get.find<HiveService>().getBots().length, 3);
+    expect(chat.activeBotId.value, Bot.generalBotId);
+  });
 }
 
 /// A HiveService whose writes complete immediately: Hive's real writes
 /// can stall under testWidgets' fake async and keep the test alive past
-/// its body. Reads still come from the real seeded boxes.
+/// its body. Reads still come from the real seeded boxes, except bots,
+/// which live in memory here — the real bot store is covered by the
+/// plain tests in custom_bot_test.dart.
 class _NoWriteHive extends HiveService {
+  final _bots = <String, Bot>{};
+
   @override
   Future<void> setSetting(String key, dynamic value) async {}
 
   @override
   Future<void> saveSession(String id, Map<String, dynamic> data) async {}
+
+  @override
+  Future<void> saveBot(Bot bot) async {
+    _bots[bot.id] = bot;
+    botsVersion.value++;
+  }
+
+  @override
+  Bot? getBot(String id) => _bots[id] ?? super.getBot(id);
+
+  @override
+  List<Bot> getBots() {
+    final result = super.getBots();
+    final customs = _bots.values
+        .where((b) => !result.any((r) => r.id == b.id))
+        .toList()
+      ..sort((a, b) => a.name.compareTo(b.name));
+    return [...result, ...customs];
+  }
 }

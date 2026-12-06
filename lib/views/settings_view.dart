@@ -23,6 +23,7 @@ import 'package:llama_flutter_android/llama_flutter_android.dart';
 import 'cluster_view.dart';
 import 'log_view.dart';
 import 'spaces_view.dart';
+import 'create_bot_sheet.dart';
 import '../core/haptics.dart';
 
 const _tabular = [FontFeature.tabularFigures()];
@@ -35,8 +36,50 @@ IconData _botIcon(String icon) => switch (icon) {
       _ => Icons.smart_toy_rounded,
     };
 
+/// A custom bot's icon is the first letter of its name — there is
+/// no icon picker. Built-ins keep their mapped icons.
+class _BotLetterAvatar extends StatelessWidget {
+  const _BotLetterAvatar(this.name);
+
+  final String name;
+
+  @override
+  Widget build(BuildContext context) {
+    final letter =
+        name.trim().isEmpty ? '?' : name.trim()[0].toUpperCase();
+    final color = Theme.of(context).hintColor;
+    return CircleAvatar(
+      radius: 14,
+      backgroundColor: color.withValues(alpha: 0.18),
+      child: Text(letter,
+          style: TextStyle(
+              fontSize: 14, fontWeight: FontWeight.w700, color: color)),
+    );
+  }
+}
+
 class SettingsView extends GetView<SettingsController> {
   const SettingsView({super.key});
+
+  /// Deletes a custom bot after a confirm sheet. Chats bound to it
+  /// fall back to General Bot on their own (HiveService.deleteBot
+  /// documents the fallback); the list rebuilds through botsVersion.
+  Future<void> _deleteBot(
+      BuildContext context, String id, String name) async {
+    final confirmed = await confirmSheet(
+      context,
+      title: 'Delete $name?',
+      message: 'Chats using this bot will switch to General Bot.',
+      confirmLabel: 'Delete',
+      destructive: true,
+    );
+    if (!confirmed) return;
+    final removed = await Get.find<HiveService>().deleteBot(id);
+    if (!removed) return;
+    if (context.mounted) {
+      showToast('Deleted', '$name removed.', tone: ToastTone.success);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -133,17 +176,41 @@ class SettingsView extends GetView<SettingsController> {
               ]),
             const SectionHeader('Bots'),
             // Bots are on by default: the list is always shown.
-            // Read-only for now — custom-bot creation is a later
-            // slice; this lists the built-ins and their roles.
+            // Custom bots can be created here and deleted from
+            // their row; built-ins have no delete action.
             if (Get.isRegistered<HiveService>())
-              AppGroup(dividerIndent: 60, children: [
-                for (final bot in Get.find<HiveService>().getBots())
+              Obx(() {
+                final hive = Get.find<HiveService>();
+                // Read so the list rebuilds on every bot save/delete.
+                hive.botsVersion.value;
+                return AppGroup(dividerIndent: 60, children: [
+                  for (final bot in hive.getBots())
+                    AppRow(
+                      icon: bot.isBuiltIn ? _botIcon(bot.icon) : null,
+                      leading: bot.isBuiltIn
+                          ? null
+                          : _BotLetterAvatar(bot.name),
+                      title: bot.name,
+                      subtitle: bot.description,
+                      trailing: bot.isBuiltIn
+                          ? null
+                          : IconButton(
+                              key: Key('delete_bot_${bot.id}'),
+                              icon: const Icon(
+                                  Icons.delete_outline_rounded),
+                              onPressed: () =>
+                                  _deleteBot(context, bot.id, bot.name),
+                            ),
+                    ),
                   AppRow(
-                    icon: _botIcon(bot.icon),
-                    title: bot.name,
-                    subtitle: bot.description,
+                    icon: Icons.add_rounded,
+                    title: 'Create bot',
+                    subtitle: 'Name, instructions and tools for a new bot',
+                    chevron: true,
+                    onTap: () => showCreateBotSheet(context),
                   ),
-              ]),
+                ]);
+              }),
             const SectionHeader('Agent memory'),
             if (Get.isRegistered<AgentMemoryService>())
               AppGroup(dividerIndent: 60, children: [
