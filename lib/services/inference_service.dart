@@ -208,7 +208,7 @@ class InferenceService extends GetxService {
       await _hive.setSetting(AppConstants.keyLiteRtGpuPendingModel, '');
       await _hive.setSetting(AppConstants.keyGgufGpuPendingModel, '');
 
-      await unloadModel();
+      await unloadModel(source: 'load');
       isLoadingModel.value = true;
       loadingModelName.value = modelName ?? modelPath.split('/').last;
       modelLoadProgress.value = 0.0;

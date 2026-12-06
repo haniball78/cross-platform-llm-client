@@ -715,7 +715,7 @@ class ModelController extends GetxController {
       _download.pauseDownload(model.filename);
     }
     if (_inference.loadedModelName.value == model.filename) {
-      await _inference.unloadModel();
+      await _inference.unloadModel(source: 'remove-custom-model');
     }
     await _download.deleteModel(model.filename);
     customModels.removeWhere((m) => m.filename == model.filename);
@@ -737,7 +737,7 @@ class ModelController extends GetxController {
     await refreshDownloaded();
     // Unload if this was the active model
     if (_inference.loadedModelName.value == filename) {
-      await _inference.unloadModel();
+      await _inference.unloadModel(source: 'delete-model');
     }
   }
 
