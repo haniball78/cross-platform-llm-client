@@ -464,8 +464,12 @@ class ToolRegistry {
   static String render(
     ToolAvailability availability, {
     String filter = '',
+    Iterable<String>? allowedTools,
   }) {
-    final definitions = availableMatching(availability, filter);
+    final allowed = allowedTools?.toSet();
+    final definitions = availableMatching(availability, filter)
+        .where((d) => allowed == null || allowed.contains(d.name))
+        .toList();
     final buffer = StringBuffer('Phone tools you can use right now:\n');
     for (final definition in definitions) {
       buffer.writeln(definition.lineFor(availability));

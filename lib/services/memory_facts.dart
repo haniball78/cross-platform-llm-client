@@ -80,6 +80,11 @@ class MemoryFact {
   final MemoryFactScope scope;
   final MemoryFactImportance importance;
 
+  /// The space a `space`-scoped fact belongs to. Null for global
+  /// facts and for legacy space facts stored before spaces existed
+  /// (they are unattributable, so no space can claim them).
+  final String? spaceId;
+
   /// Last time this fact was selected for a prompt (or created).
   /// Drives the recency bonus in selective retrieval.
   final DateTime lastUsedAt;
@@ -90,6 +95,7 @@ class MemoryFact {
     this.type = MemoryFactType.preference,
     this.scope = MemoryFactScope.global,
     this.importance = MemoryFactImportance.medium,
+    this.spaceId,
     DateTime? lastUsedAt,
   }) : lastUsedAt = lastUsedAt ?? DateTime.now();
 
@@ -108,6 +114,7 @@ class MemoryFact {
         'type': type.name,
         'scope': scope.name,
         'importance': importance.name,
+        if (spaceId != null) 'spaceId': spaceId,
         'lastUsedAt': lastUsedAt.toIso8601String(),
       };
 
@@ -119,6 +126,7 @@ class MemoryFact {
       scope: MemoryFactScopeLabel.fromName(map['scope'] as String?),
       importance:
           MemoryFactImportanceLabel.fromName(map['importance'] as String?),
+      spaceId: map['spaceId'] == null ? null : '${map['spaceId']}',
       lastUsedAt: DateTime.tryParse('${map['lastUsedAt'] ?? ''}') ??
           DateTime.now(),
     );
@@ -129,6 +137,7 @@ class MemoryFact {
     MemoryFactType? type,
     MemoryFactScope? scope,
     MemoryFactImportance? importance,
+    String? spaceId,
     DateTime? lastUsedAt,
   }) =>
       MemoryFact(
@@ -137,6 +146,7 @@ class MemoryFact {
         type: type ?? this.type,
         scope: scope ?? this.scope,
         importance: importance ?? this.importance,
+        spaceId: spaceId ?? this.spaceId,
         lastUsedAt: lastUsedAt ?? this.lastUsedAt,
       );
 }
@@ -180,6 +190,7 @@ class MemoryFactStore {
     MemoryFactType type = MemoryFactType.preference,
     MemoryFactScope scope = MemoryFactScope.global,
     MemoryFactImportance importance = MemoryFactImportance.medium,
+    String? spaceId,
   }) {
     final clean = redactSecrets(fact.trim());
     if (clean.isEmpty || clean.length > maxFactLength) return facts;
@@ -192,11 +203,36 @@ class MemoryFactStore {
         type: type,
         scope: scope,
         importance: importance,
+        spaceId: spaceId,
       ));
     while (next.length > maxFacts) {
       next.removeAt(0);
     }
     return next;
+  }
+
+  /// The fact texts one space may read. A space that does not keep
+  /// long-term memory gets nothing at all; otherwise global facts
+  /// come through only when [readGlobal], and a space-scoped fact
+  /// only in the exact space it was saved in ([spaceId]) — a fact
+  /// saved in Coding never leaks into Writing. Session-scoped facts
+  /// are excluded here: they belong to the live session summary path,
+  /// never to the cross-chat fact list.
+  static List<String> forSpace(
+    List<MemoryFact> facts, {
+    required bool longTerm,
+    required bool readGlobal,
+    String? spaceId,
+  }) {
+    if (!longTerm) return const [];
+    return [
+      for (final fact in facts)
+        if ((fact.scope == MemoryFactScope.global && readGlobal) ||
+            (fact.scope == MemoryFactScope.space &&
+                spaceId != null &&
+                fact.spaceId == spaceId))
+          fact.text,
+    ];
   }
 
   /// Removes the fact at [index], or returns the list unchanged.

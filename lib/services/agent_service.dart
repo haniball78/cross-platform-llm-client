@@ -11,6 +11,7 @@ import '../core/redact.dart';
 import '../controllers/cloud_model_controller.dart';
 import '../controllers/model_controller.dart';
 import '../controllers/settings_controller.dart';
+import '../models/space.dart';
 import '../models/task_run.dart';
 import '../utils/base64_lenient.dart';
 import '../utils/file_marker.dart';
@@ -18,6 +19,7 @@ import '../utils/thought_parser.dart';
 import 'agent_events.dart';
 import 'agent_memory_service.dart';
 import 'agent_plan.dart';
+import 'memory_facts.dart';
 import 'app_log_service.dart';
 import 'background_task_service.dart';
 import 'cli_tools.dart';
@@ -571,13 +573,23 @@ class AgentService extends GetxService {
   /// there (its system prompt mutates per message, which resets the
   /// local engine's conversation on every message when facts or a
   /// summary are present).
-  static String withMemory(String systemPrompt, AgentMemoryService? memory) {
-    if (memory == null ||
-        !memory.enabled.value ||
-        memory.facts.isEmpty) {
-      return systemPrompt;
-    }
-    return '$systemPrompt\n\n${AgentMemoryStore.memorySection(memory.facts.toList())}';
+  static String withMemory(
+    String systemPrompt,
+    AgentMemoryService? memory, {
+    Space? space,
+  }) {
+    if (memory == null || !memory.enabled.value) return systemPrompt;
+    final policy = space?.memory;
+    final facts = space == null
+        ? memory.facts.toList()
+        : MemoryFactStore.forSpace(
+            memory.factObjects.toList(),
+            longTerm: policy?.longTerm ?? true,
+            readGlobal: policy?.readGlobal ?? true,
+            spaceId: space.id,
+          );
+    if (facts.isEmpty) return systemPrompt;
+    return '$systemPrompt\n\n${AgentMemoryStore.memorySection(facts)}';
   }
 
   /// Runs one user message through the model with phone tools.
@@ -616,9 +628,16 @@ class AgentService extends GetxService {
     required String lastUserText,
     required String systemPrompt,
     String? sessionId,
+    Space? space,
     void Function(String line)? onToolUse,
     bool Function()? shouldStop,
   }) async {
+    // Phase 4 slice 3 — the space is a policy, not a hint: Private
+    // forbids the cloud outright (the loop never escalates, even when
+    // the brain mode says cloud), and every space narrows the tools
+    // and the memory it may use. No space means the old behaviour,
+    // unchanged, for non-chat callers.
+    final cloudAllowed = space?.cloud != SpaceCloudPolicy.localOnly;
     final toolUses = <String>[];
     final messages = List<Map<String, String>>.from(history);
     var lastUserTurn = lastUserText;
@@ -673,23 +692,36 @@ class AgentService extends GetxService {
       taskRunSteps.clear();
     }
 
-    // Agent memory (original logic): ALL facts are given to the
-    // model at the start of every agent run, unconditionally — no
-    // ranking, no selection, no filtering. Phase 2 selective
-    // retrieval is removed from this path: it made recall depend on
-    // the query matching, and its full-injection fallback was
-    // unreachable because selection never came back empty.
+    // Agent memory (original logic): every fact the space allows is
+    // given to the model at the start of every agent run — no
+    // ranking, no selection. Phase 4 slice 3 narrows WHICH facts:
+    // Private keeps no long-term memory (nothing read, nothing
+    // written), and a space-scoped fact is only visible in its own
+    // space. With no space (non-chat callers) the old full list is
+    // used unchanged.
     // 2026-12-03: the facts ride in the run-context turn
     // ([runContextTurn]), not in the system prompt — the load-time
     // prompt must stay byte-identical across runs, or the local
     // engine's conversation resets on every run.
     final memory = _memory;
-    final memoryFacts = memory != null && memory.enabled.value
-        ? memory.facts.toList()
-        : <String>[];
+    final memoryPolicy = space?.memory;
+    final longTermMemory = memoryPolicy?.longTerm ?? true;
+    final memoryFacts = memory == null ||
+            !memory.enabled.value ||
+            !longTermMemory
+        ? <String>[]
+        : space == null
+            ? memory.facts.toList()
+            : MemoryFactStore.forSpace(
+                memory.factObjects.toList(),
+                longTerm: longTermMemory,
+                readGlobal: memoryPolicy?.readGlobal ?? true,
+                spaceId: space.id,
+              );
     String summaryText = '';
     if (memory != null &&
         memory.enabled.value &&
+        longTermMemory &&
         sessionId != null &&
         sessionId.isNotEmpty) {
       summaryText = memory.summaryTextFor(sessionId);
@@ -701,6 +733,11 @@ class AgentService extends GetxService {
     // Computed once per run, never cached across runs; executeTool
     // re-checks it before running anything.
     final availability = await toolAvailability();
+    // The space's allow-list intersected with what is usable right
+    // now, in the space's order. It filters listTools, the run
+    // context, and executeTool (defense in depth) — a real tool the
+    // space does not allow is refused exactly like a disabled one.
+    final allowedToolNames = space?.allowedFrom(availability.toolNames);
 
     // The frozen system prompt for this run: the base prompt plus
     // the tools pointer plus the plan format — the same string on
@@ -718,6 +755,7 @@ class AgentService extends GetxService {
       availability: availability,
       facts: memoryFacts,
       sessionSummary: summaryText,
+      allowedTools: allowedToolNames,
     );
     if (runContext != null) {
       runContextTurnMap = {'role': 'user', 'content': runContext};
@@ -819,6 +857,7 @@ class AgentService extends GetxService {
         maxTokens: (plan == null || plan.isComplete)
             ? planReplyMaxTokens
             : stepReplyMaxTokens,
+        allowCloud: cloudAllowed,
       );
       if (shouldStop?.call() == true) {
         stopped = true;
@@ -859,6 +898,7 @@ class AgentService extends GetxService {
               agentPrompt,
           history: messages,
           lastUserText: lastUserText,
+          allowCloud: cloudAllowed,
         );
         if (effectiveReply.escalated) {
           final note =
@@ -909,6 +949,7 @@ class AgentService extends GetxService {
                 agentPrompt,
             history: messages,
             maxTokens: planReplyMaxTokens,
+            allowCloud: cloudAllowed,
           );
           parsed = AgentPlan.tryParseJson(retryReply.text) ??
               AgentPlan.parse(retryReply.text);
@@ -942,11 +983,13 @@ class AgentService extends GetxService {
           final retryReply = await askModel(
             prompt: '$lastUserText\n\nThe plan you wrote names tools '
                 'that do not exist: ${invented.join(', ')}. Use only '
-                'these real tools: ${availability.toolNames.join(', ')}. '
+                'these real tools: '
+                '${(allowedToolNames ?? availability.toolNames).join(', ')}. '
                 'Reply with the complete plan as JSON, no other text.',
             systemPrompt: agentPrompt,
             history: messages,
             maxTokens: planReplyMaxTokens,
+            allowCloud: cloudAllowed,
           );
           parsed = AgentPlan.tryParseJson(retryReply.text) ??
               AgentPlan.parse(retryReply.text);
@@ -1070,6 +1113,7 @@ class AgentService extends GetxService {
               agentPrompt,
           history: messages,
           maxTokens: stepReplyMaxTokens,
+          allowCloud: cloudAllowed,
         );
         if (_parseToolCall(retryReply.text) != null) {
           replyText = retryReply.text;
@@ -1134,6 +1178,7 @@ class AgentService extends GetxService {
               agentPrompt,
           history: messages,
           maxTokens: stepReplyMaxTokens,
+          allowCloud: cloudAllowed,
         );
         final retryCall = _parseToolCall(retryReply.text);
         if (retryCall != null) {
@@ -1270,7 +1315,13 @@ class AgentService extends GetxService {
           : repeated
               ? '$name failed: repeated the exact failed call'
               : await _executeToolTimed(call,
-                  availability: availability, name: name);
+                  availability: availability,
+                  name: name,
+                  space: space,
+                  // The space's own list, not the run snapshot's
+                  // intersection: availability is re-checked live by
+                  // executeTool, while the space policy never widens.
+                  allowedTools: space?.allowedTools);
       final toolDurationMs =
           DateTime.now().difference(toolStartedAt).inMilliseconds;
       final normalized = ResultNormalizer.normalize(result);
@@ -1638,6 +1689,7 @@ class AgentService extends GetxService {
     }
     if (memory != null &&
         memory.enabled.value &&
+        longTermMemory &&
         sessionId != null &&
         sessionId.isNotEmpty) {
       final completed = [
@@ -1857,6 +1909,7 @@ class AgentService extends GetxService {
     List<Map<String, String>>? history,
     String sessionSummary = '',
     int maxTokens = stepReplyMaxTokens,
+    bool allowCloud = true,
   }) async {
     final mode = brainMode.value;
     try {
@@ -1866,13 +1919,17 @@ class AgentService extends GetxService {
         history: history,
         sessionSummary: sessionSummary,
         maxTokens: maxTokens,
+        allowCloud: allowCloud,
       ).timeout(brainReplyTimeout);
     } on TimeoutException {
       // The label is best-effort: in 'both' mode the stalled leg
       // could have been local or cloud. The text is what the loop
       // and the user see; it names the bound that was hit.
       return _BrainReply(
-        mode == 'local' ? 'local' : 'cloud',
+        // A local-only space stalled on the local leg, never the
+        // cloud: the label must not claim a cloud call that never
+        // happened.
+        !allowCloud || mode == 'local' ? 'local' : 'cloud',
         'ERROR: The brain did not answer within '
         '${brainReplyTimeout.inSeconds}s — the run stopped instead of '
         'waiting forever. Try again, or switch brain mode.',
@@ -1886,8 +1943,13 @@ class AgentService extends GetxService {
     List<Map<String, String>>? history,
     String sessionSummary = '',
     int maxTokens = stepReplyMaxTokens,
+    bool allowCloud = true,
   }) async {
-    final mode = brainMode.value;
+    // A local-only space forces the local leg for this call, whatever
+    // the brain mode says — the escalation policy, the vision-forced
+    // cloud leg and the no-local-model cloud fallback below all read
+    // this mode, so none of them can reach the cloud.
+    final mode = allowCloud ? brainMode.value : 'local';
     // A pending browser screenshot rides on this call — on the leg
     // that can actually see it. The image is peeked, not consumed:
     // the loop keeps it until the model acts on it (a click) or the
@@ -2115,6 +2177,7 @@ class AgentService extends GetxService {
     required List<Map<String, String>> history,
     String sessionSummary = '',
     required String lastUserText,
+    bool allowCloud = true,
   }) async {
     final parsed = AgentPlan.tryParseJson(reply.text) ??
         AgentPlan.parse(reply.text);
@@ -2130,7 +2193,12 @@ class AgentService extends GetxService {
       // A plan retry is a plan reply: it needs the plan budget, or
       // it gets cut off the same way the first attempt was.
       maxTokens: planReplyMaxTokens,
+      allowCloud: allowCloud,
     );
+    // A local-only space never escalates the plan probe: the first
+    // reply stands (the loop falls through to free-form handling),
+    // never a silent cloud call.
+    if (!allowCloud) return reply;
     final retryParsed =
         AgentPlan.tryParseJson(retry.text) ?? AgentPlan.parse(retry.text);
     if (retryParsed != null ||
@@ -2477,49 +2545,75 @@ class AgentService extends GetxService {
     required ToolAvailability availability,
     List<String> facts = const [],
     String sessionSummary = '',
+    List<String>? allowedTools,
   }) {
     final buffer = StringBuffer('Run context — facts about this run:\n');
     var wrote = false;
-    final available = <String>[
-      if (availability.accessibility)
-        'screen control (tap, clickText, dumpScreen)',
-      if (availability.wirelessPaired) 'phone shell (wirelessShell)',
-      if (availability.guestReady) 'Linux guest tools (files, shell, Word)',
-      if (availability.browserReady)
-        'in-app browser (navigate, click, type, dump)',
-      // The screenshot is a second option for vision models only,
-      // and only when the browser is running: a text-only model is
-      // never told it exists.
-      if (availability.browserReady && availability.visionSupported)
-        'browser screenshot (a picture of the page — second option '
-        'only: when the text dump has no usable element, or to '
-        'check a click landed)',
-    ];
-    final unavailable = <String>[
-      if (!availability.accessibility)
-        'screen control (accessibility is off)',
-      if (!availability.wirelessPaired) 'phone shell (not paired)',
-      if (!availability.guestReady) 'Linux guest (not set up)',
-      // Only a genuinely missing install is named, and only it
-      // sends the user to the Browser pane: when Chromium is
-      // installed but not running, the agent starts it on demand
-      // (see [toolAvailability]), so there is nothing to send the
-      // user to do — and when a start fails, the honest fact is
-      // that the tools are absent, which listTools already says.
-      if (availability.guestReady &&
-          !availability.browserReady &&
-          !availability.browserInstalled)
-        'in-app browser (not installed — open the Terminal tab → Browser to install Chromium)',
-    ];
-    // The availability line only appears when something is missing:
-    // when every group is available the schema alone says enough,
-    // and a run with nothing missing, no facts and no summary needs
-    // no turn at all.
-    if (unavailable.isNotEmpty) {
+    if (allowedTools != null) {
+      // Space-filtered run: name exactly the tools this space may use
+      // and are usable right now, in the space's own order. Never a
+      // group label that would promise a tool the space forbids —
+      // and the forbidden ones are not listed at all (listTools is
+      // filtered too, so they simply do not exist for this run).
+      final usable =
+          ToolRegistry.available(availability).map((d) => d.name).toSet();
+      final usableAllowed = [
+        for (final t in allowedTools)
+          if (usable.contains(t)) t
+      ];
       buffer.write(
-          'Available now: ${available.isEmpty ? 'none' : available.join('; ')}.');
-      buffer.write(' Not available: ${unavailable.join('; ')}.\n');
+          'Available now: ${usableAllowed.isEmpty ? 'none' : usableAllowed.join(', ')}.\n');
+      final unusableAllowed = [
+        for (final t in allowedTools)
+          if (!usable.contains(t)) t
+      ];
+      if (unusableAllowed.isNotEmpty) {
+        buffer.write('Not available (turned off or not set up): '
+            '${unusableAllowed.join(', ')}.\n');
+      }
       wrote = true;
+    } else {
+      final available = <String>[
+        if (availability.accessibility)
+          'screen control (tap, clickText, dumpScreen)',
+        if (availability.wirelessPaired) 'phone shell (wirelessShell)',
+        if (availability.guestReady) 'Linux guest tools (files, shell, Word)',
+        if (availability.browserReady)
+          'in-app browser (navigate, click, type, dump)',
+        // The screenshot is a second option for vision models only,
+        // and only when the browser is running: a text-only model is
+        // never told it exists.
+        if (availability.browserReady && availability.visionSupported)
+          'browser screenshot (a picture of the page — second option '
+          'only: when the text dump has no usable element, or to '
+          'check a click landed)',
+      ];
+      final unavailable = <String>[
+        if (!availability.accessibility)
+          'screen control (accessibility is off)',
+        if (!availability.wirelessPaired) 'phone shell (not paired)',
+        if (!availability.guestReady) 'Linux guest (not set up)',
+        // Only a genuinely missing install is named, and only it
+        // sends the user to the Browser pane: when Chromium is
+        // installed but not running, the agent starts it on demand
+        // (see [toolAvailability]), so there is nothing to send the
+        // user to do — and when a start fails, the honest fact is
+        // that the tools are absent, which listTools already says.
+        if (availability.guestReady &&
+            !availability.browserReady &&
+            !availability.browserInstalled)
+          'in-app browser (not installed — open the Terminal tab → Browser to install Chromium)',
+      ];
+      // The availability line only appears when something is missing:
+      // when every group is available the schema alone says enough,
+      // and a run with nothing missing, no facts and no summary needs
+      // no turn at all.
+      if (unavailable.isNotEmpty) {
+        buffer.write(
+            'Available now: ${available.isEmpty ? 'none' : available.join('; ')}.');
+        buffer.write(' Not available: ${unavailable.join('; ')}.\n');
+        wrote = true;
+      }
     }
     if (facts.isNotEmpty) {
       buffer.write('${AgentMemoryStore.memorySection(facts)}\n');
@@ -3154,10 +3248,16 @@ class AgentService extends GetxService {
     Map<String, dynamic> call, {
     required ToolAvailability availability,
     required String name,
+    Space? space,
+    List<String>? allowedTools,
   }) async {
     try {
-      return await executeTool(call, availability: availability)
-          .timeout(toolExecutionTimeout);
+      return await executeTool(
+        call,
+        availability: availability,
+        space: space,
+        allowedTools: allowedTools,
+      ).timeout(toolExecutionTimeout);
     } on TimeoutException {
       final failure = 'error: $name timed out after '
           '${toolExecutionTimeout.inSeconds}s — the phone did not answer';
@@ -3176,9 +3276,20 @@ class AgentService extends GetxService {
   Future<String> executeTool(
     Map<String, dynamic> call, {
     ToolAvailability? availability,
+    Space? space,
+    Iterable<String>? allowedTools,
   }) async {
     final name = '${call['tool'] ?? call['action'] ?? ''}';
     final avail = availability ?? await toolAvailability();
+    // Phase 4 slice 3 — the space's allow-list is a hard gate here
+    // too, not only in the list: a plan hint, a stale call, or a
+    // hand-written JSON cannot run a tool the space forbids.
+    final allowed = allowedTools?.toSet() ?? space?.allowedTools.toSet();
+    if (allowed != null && !allowed.contains(name)) {
+      return space == null
+          ? '$name is not available.'
+          : '$name is not available in the ${space.name} space.';
+    }
     final blocked = await _unavailableReason(avail, name);
     if (blocked != null) return blocked;
     // Audit trail: what the model actually asked for (e.g. the
@@ -3195,7 +3306,11 @@ class AgentService extends GetxService {
           // tool result like any other, so the context budget
           // (4000 chars) caps it the same way.
           final filter = '${call['filter'] ?? ''}';
-          return ToolRegistry.render(avail, filter: filter);
+          return ToolRegistry.render(
+            avail,
+            filter: filter,
+            allowedTools: allowed,
+          );
         case 'tap':
           final x = (call['x'] as num?)?.toDouble();
           final y = (call['y'] as num?)?.toDouble();
@@ -3290,7 +3405,19 @@ class AgentService extends GetxService {
           if (fact.trim().isEmpty) {
             return 'remember failed: fact is required';
           }
-          final saved = await memory.remember(fact);
+          // A space-scoped space saves its facts under its own id, so
+          // another space can never read them; a space that keeps no
+          // long-term memory never reaches here (remember is not in
+          // its allow-list) but the scope is still the safest default.
+          final spaceScope =
+              space?.memory.scope == SpaceMemoryScope.space;
+          final saved = await memory.remember(
+            fact,
+            scope: spaceScope
+                ? MemoryFactScope.space
+                : MemoryFactScope.global,
+            spaceId: spaceScope ? space!.id : null,
+          );
           return saved
               ? 'Remembered: ${fact.trim()}'
               : 'remember failed: fact is empty, too long, or already '

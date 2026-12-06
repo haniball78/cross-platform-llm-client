@@ -22,6 +22,7 @@ import '../models/space.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import '../services/hive_service.dart';
 import '../services/inference_service.dart';
+import '../services/memory_facts.dart';
 import '../services/cloud_service.dart';
 import '../services/context_builder.dart';
 import '../services/local_image_service.dart';
@@ -321,18 +322,67 @@ class ChatController extends GetxController {
   /// Saves an explicit "remember …" request directly, without waiting
   /// for the model to call the `remember` tool (it often does not).
   /// Gated on the memory toggle, exactly like the tool — when memory
-  /// is off, nothing is saved. A save failure never breaks sending.
+  /// is off, nothing is saved. Phase 4: a space that keeps no
+  /// long-term memory (Private) saves nothing, and a space-scoped
+  /// space saves the fact under its own id so no other space reads
+  /// it. A save failure never breaks sending.
   Future<void> _saveExplicitRememberRequest(String text) async {
     final fact = extractRememberRequest(text);
     if (fact == null) return;
     if (!Get.isRegistered<AgentMemoryService>()) return;
     final memory = Get.find<AgentMemoryService>();
     if (!memory.enabled.value) return;
+    final space = activeSpace;
+    if (!space.memory.longTerm) return;
+    final spaceScope = space.memory.scope == SpaceMemoryScope.space;
     try {
-      await memory.remember(fact);
+      await memory.remember(
+        fact,
+        scope:
+            spaceScope ? MemoryFactScope.space : MemoryFactScope.global,
+        spaceId: spaceScope ? space.id : null,
+      );
     } catch (_) {
       // A save failure must never break sending the message.
     }
+  }
+
+  /// The honest refusal text when the active space forbids cloud
+  /// inference for this run, or null when the run may proceed.
+  ///
+  /// Private promises local-only. A cloud inference mode is refused
+  /// before any cloud call, and so is a local run with no local model
+  /// loaded (the local engine would only return an error, and an
+  /// agent loop could otherwise escalate). The agent brain set to
+  /// cloud is refused too: the loop itself is also cloud-locked for
+  /// Private, this just tells the user up front. Never a silent
+  /// cloud fallback — that would break the space's promise.
+  String? spaceCloudRefusal({
+    required String inferenceMode,
+    required bool localModelLoaded,
+  }) {
+    final space = activeSpace;
+    if (space.cloud != SpaceCloudPolicy.localOnly) return null;
+    if (inferenceMode != 'local') {
+      return '${space.name} space is local-only — inference is set to '
+          'cloud. Load a local model in Models, or switch this chat to '
+          'another space. This chat will not use the cloud.';
+    }
+    if (!localModelLoaded) {
+      return '${space.name} space is local-only — no local model is '
+          'loaded. Load a GGUF or LiteRT-LM model in Models, or switch '
+          'this chat to another space. This chat will not use the cloud.';
+    }
+    if (Get.isRegistered<AgentService>()) {
+      final agent = Get.find<AgentService>();
+      if (agent.toolsEnabled.value && agent.brainMode.value == 'cloud') {
+        return '${space.name} space is local-only — the agent brain is '
+            'set to cloud. Set the brain to local or both in Settings, '
+            'or switch this chat to another space. This chat will not '
+            'use the cloud.';
+      }
+    }
+    return null;
   }
 
   void deleteChat(String sessionId) {
@@ -785,6 +835,31 @@ class ChatController extends GetxController {
           .autoLoadLastModel(localMayBeUsed: true);
     }
 
+    // Phase 4 slice 3 — the space policy runs before any model call:
+    // a local-only space (Private) refuses a cloud run, or a local run
+    // with no model loaded, with an honest message. Placed after the
+    // auto-load above so a saved local model still gets its chance.
+    // Never a silent cloud fallback — that would break the promise.
+    final inferenceMode = _hive.getSetting(
+          AppConstants.keyInferenceMode,
+          defaultValue: 'local',
+        ) ??
+        'local';
+    final localModelLoaded = Get.isRegistered<InferenceService>() &&
+        Get.find<InferenceService>().isModelLoaded.value;
+    final refusal = spaceCloudRefusal(
+      inferenceMode: inferenceMode,
+      localModelLoaded: localModelLoaded,
+    );
+    if (refusal != null) {
+      _saveAssistantMessage(content: refusal);
+      isLoading.value = false;
+      isStreaming.value = false;
+      streamingAttachmentType.value = null;
+      _scrollToBottom(force: true);
+      return;
+    }
+
     // Start generating
     final generationId = ++_generationSerial;
     isLoading.value = true;
@@ -813,12 +888,6 @@ class ChatController extends GetxController {
         }
       }
 
-      final inferenceMode = _hive.getSetting(
-            AppConstants.keyInferenceMode,
-            defaultValue: 'local',
-          ) ??
-          'local';
-
       String rawResponse;
 
       // Build conversation history
@@ -845,8 +914,16 @@ class ChatController extends GetxController {
       var chatSummary = '';
       if (Get.isRegistered<AgentMemoryService>()) {
         final memory = Get.find<AgentMemoryService>();
-        chatSystemPrompt = AgentService.withMemory(chatSystemPrompt, memory);
-        if (memory.enabled.value && currentSessionId.value.isNotEmpty) {
+        // Phase 4 slice 3 — same memory policy as the agent loop:
+        // Private reads no facts and no session summary.
+        chatSystemPrompt = AgentService.withMemory(
+          chatSystemPrompt,
+          memory,
+          space: activeSpace,
+        );
+        if (memory.enabled.value &&
+            activeSpace.memory.longTerm &&
+            currentSessionId.value.isNotEmpty) {
           chatSummary = memory.summaryTextFor(currentSessionId.value);
         }
       }
@@ -878,6 +955,9 @@ class ChatController extends GetxController {
           sessionId: currentSessionId.value.isEmpty
               ? null
               : currentSessionId.value,
+          // Phase 4 slice 3 — the space filters the tools and the
+          // memory of this run and, for Private, locks out the cloud.
+          space: activeSpace,
           onToolUse: (line) {
             if (generationId != _generationSerial) return;
             _saveAssistantMessage(content: line);
