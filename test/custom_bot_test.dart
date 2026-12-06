@@ -147,4 +147,59 @@ void main() {
     expect(hive.getBot(custom.id), isNull);
     expect(Bot.byId(custom.id), Bot.generalBot);
   });
+
+  test('a Phone row seeded before the tools reconciliation reads back reconciled', () async {
+    // The old seed's 19-entry list: phone tools + browser tools + remember.
+    const oldTools = [
+      'listTools',
+      'tap',
+      'clickText',
+      'swipe',
+      'back',
+      'home',
+      'recents',
+      'dumpScreen',
+      'wirelessStatus',
+      'wirelessShell',
+      'guestBrowserNavigate',
+      'guestBrowserClick',
+      'guestBrowserType',
+      'guestBrowserScroll',
+      'guestBrowserDump',
+      'guestBrowserBack',
+      'guestBrowserForward',
+      'guestBrowserScreenshot',
+      'remember',
+    ];
+    const reconciledTools = [
+      'listTools',
+      'tap',
+      'clickText',
+      'swipe',
+      'back',
+      'home',
+      'recents',
+      'dumpScreen',
+      'wirelessStatus',
+      'wirelessShell',
+    ];
+    final box = Hive.box(AppConstants.settingsBox);
+    final row = Map<String, dynamic>.from(
+      box.get('bot_${Bot.phoneBotId}') as Map,
+    );
+    row['allowedTools'] = oldTools;
+    row.remove('skillIds');
+    await box.put('bot_${Bot.phoneBotId}', row);
+
+    final phone = hive.getBot(Bot.phoneBotId)!;
+    expect(phone.allowedTools, reconciledTools);
+    expect(phone.skillIds, ['skill_phone']);
+    expect(
+      hive
+          .getBots()
+          .firstWhere((b) => b.id == Bot.phoneBotId)
+          .allowedTools,
+      reconciledTools,
+    );
+  });
 }

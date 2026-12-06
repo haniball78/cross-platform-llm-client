@@ -316,6 +316,16 @@ class HiveService extends GetxService {
     }
   }
 
+  /// Content equality for two tool lists (order-insensitive,
+  /// null-safe): used to tell a stale seeded `allowedTools` from
+  /// the built-in seed's current list.
+  bool _sameTools(List<String>? a, List<String>? b) {
+    if (a == null || b == null) return a == b;
+    if (a.length != b.length) return false;
+    final set = b.toSet();
+    return a.every(set.contains);
+  }
+
   /// One bot by id: the stored version when present, otherwise the
   /// built-in. Unknown ids fall back to General Bot — a deleted
   /// custom bot never leaves a session without a bot.
@@ -325,16 +335,25 @@ class HiveService extends GetxService {
   /// skills, Phone: the phone skill), so a user who never touched
   /// skills sees exactly today's behaviour. General's default is
   /// null, which [Bot.fromMap] already gives, and a custom bot
-  /// keeps null (all skills). No Hive migration is needed.
+  /// keeps null (all skills). The same read-time rule reconciles
+  /// a built-in's `allowedTools` with its seed (Phone's old
+  /// 19-entry list, browser tools + remember, is replaced by the
+  /// seed's 10): the seed is the source of truth, users cannot
+  /// edit a built-in's tools. No Hive migration is needed.
   Bot? getBot(String id) {
     final value = _settingsBox.get('$_botPrefix$id');
     if (value is Map) {
-      final bot = Bot.fromMap(value);
-      if (!value.containsKey('skillIds')) {
-        for (final builtIn in Bot.builtIns) {
-          if (builtIn.id != id || builtIn.skillIds == null) continue;
-          return bot.copyWith(skillIds: builtIn.skillIds);
+      var bot = Bot.fromMap(value);
+      for (final builtIn in Bot.builtIns) {
+        if (builtIn.id != id) continue;
+        if (!value.containsKey('skillIds') && builtIn.skillIds != null) {
+          bot = bot.copyWith(skillIds: builtIn.skillIds);
         }
+        if (builtIn.allowedTools != null &&
+            !_sameTools(bot.allowedTools, builtIn.allowedTools)) {
+          bot = bot.copyWith(allowedTools: builtIn.allowedTools);
+        }
+        break;
       }
       return bot;
     }
