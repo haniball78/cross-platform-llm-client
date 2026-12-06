@@ -27,6 +27,14 @@ import '../core/haptics.dart';
 
 const _tabular = [FontFeature.tabularFigures()];
 
+/// The Settings icon for a bot, by its stored icon key — the same
+/// mapping as the chat picker.
+IconData _botIcon(String icon) => switch (icon) {
+      'chat' => Icons.forum_rounded,
+      'phone' => Icons.phone_iphone_rounded,
+      _ => Icons.smart_toy_rounded,
+    };
+
 class SettingsView extends GetView<SettingsController> {
   const SettingsView({super.key});
 
@@ -121,6 +129,19 @@ class SettingsView extends GetView<SettingsController> {
                         style: t.caption.copyWith(fontSize: 14)),
                     chevron: true,
                     onTap: () => Get.to(() => const SpacesView()),
+                  ),
+              ]),
+            const SectionHeader('Bots'),
+            // Bots are on by default: the list is always shown.
+            // Read-only for now — custom-bot creation is a later
+            // slice; this lists the built-ins and their roles.
+            if (Get.isRegistered<HiveService>())
+              AppGroup(dividerIndent: 60, children: [
+                for (final bot in Get.find<HiveService>().getBots())
+                  AppRow(
+                    icon: _botIcon(bot.icon),
+                    title: bot.name,
+                    subtitle: bot.description,
                   ),
               ]),
             const SectionHeader('Agent memory'),

@@ -171,6 +171,8 @@ class ChatController extends GetxController {
     // cleared — it is only ignored while the feature is off, so turning
     // it back on restores the user's choice.
     if (spacesEnabled) _restoreStoredSpace();
+    // Bots are on by default: the stored last bot is always restored.
+    _restoreStoredBot();
     if (Get.isRegistered<SettingsController>()) {
       _spacesEnabledWorker = ever(
         Get.find<SettingsController>().spacesEnabled,
@@ -284,6 +286,23 @@ class ChatController extends GetxController {
         (_hive.getSpace(lastSpace ?? '') ?? Space.general).id;
   }
 
+  /// Binds the live bot to what is stored: the current chat's own bot
+  /// when it has one, else the last bot the user picked. Bots are on
+  /// by default, so this always runs at launch — unlike spaces, there
+  /// is no "off" state to skip.
+  void _restoreStoredBot() {
+    final sessionBot = _currentSession?.botId;
+    if (sessionBot != null && sessionBot.isNotEmpty) {
+      activeBotId.value = (_hive.getBot(sessionBot) ?? Bot.generalBot).id;
+      return;
+    }
+    final lastBot = _hive.getSetting<String>(
+      AppConstants.keyLastBotId,
+      defaultValue: Bot.generalBotId,
+    );
+    activeBotId.value = (_hive.getBot(lastBot ?? '') ?? Bot.generalBot).id;
+  }
+
   void createNewChat() {
     final id = _uuid.v4();
     // The new chat inherits the space the user is in right now — only
@@ -330,6 +349,32 @@ class ChatController extends GetxController {
     await _hive.setSetting(AppConstants.keyLastSpaceId, space.id);
   }
 
+  /// Binds the current chat to another bot.
+  ///
+  /// A chat with history is never reinterpreted: switching bot there
+  /// starts a fresh chat with the chosen bot, and the old session keeps
+  /// the bot it actually ran with. An empty chat is rebound in place.
+  /// The choice is remembered for the next new chat. No enable gate:
+  /// bots are on by default.
+  Future<void> setActiveBot(String botId) async {
+    final bot = _hive.getBot(botId) ?? Bot.generalBot;
+    activeBotId.value = bot.id;
+
+    // Bind the chat first, synchronously, so the UI flips at once; the
+    // small writes below only persist what is already decided.
+    final current = _currentSession;
+    if (current != null) {
+      if (messages.isNotEmpty) {
+        createNewChat();
+      } else {
+        final updated = current.copyWith(botId: bot.id);
+        await _hive.saveSession(updated.id, updated.toMap());
+        _replaceSession(updated);
+      }
+    }
+    await _hive.setSetting(AppConstants.keyLastBotId, bot.id);
+  }
+
   ChatSession? get _currentSession {
     final id = currentSessionId.value;
     if (id.isEmpty) return null;
@@ -351,6 +396,12 @@ class ChatController extends GetxController {
   void openChat(String sessionId) {
     stopGenerating();
     currentSessionId.value = sessionId;
+    // A chat reads the bot it was created with; pre-bot sessions are
+    // General Bot. Switching happens only through setActiveBot().
+    final sessionBot =
+        sessions.firstWhereOrNull((s) => s.id == sessionId)?.botId;
+    activeBotId.value =
+        (_hive.getBot(sessionBot ?? '') ?? Bot.generalBot).id;
     // A chat reads the space it was created in; pre-space sessions are
     // General. Switching happens only through setActiveSpace().
     // While spaces are off the live space is left alone: nothing reads
