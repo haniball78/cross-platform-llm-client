@@ -23,6 +23,7 @@ import 'package:llama_flutter_android/llama_flutter_android.dart';
 import 'cluster_view.dart';
 import 'log_view.dart';
 import 'spaces_view.dart';
+import 'skills_view.dart';
 import 'create_bot_sheet.dart';
 import '../core/haptics.dart';
 
@@ -208,6 +209,26 @@ class SettingsView extends GetView<SettingsController> {
                     subtitle: 'Name, instructions and tools for a new bot',
                     chevron: true,
                     onTap: () => showCreateBotSheet(context),
+                  ),
+                ]);
+              }),
+            const SectionHeader('Skills'),
+            // The count rebuilds on every skill save/delete, like the
+            // Bots list above it. The page itself manages the skills;
+            // Settings only navigates to it.
+            if (Get.isRegistered<HiveService>())
+              Obx(() {
+                final hive = Get.find<HiveService>();
+                hive.skillsVersion.value;
+                return AppGroup(dividerIndent: 60, children: [
+                  AppRow(
+                    icon: Icons.extension_rounded,
+                    title: 'Skills',
+                    subtitle: 'Organised tool bundles for the agent',
+                    trailing: Text('${hive.getSkills().length} skills',
+                        style: t.caption.copyWith(fontSize: 14)),
+                    chevron: true,
+                    onTap: () => Get.to(() => const SkillsPage()),
                   ),
                 ]);
               }),

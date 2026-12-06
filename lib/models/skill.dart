@@ -111,6 +111,7 @@ class Skill {
   Skill copyWith({
     String? name,
     String? description,
+    SkillCategory? category,
     String? systemCard,
     List<String>? toolNames,
     bool? enabled,
@@ -119,7 +120,7 @@ class Skill {
         id: id,
         name: name ?? this.name,
         description: description ?? this.description,
-        category: category,
+        category: category ?? this.category,
         systemCard: systemCard ?? this.systemCard,
         toolNames: toolNames ?? this.toolNames,
         isBuiltIn: isBuiltIn,
