@@ -62,6 +62,9 @@ void main() {
     final hive = await _NoWriteHive().init();
     Get.put<HiveService>(hive);
     Get.put<SettingsController>(SettingsController());
+    // The picker only exists while spaces are enabled; the off state is
+    // covered here by the last test.
+    Get.find<SettingsController>().spacesEnabled.value = true;
     Get.put<InferenceService>(InferenceService());
     Get.put<LocalImageService>(LocalImageService());
     Get.put<DownloadService>(DownloadService());
@@ -162,6 +165,21 @@ void main() {
       expect(find.text('New writing space'), findsOneWidget);
       expect(chat.spaces.any((s) => s.id == created.id), isTrue);
     });
+  });
+
+  testWidgets('no chip while spaces are off; it returns when enabled',
+      (tester) async {
+    await pumpChat(tester);
+    expect(find.text('General'), findsOneWidget);
+
+    await Get.find<SettingsController>().setSpacesEnabled(false);
+    await tester.pumpAndSettle();
+    expect(find.text('General'), findsNothing);
+
+    // Re-enabling brings the chip back without a relaunch.
+    await Get.find<SettingsController>().setSpacesEnabled(true);
+    await tester.pumpAndSettle();
+    expect(find.text('General'), findsOneWidget);
   });
 }
 

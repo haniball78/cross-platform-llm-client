@@ -26,6 +26,9 @@ void main() {
     hive = await HiveService().init();
     Get.put<HiveService>(hive);
     Get.put<SettingsController>(SettingsController());
+    // These cover the enabled behaviour; the off-by-default gate has its
+    // own file (spaces_gate_test.dart).
+    Get.find<SettingsController>().spacesEnabled.value = true;
     Get.put<InferenceService>(InferenceService());
     chat = ChatController();
     Get.put<ChatController>(chat);

@@ -1221,7 +1221,10 @@ class ChatView extends GetView<ChatController> {
             // Phase 4: the active space — tap to switch. The chip names
             // the context the next reply runs in; Private also shows a
             // lock so its local-only rule is visible, not buried.
+            // Slice 6: while spaces are off there is no chip at all,
+            // exactly as before spaces.
             Obx(() {
+              if (!controller.spacesEnabled) return const SizedBox.shrink();
               final space = controller.activeSpace;
               final accent = _appleBlue(context);
               return Padding(

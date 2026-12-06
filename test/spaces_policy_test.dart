@@ -83,6 +83,9 @@ void main() {
     hive = await HiveService().init();
     Get.put<HiveService>(hive);
     Get.put<SettingsController>(SettingsController());
+    // Space policy applies only while the feature is enabled (slice 6);
+    // the off-by-default gate is covered in spaces_gate_test.dart.
+    Get.find<SettingsController>().spacesEnabled.value = true;
     mockAgentChannel();
   });
 

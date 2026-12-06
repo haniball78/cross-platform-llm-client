@@ -104,14 +104,24 @@ class SettingsView extends GetView<SettingsController> {
               AppGroup(dividerIndent: 60, children: [
                 AppRow(
                   icon: Icons.workspaces_outline,
-                  title: 'Spaces',
+                  title: 'Enable spaces',
                   subtitle: 'Rules, tools and memory for each kind of chat',
-                  trailing: Text(
-                      '${Get.find<HiveService>().getSpaces().length} spaces',
-                      style: t.caption.copyWith(fontSize: 14)),
-                  chevron: true,
-                  onTap: () => Get.to(() => const SpacesView()),
+                  trailing: Switch(
+                    value: controller.spacesEnabled.value,
+                    onChanged: controller.setSpacesEnabled,
+                  ),
                 ),
+                if (controller.spacesEnabled.value)
+                  AppRow(
+                    icon: Icons.tune_rounded,
+                    title: 'Manage spaces',
+                    subtitle: 'Edit the rules, tools and memory of each space',
+                    trailing: Text(
+                        '${Get.find<HiveService>().getSpaces().length} spaces',
+                        style: t.caption.copyWith(fontSize: 14)),
+                    chevron: true,
+                    onTap: () => Get.to(() => const SpacesView()),
+                  ),
               ]),
             const SectionHeader('Agent memory'),
             if (Get.isRegistered<AgentMemoryService>())

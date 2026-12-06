@@ -80,6 +80,26 @@ class ChatController extends GetxController {
   /// any custom ones, straight from Hive.
   List<Space> get spaces => _hive.getSpaces();
 
+  /// Phase 4 slice 6 — spaces are opt-in and off by default. While off,
+  /// every space behaviour is skipped so the app runs exactly as it did
+  /// before spaces existed. Read through SettingsController when it is
+  /// available (reactive for the UI), else straight from Hive.
+  bool get spacesEnabled {
+    if (Get.isRegistered<SettingsController>()) {
+      return Get.find<SettingsController>().spacesEnabled.value;
+    }
+    return _hive.getSetting<bool>(
+          AppConstants.keySpacesEnabled,
+          defaultValue: false,
+        ) ??
+        false;
+  }
+
+  /// The space policy for this run, or null when spaces are off. A null
+  /// policy is the pre-space behaviour the services already implement:
+  /// no prompt card, no tool filter, no memory scoping, no cloud lock.
+  Space? get policySpace => spacesEnabled ? activeSpace : null;
+
   final isLoading = false.obs;
   final inputText = ''.obs;
   final selectedImagePath = Rxn<String>();
@@ -120,20 +140,25 @@ class ChatController extends GetxController {
   bool _scrollListenerAttached = false;
   int _generationSerial = 0;
   bool _batchCancelled = false;
+  Worker? _spacesEnabledWorker;
 
   @override
   void onInit() {
     super.onInit();
     scrollController.addListener(_handleUserScroll);
     _scrollListenerAttached = true;
-    // Phase 4: new chats start in the space last chosen. A bad/unknown
-    // stored id resolves to General, never to an empty context.
-    final lastSpace = _hive.getSetting<String>(
-      AppConstants.keyLastSpaceId,
-      defaultValue: Space.general.id,
-    );
-    activeSpaceId.value =
-        (_hive.getSpace(lastSpace ?? '') ?? Space.general).id;
+    // Phase 4 slice 6: spaces are opt-in. The stored last space is never
+    // cleared — it is only ignored while the feature is off, so turning
+    // it back on restores the user's choice.
+    if (spacesEnabled) _restoreStoredSpace();
+    if (Get.isRegistered<SettingsController>()) {
+      _spacesEnabledWorker = ever(
+        Get.find<SettingsController>().spacesEnabled,
+        (enabled) {
+          if (enabled == true) _restoreStoredSpace();
+        },
+      );
+    }
     batchModeAccepted.value = _hive.getSetting<bool>(
             AppConstants.keyBatchModeWarningAccepted,
             defaultValue: false) ??
@@ -197,6 +222,7 @@ class ChatController extends GetxController {
 
   @override
   void onClose() {
+    _spacesEnabledWorker?.dispose();
     _scrollTimer?.cancel();
     if (_scrollListenerAttached) {
       scrollController.removeListener(_handleUserScroll);
@@ -220,13 +246,33 @@ class ChatController extends GetxController {
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   }
 
+  /// Binds the live space to what is stored: the current chat's own space
+  /// when it has one, else the last space the user picked. Only called
+  /// while spaces are enabled (at launch and when switched back on).
+  void _restoreStoredSpace() {
+    final sessionSpace = _currentSession?.spaceId;
+    if (sessionSpace != null && sessionSpace.isNotEmpty) {
+      activeSpaceId.value =
+          (_hive.getSpace(sessionSpace) ?? Space.general).id;
+      return;
+    }
+    final lastSpace = _hive.getSetting<String>(
+      AppConstants.keyLastSpaceId,
+      defaultValue: Space.general.id,
+    );
+    activeSpaceId.value =
+        (_hive.getSpace(lastSpace ?? '') ?? Space.general).id;
+  }
+
   void createNewChat() {
     final id = _uuid.v4();
-    // The new chat inherits the space the user is in right now.
+    // The new chat inherits the space the user is in right now — only
+    // when spaces are enabled. While off, a session carries no space at
+    // all, exactly like chats created before spaces existed.
     final session = ChatSession(
       id: id,
       title: 'New Chat',
-      spaceId: activeSpaceId.value,
+      spaceId: spacesEnabled ? activeSpaceId.value : null,
     );
     _hive.saveSession(id, session.toMap());
     sessions.insert(0, session);
@@ -240,6 +286,9 @@ class ChatController extends GetxController {
   /// the space it actually ran in. An empty chat is rebound in place.
   /// The choice is remembered for the next new chat.
   Future<void> setActiveSpace(String spaceId) async {
+    // Nothing to switch to while spaces are off, and the stored last
+    // space must not be rewritten by a hidden code path.
+    if (!spacesEnabled) return;
     final space = _hive.getSpace(spaceId) ?? Space.general;
     activeSpaceId.value = space.id;
 
@@ -281,10 +330,14 @@ class ChatController extends GetxController {
     currentSessionId.value = sessionId;
     // A chat reads the space it was created in; pre-space sessions are
     // General. Switching happens only through setActiveSpace().
-    final sessionSpace =
-        sessions.firstWhereOrNull((s) => s.id == sessionId)?.spaceId;
-    activeSpaceId.value =
-        (_hive.getSpace(sessionSpace ?? '') ?? Space.general).id;
+    // While spaces are off the live space is left alone: nothing reads
+    // it, and the stored choice must survive untouched.
+    if (spacesEnabled) {
+      final sessionSpace =
+          sessions.firstWhereOrNull((s) => s.id == sessionId)?.spaceId;
+      activeSpaceId.value =
+          (_hive.getSpace(sessionSpace ?? '') ?? Space.general).id;
+    }
     final raw = _hive.getMessagesForChat(sessionId);
     messages.value = raw.map((m) => ChatMessage.fromMap(m)).toList()
       ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
@@ -325,16 +378,18 @@ class ChatController extends GetxController {
   /// is off, nothing is saved. Phase 4: a space that keeps no
   /// long-term memory (Private) saves nothing, and a space-scoped
   /// space saves the fact under its own id so no other space reads
-  /// it. A save failure never breaks sending.
+  /// it. A save failure never breaks sending. While spaces are off the
+  /// fact is saved globally, exactly as before spaces existed.
   Future<void> _saveExplicitRememberRequest(String text) async {
     final fact = extractRememberRequest(text);
     if (fact == null) return;
     if (!Get.isRegistered<AgentMemoryService>()) return;
     final memory = Get.find<AgentMemoryService>();
     if (!memory.enabled.value) return;
-    final space = activeSpace;
-    if (!space.memory.longTerm) return;
-    final spaceScope = space.memory.scope == SpaceMemoryScope.space;
+    final space = policySpace;
+    if (space != null && !space.memory.longTerm) return;
+    final spaceScope =
+        space != null && space.memory.scope == SpaceMemoryScope.space;
     try {
       await memory.remember(
         fact,
@@ -356,11 +411,13 @@ class ChatController extends GetxController {
   /// agent loop could otherwise escalate). The agent brain set to
   /// cloud is refused too: the loop itself is also cloud-locked for
   /// Private, this just tells the user up front. Never a silent
-  /// cloud fallback — that would break the space's promise.
+  /// cloud fallback — that would break the space's promise. While spaces
+  /// are off nothing is locked.
   String? spaceCloudRefusal({
     required String inferenceMode,
     required bool localModelLoaded,
   }) {
+    if (!spacesEnabled) return null;
     final space = activeSpace;
     if (space.cloud != SpaceCloudPolicy.localOnly) return null;
     if (inferenceMode != 'local') {
@@ -915,14 +972,16 @@ class ChatController extends GetxController {
       if (Get.isRegistered<AgentMemoryService>()) {
         final memory = Get.find<AgentMemoryService>();
         // Phase 4 slice 3 — same memory policy as the agent loop:
-        // Private reads no facts and no session summary.
+        // Private reads no facts and no session summary. Slice 6: with
+        // spaces off the policy is null, i.e. the old full-memory path.
+        final spacePolicy = policySpace;
         chatSystemPrompt = AgentService.withMemory(
           chatSystemPrompt,
           memory,
-          space: activeSpace,
+          space: spacePolicy,
         );
         if (memory.enabled.value &&
-            activeSpace.memory.longTerm &&
+            (spacePolicy?.memory.longTerm ?? true) &&
             currentSessionId.value.isNotEmpty) {
           chatSummary = memory.summaryTextFor(currentSessionId.value);
         }
@@ -957,7 +1016,8 @@ class ChatController extends GetxController {
               : currentSessionId.value,
           // Phase 4 slice 3 — the space filters the tools and the
           // memory of this run and, for Private, locks out the cloud.
-          space: activeSpace,
+          // Slice 6: null while spaces are off (the old behaviour).
+          space: policySpace,
           onToolUse: (line) {
             if (generationId != _generationSerial) return;
             _saveAssistantMessage(content: line);
@@ -1292,6 +1352,8 @@ class ChatController extends GetxController {
   /// The system prompt for the next reply: the active space's short card,
   /// then the user's own prompt (global or per-model). Used by both the
   /// plain-chat path and the agent loop, so a space applies to both.
+  /// While spaces are off no card is injected — the prompt is the
+  /// user's own, exactly as before spaces existed.
   String get effectiveSystemPrompt {
     final settings = Get.find<SettingsController>();
     final inference = Get.find<InferenceService>();
@@ -1299,7 +1361,8 @@ class ChatController extends GetxController {
         ? inference.loadedModelName.value
         : settings.selectedCloudModelName;
     final base = settings.effectiveSystemPromptForModel(modelName);
-    final card = activeSpace.promptCard;
+    final card = policySpace?.promptCard;
+    if (card == null) return base;
     return base.trim().isEmpty ? card : '$card\n\n$base';
   }
 

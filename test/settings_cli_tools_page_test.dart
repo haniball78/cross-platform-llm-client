@@ -131,13 +131,33 @@ void main() {
     expect(find.byType(TextField), findsNWidgets(3));
   });
 
-  testWidgets('the Spaces row opens the spaces list', (tester) async {
+  testWidgets('spaces are off by default: switch shown, no manage row',
+      (tester) async {
     await pumpSettings(tester);
     expect(tester.takeException(), isNull);
 
-    // The row title shares its text with the section header above it;
-    // the row is the last match.
-    final row = find.text('Spaces').last;
+    // Scroll the section into view — a lazy ListView would otherwise
+    // make "Manage spaces" absent simply because it was never built.
+    await tester.scrollUntilVisible(find.text('Enable spaces'), 200,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Enable spaces'), findsOneWidget);
+    expect(find.text('Manage spaces'), findsNothing);
+    expect(
+        find.text('Rules, tools and memory for each kind of chat'), findsOneWidget);
+  });
+
+  testWidgets('the Spaces row opens the spaces list', (tester) async {
+    // Spaces are opt-in; the row exists only once the user turns them on.
+    // Set the flag directly: a real Hive write would stall under the
+    // widget test's fake async (the switch's own path is covered in
+    // spaces_gate_test.dart with real Hive).
+    Get.find<SettingsController>().spacesEnabled.value = true;
+    await pumpSettings(tester);
+    expect(tester.takeException(), isNull);
+
+    final row = find.text('Manage spaces');
     await tester.ensureVisible(row);
     await tester.pumpAndSettle();
     await tester.tap(row);

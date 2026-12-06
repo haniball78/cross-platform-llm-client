@@ -20,6 +20,9 @@ class SettingsController extends GetxController {
   // Observable settings
   final themeMode = ThemeMode.system.obs;
   final inferenceMode = 'local'.obs; // 'local' or 'cloud'
+  // Phase 4 slice 6 — spaces are opt-in and off by default. The stored
+  // last space is never cleared, only ignored while this is false.
+  final spacesEnabled = false.obs;
   final cloudProvider = 'openrouter'.obs;
   final openaiKey = ''.obs;
   final anthropicKey = ''.obs;
@@ -158,6 +161,11 @@ class SettingsController extends GetxController {
   void _loadSettings() {
     final savedTheme = _hive.getSetting<String>('theme_mode');
     themeMode.value = _themeModeFromString(savedTheme);
+    spacesEnabled.value = _hive.getSetting<bool>(
+          AppConstants.keySpacesEnabled,
+          defaultValue: false,
+        ) ??
+        false;
     inferenceMode.value = _hive.getSetting(AppConstants.keyInferenceMode,
             defaultValue: 'local') ??
         'local';
@@ -880,6 +888,15 @@ class SettingsController extends GetxController {
     final clamped = value.clamp(0.8, 1.4);
     fontScale.value = clamped;
     await _hive.setSetting(AppConstants.keyFontScale, clamped);
+  }
+
+  /// Turns the optional spaces feature on or off. The saved last space
+  /// is deliberately left in Hive: turning spaces off only makes the app
+  /// ignore it, so turning them back on restores the user's choice.
+  Future<void> setSpacesEnabled(bool value) async {
+    spacesEnabled.value = value;
+    Haptics.selectionClick();
+    await _hive.setSetting(AppConstants.keySpacesEnabled, value);
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
