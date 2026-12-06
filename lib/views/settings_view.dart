@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../controllers/settings_controller.dart';
+import '../controllers/chat_controller.dart';
+import '../models/bot.dart';
 import '../core/constants.dart';
 import '../core/ui.dart';
 import '../widgets/home_empty_state.dart' show providerLabel;
@@ -64,8 +66,14 @@ class SettingsView extends GetView<SettingsController> {
   const SettingsView({super.key});
 
   /// Deletes a custom bot after a confirm sheet. Chats bound to it
-  /// fall back to General Bot on their own (HiveService.deleteBot
-  /// documents the fallback); the list rebuilds through botsVersion.
+  /// fall back to General Bot: stored sessions do on their own
+  /// (HiveService.deleteBot documents the fallback), and the live
+  /// chat is rebound here through setActiveBot when the deleted bot
+  /// was the active one — deleteBot only resets the stored last-bot
+  /// pointer, not the live activeBotId, so without the rebind the
+  /// chip kept the deleted name and the picker showed no bot checked
+  /// (device test #14, G.5). Deleting any other bot leaves the live
+  /// chat alone. The list rebuilds through botsVersion.
   Future<void> _deleteBot(
       BuildContext context, String id, String name) async {
     final confirmed = await confirmSheet(
@@ -78,6 +86,12 @@ class SettingsView extends GetView<SettingsController> {
     if (!confirmed) return;
     final removed = await Get.find<HiveService>().deleteBot(id);
     if (!removed) return;
+    if (Get.isRegistered<ChatController>()) {
+      final chat = Get.find<ChatController>();
+      if (chat.activeBotId.value == id) {
+        await chat.setActiveBot(Bot.generalBotId);
+      }
+    }
     if (context.mounted) {
       showToast('Deleted', '$name removed.', tone: ToastTone.success);
     }
