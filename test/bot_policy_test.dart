@@ -297,6 +297,9 @@ void main() {
     });
 
     test('remember saves a bot fact under the bot id', () async {
+      // Skills slice 4 — Phone Bot no longer loads the Memory skill,
+      // so it cannot remember; General Bot loads every skill and
+      // keeps the tool. The scoping itself is what this test proves.
       final memory = AgentMemoryService();
       Get.put(memory);
       Get.put<InferenceService>(InferenceService());
@@ -305,12 +308,12 @@ void main() {
       final result = await agent.executeTool(
         {'tool': 'remember', 'fact': 'prefers dark mode'},
         availability: ToolAvailability.all(),
-        bot: Bot.byId(Bot.phoneBotId),
+        bot: Bot.byId(Bot.generalBotId),
       );
 
       expect(result, contains('Remembered'));
       expect(memory.factObjects.last.scope, MemoryFactScope.bot);
-      expect(memory.factObjects.last.botId, Bot.phoneBotId);
+      expect(memory.factObjects.last.botId, Bot.generalBotId);
     });
   });
 }
