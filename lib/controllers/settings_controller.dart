@@ -486,6 +486,42 @@ class SettingsController extends GetxController {
     });
   }
 
+  /// Backup keys for one CLI provider ('groq' | 'anthropic' |
+  /// 'google'), in try order after the primary: when the primary
+  /// key's usage is exhausted the agent retries the same task with
+  /// the next saved key. Stored as a Hive list under the provider's
+  /// backup key — never logged, never sent anywhere except as a
+  /// one-command env var, exactly like the primary.
+  List<String> backupKeysFor(String provider) {
+    final hiveKey = _backupHiveKey(provider);
+    if (hiveKey == null) return const [];
+    final raw = _hive.getSetting<List>(hiveKey);
+    if (raw == null) return const [];
+    return raw
+        .whereType<String>()
+        .map((k) => k.trim())
+        .where((k) => k.isNotEmpty)
+        .toList();
+  }
+
+  Future<void> setBackupKeysFor(
+      String provider, List<String> keys) async {
+    final hiveKey = _backupHiveKey(provider);
+    if (hiveKey == null) return;
+    final clean = keys
+        .map((k) => k.trim())
+        .where((k) => k.isNotEmpty)
+        .toList();
+    await _hive.setSetting(hiveKey, clean);
+  }
+
+  String? _backupHiveKey(String provider) => switch (provider) {
+        'groq' => AppConstants.keyGroqKeyBackups,
+        'anthropic' => AppConstants.keyAnthropicKeyBackups,
+        'google' => AppConstants.keyGoogleKeyBackups,
+        _ => null,
+      };
+
   void cancelApiKeyDebounce() {
     _apiKeyDebounceTimer?.cancel();
   }

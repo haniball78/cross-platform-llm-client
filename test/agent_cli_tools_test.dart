@@ -250,4 +250,33 @@ void main() {
       expect(redacted, contains('gsk_[REDACTED]'));
     });
   });
+
+  group('CliTools.looksLikeUsageExhausted', () {
+    test('rate-limit and quota failures are exhaustion', () {
+      for (final s in [
+        'opencodeRun failed (exit 1): Rate limit reached for model',
+        'opencodeRun failed (exit 1): HTTP 429 Too Many Requests',
+        'claudeRun failed (exit 1): You have exceeded your quota',
+        'opencodeRun failed (exit 1): insufficient_quota',
+        'opencodeRun failed (exit 1): usage limit reached',
+      ]) {
+        expect(CliTools.looksLikeUsageExhausted(s), isTrue, reason: s);
+      }
+    });
+
+    test('other failures are not exhaustion', () {
+      for (final s in [
+        'opencodeRun failed (exit 127): opencode is not installed',
+        'opencodeRun failed (exit 1): bash: opencode: command not found',
+        'opencodeRun failed: task is required',
+        'opencodeRun failed (exit 1): the task itself failed',
+      ]) {
+        expect(CliTools.looksLikeUsageExhausted(s), isFalse, reason: s);
+      }
+    });
+
+    // The marker check alone is deliberately dumb: the caller
+    // (_runCliTool) applies it only to failure results, so a
+    // successful run that merely mentions a quota never retries.
+  });
 }

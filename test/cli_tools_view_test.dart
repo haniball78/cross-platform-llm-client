@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import 'package:hive/hive.dart';
 import 'package:privatelm/controllers/settings_controller.dart';
 import 'package:privatelm/core/constants.dart';
+import 'package:privatelm/core/ui.dart';
 import 'package:privatelm/services/agent_service.dart';
 import 'package:privatelm/services/cli_tools.dart';
 import 'package:privatelm/services/device_info_service.dart';
@@ -138,7 +139,7 @@ void main() {
   });
 
   Future<void> pumpCliTools(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1440, 2400);
+    tester.view.physicalSize = const Size(1440, 4800);
     tester.view.devicePixelRatio = 3.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -147,7 +148,7 @@ void main() {
   }
 
   Future<void> pumpSettings(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1440, 2400);
+    tester.view.physicalSize = const Size(1440, 4800);
     tester.view.devicePixelRatio = 3.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -166,6 +167,43 @@ void main() {
     expect(find.byType(TextField), findsNWidgets(3));
     expect(find.text('opencode not installed'), findsOneWidget);
     expect(find.text('Install opencode'), findsOneWidget);
+    // The backup connections are collapsed by default: one row per
+    // tool, no field open until tapped.
+    expect(find.text('Other connections'), findsNWidgets(3));
+    expect(find.text('No other connections'), findsNWidgets(3));
+    expect(find.text('Add connection'), findsNothing);
+  });
+
+  testWidgets('backup connections open on tap, save and identify '
+      'each key', (tester) async {
+    await pumpCliTools(tester);
+    expect(tester.takeException(), isNull);
+
+    // The first row is opencode's: tap to open its list.
+    await tester.tap(find.text('Other connections').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Add connection'), findsOneWidget);
+
+    await tester.tap(find.text('Add connection'));
+    await tester.pumpAndSettle();
+    expect(find.text('opencode — connection 2'), findsOneWidget);
+
+    // The new field is the second TextField on the page (after the
+    // opencode primary), and its Save is the second Save button.
+    await tester.enterText(
+        find.byType(TextField).at(1), 'gsk-test-backup-1');
+    await tester.tap(find.widgetWithText(PillButton, 'Save').at(1));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(Get.find<SettingsController>().backupKeysFor('groq'),
+        ['gsk-test-backup-1']);
+
+    // Collapse again: the row identifies the saved connection by
+    // its last 4 characters.
+    await tester.tap(find.text('Other connections').first);
+    await tester.pumpAndSettle();
+    expect(find.text('1 key · …up-1'), findsOneWidget);
+    expect(find.text('Add connection'), findsNothing);
   });
 
   testWidgets('install button installs opencode and reports the '

@@ -3473,6 +3473,7 @@ class AgentService extends GetxService {
             tool: 'opencodeRun',
             binary: CliTools.opencodeBinary,
             hiveKey: AppConstants.keyGroqKey,
+            backupHiveKey: AppConstants.keyGroqKeyBackups,
             keyLabel: 'Groq API key',
             task: '${call['task'] ?? ''}',
             timeout: (call['timeout'] as num?)?.toInt(),
@@ -3483,6 +3484,7 @@ class AgentService extends GetxService {
             tool: 'claudeRun',
             binary: CliTools.claudeBinary,
             hiveKey: AppConstants.keyAnthropicKey,
+            backupHiveKey: AppConstants.keyAnthropicKeyBackups,
             keyLabel: 'Anthropic API key',
             task: '${call['task'] ?? ''}',
             timeout: (call['timeout'] as num?)?.toInt(),
@@ -3843,6 +3845,23 @@ class AgentService extends GetxService {
     return Get.find<HiveService>().getSetting<String>(hiveKey) ?? '';
   }
 
+  /// All saved keys for a CLI provider in try order: the primary
+  /// first, then the backups. Empty entries never reach the guest.
+  List<String> _cliKeys(String hiveKey, String? backupHiveKey) {
+    final keys = <String>[_cliKey(hiveKey)];
+    if (backupHiveKey != null && Get.isRegistered<HiveService>()) {
+      final raw =
+          Get.find<HiveService>().getSetting<List>(backupHiveKey);
+      if (raw != null) {
+        keys.addAll(raw
+            .whereType<String>()
+            .map((k) => k.trim())
+            .where((k) => k.isNotEmpty));
+      }
+    }
+    return keys.where((k) => k.isNotEmpty).toList();
+  }
+
   /// Probes the guest for a working opencode binary and records
   /// the result in [opencodeInstalled]. Uses the raw channel (not
   /// the logging [guestShell] path): a missing binary is the normal
@@ -3999,6 +4018,7 @@ class AgentService extends GetxService {
     required String tool,
     required String binary,
     required String hiveKey,
+    required String? backupHiveKey,
     required String keyLabel,
     required String task,
     required int? timeout,
@@ -4006,28 +4026,48 @@ class AgentService extends GetxService {
   }) async {
     final invalid = CliTools.validateTask(tool, task);
     if (invalid != null) return invalid;
-    final key = _cliKey(hiveKey);
-    if (key.isEmpty) return CliTools.noKeyMessage(tool, keyLabel);
+    final keys = _cliKeys(hiveKey, backupHiveKey);
+    if (keys.isEmpty) return CliTools.noKeyMessage(tool, keyLabel);
     if (!guestReady) {
       return '$tool is not available — the Linux guest is not set '
           'up yet. Open the Terminal tab to set it up.';
     }
-    final command = buildCommand(task, key);
-    final out = await _callString('agentGuestShell', {
-      'command': command,
-      'timeout': (timeout ?? 120).clamp(1, 120),
-    });
-    if (out.isEmpty) {
-      _logToolFailure('$tool failed: no output from the guest');
-      return '$tool failed: no output from the guest — open the '
-          'Terminal tab to check the guest is running.';
+    for (var i = 0; i < keys.length; i++) {
+      final command = buildCommand(task, keys[i]);
+      final out = await _callString('agentGuestShell', {
+        'command': command,
+        'timeout': (timeout ?? 120).clamp(1, 120),
+      });
+      if (out.isEmpty) {
+        _logToolFailure('$tool failed: no output from the guest');
+        return '$tool failed: no output from the guest — open the '
+            'Terminal tab to check the guest is running.';
+      }
+      final result =
+          CliTools.formatResult(tool: tool, binary: binary, raw: out);
+      final failed = AgentPlan.looksFailed(result);
+      if (failed) {
+        // The result tail only — never the command: it carries the key.
+        _logToolFailure('Tool $tool failed', details: _tail(result));
+      }
+      final exhausted =
+          failed && CliTools.looksLikeUsageExhausted(result);
+      if (!exhausted) {
+        // Success, or a failure that is not usage exhaustion: stop
+        // here and never burn through the backups.
+        if (i == 0) return result;
+        return 'Note: the primary key ran out of usage, so backup '
+            'key ${i + 1} of ${keys.length} was used.\n$result';
+      }
+      if (i == keys.length - 1) {
+        return 'All ${keys.length} saved keys ran out of usage.\n$result';
+      }
+      // Exhausted with more keys saved: try the next one. The log
+      // names key numbers only — never a key value.
+      _logToolFailure('$tool: key ${i + 1} ran out of usage — '
+          'trying backup key ${i + 2}');
     }
-    final result = CliTools.formatResult(tool: tool, binary: binary, raw: out);
-    if (AgentPlan.looksFailed(result)) {
-      // The result tail only — never the command: it carries the key.
-      _logToolFailure('Tool $tool failed', details: _tail(result));
-    }
-    return result;
+    return '$tool failed: no key produced a result';
   }
 
   Future<String> guestWrite(String path, String content) async {

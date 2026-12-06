@@ -79,6 +79,13 @@ class _CliToolsPageState extends State<CliToolsPage> {
               }
             },
           ),
+          _BackupKeysSection(
+            provider: 'groq',
+            toolLabel: 'opencode',
+            note: 'If a key runs out of usage, the next one is tried '
+                'automatically.',
+            onSaved: (message) => _confirmSaved(context, message),
+          ),
           const SectionHeader('Installation'),
           const _InstallOpencodeCard(),
           const SectionHeader('Claude Code'),
@@ -95,6 +102,13 @@ class _CliToolsPageState extends State<CliToolsPage> {
               }
             },
           ),
+          _BackupKeysSection(
+            provider: 'anthropic',
+            toolLabel: 'Claude Code',
+            note: 'If a key runs out of usage, the next one is tried '
+                'automatically.',
+            onSaved: (message) => _confirmSaved(context, message),
+          ),
           const SectionHeader('agy'),
           _CliKeyField(
             label: 'agy — Gemini API key',
@@ -110,6 +124,13 @@ class _CliToolsPageState extends State<CliToolsPage> {
                 _confirmSaved(context, 'Gemini API key saved');
               }
             },
+          ),
+          _BackupKeysSection(
+            provider: 'google',
+            toolLabel: 'agy',
+            note: 'Stored here for the guest terminal — agy has no chat '
+                'tool yet, so nothing switches automatically.',
+            onSaved: (message) => _confirmSaved(context, message),
           ),
         ],
       ),
@@ -195,6 +216,144 @@ class _InstallOpencodeCard extends StatelessWidget {
   }
 }
 
+/// Backup keys for one CLI provider, as extra *connections*:
+/// the primary key stays the main option above, and these are the
+/// other connections, tried in order when a key's usage runs out.
+/// Collapsed by default — the row shows how many connections are
+/// saved and the last 4 characters of each (so the user can tell
+/// them apart), and a tap opens the list to add, edit or remove
+/// one. Each connection's key is obscured like the primary.
+class _BackupKeysSection extends StatefulWidget {
+  const _BackupKeysSection({
+    required this.provider,
+    required this.toolLabel,
+    required this.note,
+    required this.onSaved,
+  });
+
+  final String provider;
+  final String toolLabel;
+  final String note;
+  final void Function(String message) onSaved;
+
+  @override
+  State<_BackupKeysSection> createState() => _BackupKeysSectionState();
+}
+
+class _BackupKeysSectionState extends State<_BackupKeysSection> {
+  var _open = false;
+  late final List<TextEditingController> _controllers;
+
+  @override
+  void initState() {
+    super.initState();
+    final settings = Get.find<SettingsController>();
+    _controllers = settings
+        .backupKeysFor(widget.provider)
+        .map((k) => TextEditingController(text: k))
+        .toList();
+  }
+
+  @override
+  void dispose() {
+    for (final c in _controllers) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _saveAll() async {
+    final settings = Get.find<SettingsController>();
+    await settings.setBackupKeysFor(
+        widget.provider, _controllers.map((c) => c.text).toList());
+    if (mounted) widget.onSaved('Backup keys saved');
+  }
+
+  void _add() => setState(() => _controllers.add(TextEditingController()));
+
+  Future<void> _remove(int index) async {
+    final removed = _controllers.removeAt(index);
+    removed.dispose();
+    await _saveAll();
+    if (mounted) setState(() {});
+  }
+
+  static String _last4(String key) =>
+      key.length <= 4 ? key : key.substring(key.length - 4);
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTokens.of(context);
+    final saved = _controllers
+        .map((c) => c.text.trim())
+        .where((k) => k.isNotEmpty)
+        .toList();
+    final value = saved.isEmpty
+        ? 'No other connections'
+        : '${saved.length} ${saved.length == 1 ? 'key' : 'keys'} · '
+            '${saved.take(2).map((k) => '…${_last4(k)}').join(' · ')}'
+            '${saved.length > 2 ? ' · +${saved.length - 2} more' : ''}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AppRow(
+          icon: Icons.link_rounded,
+          title: 'Other connections',
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 180),
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.caption.copyWith(fontSize: 14),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                _open
+                    ? Icons.expand_less_rounded
+                    : Icons.expand_more_rounded,
+                size: 20,
+                color: t.muted,
+              ),
+            ],
+          ),
+          onTap: () => setState(() => _open = !_open),
+        ),
+        if (_open) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(widget.note, style: t.small),
+          ),
+          for (var i = 0; i < _controllers.length; i++)
+            _CliKeyField(
+              label: '${widget.toolLabel} — connection ${i + 2}',
+              hint: 'Paste backup key',
+              textController: _controllers[i],
+              note: 'Tried in order after the primary key.',
+              onSave: (_) => _saveAll(),
+              onDelete: () => _remove(i),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: PillButton(
+                label: 'Add connection',
+                icon: Icons.add_rounded,
+                onPressed: _add,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 /// One obscured key field on the CLI tools page: label, text field
 /// with a show/hide eye, a note, and a Save button. The value lives
 /// in the shared settings controller (the same Hive key the cloud
@@ -207,6 +366,7 @@ class _CliKeyField extends StatefulWidget {
     required this.textController,
     required this.note,
     required this.onSave,
+    this.onDelete,
   });
 
   final String label;
@@ -214,6 +374,9 @@ class _CliKeyField extends StatefulWidget {
   final TextEditingController textController;
   final String note;
   final Future<void> Function(String value) onSave;
+
+  /// Set for a backup connection: removes this key from the list.
+  final VoidCallback? onDelete;
 
   @override
   State<_CliKeyField> createState() => _CliKeyFieldState();
@@ -266,6 +429,16 @@ class _CliKeyFieldState extends State<_CliKeyField> {
                   ),
                 ),
                 const SizedBox(width: 12),
+                if (widget.onDelete != null)
+                  IconButton(
+                    tooltip: 'Remove this connection',
+                    onPressed: widget.onDelete,
+                    icon: Icon(
+                      Icons.delete_outline_rounded,
+                      size: 20,
+                      color: t.red,
+                    ),
+                  ),
                 PillButton(
                   label: 'Save',
                   primary: true,

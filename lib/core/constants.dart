@@ -42,13 +42,16 @@ class AppConstants {
       'cloud_provider'; // 'openai', 'anthropic', 'google', 'kimi'
   static const String keyOpenaiKey = 'openai_api_key';
   static const String keyAnthropicKey = 'anthropic_api_key';
+  static const String keyAnthropicKeyBackups = 'anthropic_api_key_backups';
   static const String keyGoogleKey = 'google_api_key';
+  static const String keyGoogleKeyBackups = 'google_api_key_backups';
   static const String keyKimiKey = 'kimi_api_key';
   static const String keyStabilityKey = 'stability_api_key';
   static const String keyNvidiaKey = 'nvidia_api_key';
   static const String keyOpenRouterKey = 'openrouter_api_key';
   static const String keyDeepSeekKey = 'deepseek_api_key';
   static const String keyGroqKey = 'groq_api_key';
+  static const String keyGroqKeyBackups = 'groq_api_key_backups';
   static const String keyCerebrasKey = 'cerebras_api_key';
   static const String keyMistralKey = 'mistral_api_key';
   static const String keyCustomCloudName = 'custom_cloud_name';

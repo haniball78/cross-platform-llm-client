@@ -86,6 +86,32 @@ class CliTools {
       '$tool failed: $binary is not installed in the Linux guest — '
       'install it from Models → CLI tools and try again.';
 
+  /// Markers that mean "this key's usage is exhausted" in a CLI
+  /// result (rate limit / quota). The agent retries the same task
+  /// with the next saved key only on these — any other failure (bad
+  /// task, missing binary, wrong key) fails honestly instead of
+  /// burning through the backups. The caller only applies this to
+  /// failure results; a successful run that merely mentions a quota
+  /// never triggers it.
+  static const List<String> _usageExhaustedMarkers = [
+    'rate limit',
+    'rate_limit',
+    'rate-limit',
+    'too many requests',
+    '429',
+    'quota',
+    'usage limit',
+    'insufficient_quota',
+    'exceeded your current quota',
+  ];
+
+  /// True when [result] says the key's usage ran out: the signal to
+  /// try the next saved key.
+  static bool looksLikeUsageExhausted(String result) {
+    final lower = result.toLowerCase();
+    return _usageExhaustedMarkers.any(lower.contains);
+  }
+
   /// Probe the guest for a working opencode binary: `command -v`
   /// finds it on PATH, `--version` proves it runs (a stale path or
   /// a broken download fails instead of looking installed).
