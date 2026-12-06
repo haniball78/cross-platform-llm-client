@@ -150,6 +150,48 @@ void main() {
           ]);
     });
 
+    test('reconciling Phone Bot stored tools changes nothing effective',
+        () {
+      final phone = Bot.byId(Bot.phoneBotId);
+      // Stored list is exactly its skill tools + listTools.
+      expect(phone.allowedTools,
+          AgentService.skillToolNames(AgentService.activeSkillsFor(
+              phone, Skill.builtIns)));
+      // Effective tools are identical to the pre-reconciliation
+      // list (browser tools + remember): the skill filter dropped
+      // them either way, so removing them from storage is a no-op
+      // for the engine — with no space, and with the Private space.
+      final before = phone.copyWith(allowedTools: const [
+        'listTools',
+        'remember',
+        'tap',
+        'clickText',
+        'swipe',
+        'back',
+        'home',
+        'recents',
+        'dumpScreen',
+        'wirelessStatus',
+        'wirelessShell',
+        'guestBrowserNavigate',
+        'guestBrowserClick',
+        'guestBrowserType',
+        'guestBrowserScroll',
+        'guestBrowserDump',
+        'guestBrowserBack',
+        'guestBrowserForward',
+        'guestBrowserScreenshot',
+      ]);
+      expect(
+          AgentService.policyToolsFor(phone, null, Skill.builtIns),
+          AgentService.policyToolsFor(before, null, Skill.builtIns));
+      expect(
+          AgentService.policyToolsFor(
+              phone, Space.byId('private'), Skill.builtIns),
+          AgentService.policyToolsFor(
+              before, Space.byId('private'), Skill.builtIns));
+    });
+
     test('General intersected with the Private space allow-list', () {
       final policy = AgentService.policyToolsFor(
           Bot.byId(Bot.generalBotId),

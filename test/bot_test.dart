@@ -54,6 +54,22 @@ void main() {
     test('Phone Bot allows phone tools, not guest tools', () {
       final bot = Bot.byId(Bot.phoneBotId);
       expect(bot.isChatBot, isFalse);
+      // Stored list is exactly its skill tools + listTools — the
+      // browser tools and remember the seed used to carry are dead:
+      // the slice-4 skill filter drops them before the engine ever
+      // sees them, so they must not be stored at all.
+      expect(bot.allowedTools, [
+        'listTools',
+        'tap',
+        'clickText',
+        'swipe',
+        'back',
+        'home',
+        'recents',
+        'dumpScreen',
+        'wirelessStatus',
+        'wirelessShell',
+      ]);
       for (final tool in [
         'listTools',
         'tap',
@@ -61,11 +77,17 @@ void main() {
         'swipe',
         'dumpScreen',
         'wirelessShell',
-        'guestBrowserScreenshot',
       ]) {
         expect(bot.allowsTool(tool), isTrue, reason: tool);
       }
-      for (final tool in ['guestShell', 'guestWrite', 'guestRead']) {
+      for (final tool in [
+        'guestShell',
+        'guestWrite',
+        'guestRead',
+        'remember',
+        'guestBrowserNavigate',
+        'guestBrowserScreenshot',
+      ]) {
         expect(bot.allowsTool(tool), isFalse, reason: tool);
       }
     });

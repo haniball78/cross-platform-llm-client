@@ -390,7 +390,7 @@ class Bot {
     ),
 
     // Phone Bot — controls this Android phone: screen, taps,
-    // wireless adb, browser with vision. Never taps while the user
+    // wireless adb. Never taps while the user
     // is actively using the phone, and asks before anything
     // destructive (the safety rules live in the engine, the card
     // only states them for the model).
@@ -406,7 +406,6 @@ class Bot {
           'before anything destructive.',
       allowedTools: [
         'listTools',
-        'remember',
         'tap',
         'clickText',
         'swipe',
@@ -416,14 +415,6 @@ class Bot {
         'dumpScreen',
         'wirelessStatus',
         'wirelessShell',
-        'guestBrowserNavigate',
-        'guestBrowserClick',
-        'guestBrowserType',
-        'guestBrowserScroll',
-        'guestBrowserDump',
-        'guestBrowserBack',
-        'guestBrowserForward',
-        'guestBrowserScreenshot',
       ],
       skillIds: [Skill.phoneSkillId],
       memory: BotMemoryPolicy(
