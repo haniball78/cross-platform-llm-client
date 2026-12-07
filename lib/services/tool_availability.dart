@@ -87,10 +87,11 @@ class ToolAvailability {
 
   /// The tool names the model may call, in prompt order. Used for the
   /// "Unknown tool" message so it never names a hidden tool.
-  /// `listTools` is always first: it is how the model discovers the
-  /// rest.
+  /// `listTools` is always first and `now` (read-only clock) is always
+  /// on: they are how the model discovers the rest and answers a
+  /// time question without a shell.
   List<String> get toolNames {
-    final names = <String>['listTools'];
+    final names = <String>['listTools', 'now'];
     if (accessibility) {
       names.addAll([
         'tap',

@@ -17,7 +17,7 @@ void main() {
         ToolRegistry.available(const ToolAvailability())
             .map((d) => d.name)
             .toList(),
-        ['listTools', 'wirelessStatus'],
+        ['listTools', 'now', 'wirelessStatus'],
       );
       expect(
         ToolRegistry.available(ToolAvailability.all())
@@ -25,6 +25,7 @@ void main() {
             .toList(),
         [
           'listTools',
+          'now',
           'tap',
           'clickText',
           'swipe',
@@ -90,6 +91,7 @@ void main() {
       expect(
         screen,
         [
+          'now',
           'tap',
           'clickText',
           'swipe',
@@ -311,7 +313,7 @@ void main() {
   group('ToolAvailability.toolNames', () {
     test('nothing available lists the discovery tool and the read-only status', () {
       expect(const ToolAvailability().toolNames,
-          ['listTools', 'wirelessStatus']);
+          ['listTools', 'now', 'wirelessStatus']);
     });
 
     test('all available lists every tool in prompt order', () {
@@ -319,6 +321,7 @@ void main() {
         ToolAvailability.all().toolNames,
         [
           'listTools',
+          'now',
           'tap',
           'clickText',
           'swipe',

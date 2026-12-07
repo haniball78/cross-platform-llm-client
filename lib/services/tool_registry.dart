@@ -20,7 +20,7 @@ import 'tool_availability.dart';
 /// hides is also rejected there, and vice versa — the two can never
 /// disagree, because both read the same snapshot.
 enum ToolNeed {
-  /// Always usable (wirelessStatus, listTools).
+  /// Always usable (listTools, now, wirelessStatus).
   always,
 
   /// The accessibility service is enabled (screen tools).
@@ -149,6 +149,15 @@ class ToolRegistry {
           'list to tools matching a word',
       example: '{"tool":"listTools"}',
       keywords: ['tool', 'list'],
+      need: ToolNeed.always,
+    ),
+    ToolDefinition(
+      name: 'now',
+      description: 'the current time on this phone: ISO 8601, a human '
+          'line, and the time zone — use it for any "what time is it" '
+          'question instead of guessing or tapping the screen',
+      example: '{"tool":"now"}',
+      keywords: ['time', 'clock', 'date', 'today'],
       need: ToolNeed.always,
     ),
     ToolDefinition(

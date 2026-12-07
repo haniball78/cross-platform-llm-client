@@ -38,7 +38,7 @@ void main() {
       expect(covered.toSet().length, covered.length,
           reason: 'a tool is listed in two skills');
       expect(covered.toSet(), expected.toSet());
-      expect(covered.length, 29);
+      expect(covered.length, 30);
     });
 
     test('listTools belongs to no skill', () {
@@ -75,6 +75,7 @@ void main() {
         Skill.toolsForSkillIds(
             [Skill.memorySkillId, Skill.phoneSkillId]),
         [
+          'now',
           'tap',
           'clickText',
           'swipe',
@@ -92,7 +93,7 @@ void main() {
       expect(
         Skill.toolsForSkillIds(
             Skill.builtIns.map((s) => s.id)).length,
-        29,
+        30,
       );
     });
 

@@ -406,6 +406,7 @@ class Bot {
           'before anything destructive.',
       allowedTools: [
         'listTools',
+        'now',
         'tap',
         'clickText',
         'swipe',

@@ -171,6 +171,7 @@ class Skill {
           'before acting, never tap while the user is using the phone, '
           'and name each action you take.',
       toolNames: [
+        'now',
         'tap',
         'clickText',
         'swipe',

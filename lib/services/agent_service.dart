@@ -25,6 +25,7 @@ import 'memory_facts.dart';
 import 'app_log_service.dart';
 import 'background_task_service.dart';
 import 'cli_tools.dart';
+import 'clock_tools.dart';
 import 'cloud_escalation_policy.dart';
 import 'cloud_service.dart';
 import 'cluster_service.dart';
@@ -3810,6 +3811,11 @@ class AgentService extends GetxService {
             filter: filter,
             allowedTools: allowed,
           );
+        case 'now':
+          // Read-only clock: no channel call, no shell, no approval.
+          // The 2026-12-07 device run tapped the screen and invented
+          // a time because no clock tool existed.
+          return ClockTools.nowReport();
         case 'tap':
           final x = (call['x'] as num?)?.toDouble();
           final y = (call['y'] as num?)?.toDouble();

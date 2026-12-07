@@ -123,6 +123,7 @@ void main() {
       expect(active.map((s) => s.id).toList(), [Skill.phoneSkillId]);
       expect(AgentService.skillToolNames(active), [
         'listTools',
+        'now',
         'tap',
         'clickText',
         'swipe',
@@ -138,6 +139,7 @@ void main() {
               Bot.byId(Bot.phoneBotId), null, Skill.builtIns),
           [
             'listTools',
+            'now',
             'tap',
             'clickText',
             'swipe',
@@ -163,6 +165,7 @@ void main() {
       // for the engine — with no space, and with the Private space.
       final before = phone.copyWith(allowedTools: const [
         'listTools',
+        'now',
         'remember',
         'tap',
         'clickText',
