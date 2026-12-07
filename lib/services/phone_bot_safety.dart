@@ -18,6 +18,13 @@
 ///    deletes, uninstalls, clears, force-stops, reboots, or changes
 ///    a system setting never runs unseen: it waits for the user's
 ///    next message to be an exact approval word.
+///
+/// Plus one honesty rule for the destructive commands: an executed
+/// command that claims a checkable change ([effectCheckFor]) is only
+/// reported as done when a read-only read-back shows the new state.
+/// A silent no-effect is a failure, never a "done" (live proof
+/// 2026-12-07: the model said the brightness changed twice while the
+/// phone still showed 53).
 library;
 
 /// The phone-safety rules for tap-class tools and destructive shell
@@ -87,6 +94,17 @@ class PhoneBotSafety {
   static bool isApproval(String text) =>
       approvalWords.contains(text.trim().toLowerCase());
 
+  /// The exact start of the approval gate's answer. The loop must
+  /// recognise it: that answer means the command did NOT run — it is
+  /// waiting for the user's yes — so the step it was asked for is
+  /// neither done nor failed. Shared here so the gate's wording and
+  /// the loop's check can never drift apart. Live proof 2026-12-07:
+  /// the gate's answer was treated as a successful attempt, so the
+  /// model announced "Step 1 done" with nothing executed.
+  static const pendingConfirmationPrefix =
+      "This command is destructive and needs the user's confirmation "
+      'first';
+
   /// Whether a wirelessShell command is destructive: it deletes
   /// files, removes or wipes an app, force-stops an app, reboots
   /// the phone, or changes a system setting. Such a command never
@@ -109,4 +127,151 @@ class PhoneBotSafety {
   /// True when [command] is destructive (see above).
   static bool isDestructiveShellCommand(String command) =>
       _destructiveShellPatterns.any((p) => p.hasMatch(command));
+
+  // ── Effect verification ─────────────────────────────────────────
+
+  /// A read-only read-back that proves an executed command's change
+  /// actually happened, or null when the effect cannot be checked
+  /// without guessing (`rm`, `pm clear`, `am force-stop`, compound
+  /// commands). Only single simple clauses are checked: a `;`/`&&`
+  /// chain has more than one effect, and a read-back could pass on
+  /// the wrong one.
+  ///
+  /// Checked forms, each with a deterministic read-back:
+  /// - `settings put <ns> <key> <value>` → `settings get <ns> <key>`
+  ///   must print exactly `<value>` (outer quotes stripped).
+  /// - `settings delete <ns> <key>` → `settings get` must print
+  ///   `null` (or nothing): the key is unset.
+  /// - `pm uninstall [-flags] <package>` → `pm list packages <pkg>`
+  ///   must not list `package:<pkg>` any more.
+  ///
+  /// The read-back is never destructive, so it never needs its own
+  /// approval; it goes through [wirelessShell] like any command.
+  static ShellEffectCheck? effectCheckFor(String command) {
+    final cmd = command.trim();
+    if (cmd.isEmpty) return null;
+    if (RegExp(r'[;&|`$\n]').hasMatch(cmd)) return null;
+    final put = _settingsPut.firstMatch(cmd);
+    if (put != null) {
+      final ns = put.group(1)!;
+      final key = put.group(2)!;
+      var value = put.group(3)!.trim();
+      if (value.length >= 2 &&
+          ((value.startsWith('"') && value.endsWith('"')) ||
+              (value.startsWith("'") && value.endsWith("'")))) {
+        value = value.substring(1, value.length - 1);
+      }
+      return ShellEffectCheck(
+        readCommand: 'settings get $ns $key',
+        description: '$ns/$key is "$value"',
+        verified: (result) =>
+            _exitCode(result) == 0 && _stdout(result) == value,
+      );
+    }
+    final del = _settingsDelete.firstMatch(cmd);
+    if (del != null) {
+      final ns = del.group(1)!;
+      final key = del.group(2)!;
+      return ShellEffectCheck(
+        readCommand: 'settings get $ns $key',
+        description: '$ns/$key is unset',
+        verified: (result) {
+          if (_exitCode(result) != 0) return false;
+          final value = _stdout(result);
+          return value.isEmpty || value == 'null';
+        },
+      );
+    }
+    final uninstall = _pmUninstall.firstMatch(cmd);
+    if (uninstall != null) {
+      final pkg = uninstall.group(1)!;
+      return ShellEffectCheck(
+        readCommand: 'pm list packages $pkg',
+        description: '$pkg is uninstalled',
+        verified: (result) {
+          if (_exitCode(result) != 0) return false;
+          return !_stdout(result)
+              .split('\n')
+              .any((line) => line.trim() == 'package:$pkg');
+        },
+      );
+    }
+    return null;
+  }
+
+  /// `<ns>` `<key>` `<value...>` of one settings put clause.
+  static final _settingsPut =
+      RegExp(r'^settings\s+put\s+(\S+)\s+(\S+)\s+(.+)$');
+
+  /// `<ns>` `<key>` of one settings delete clause.
+  static final _settingsDelete =
+      RegExp(r'^settings\s+delete\s+(\S+)\s+(\S+)$');
+
+  /// `[-flags] <package>` of one pm uninstall clause.
+  static final _pmUninstall =
+      RegExp(r'^pm\s+uninstall\s+(?:-\S+\s+)*([A-Za-z0-9_.]+)$');
+
+  /// The exit code of a wirelessShell result (`exit=<code>` first
+  /// line), or null when the result carries none — an unparseable
+  /// read-back is never a pass.
+  static int? _exitCode(String result) {
+    final first = result.split('\n').first.trim();
+    final match = RegExp(r'^exit=\s*(\d+)$').firstMatch(first);
+    return match == null ? null : int.tryParse(match.group(1)!);
+  }
+
+  /// A wirelessShell result's output, without its `exit=<code>` line.
+  static String _stdout(String result) {
+    final lines = result.split('\n');
+    if (lines.isNotEmpty &&
+        RegExp(r'^exit=\s*\d+\s*$').hasMatch(lines.first.trim())) {
+      return lines.skip(1).join('\n').trim();
+    }
+    return result.trim();
+  }
+
+  /// One short line for a read-back result: the first non-empty
+  /// output line, whitespace collapsed and capped, so a trace or a
+  /// chat line never floods with a whole dump. Empty output reads
+  /// '(no output)' — never blank.
+  static String summarizeReadBack(String result) {
+    final lines = _stdout(result)
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty);
+    final first = lines.isEmpty ? '(no output)' : lines.first;
+    final collapsed = first.replaceAll(RegExp(r'\s+'), ' ');
+    return collapsed.length <= 120
+        ? collapsed
+        : '${collapsed.substring(0, 120)}…';
+  }
+}
+
+/// One read-only read-back that proves a destructive command's change
+/// happened. Built by [PhoneBotSafety.effectCheckFor] — the command
+/// itself decides the check, so no model text is ever trusted.
+class ShellEffectCheck {
+  /// The read-only command that re-reads the state.
+  final String readCommand;
+
+  /// What this check asserts, in plain words, for the honest line.
+  final String description;
+
+  /// True only when the read-back's raw result proves the change.
+  final bool Function(String result) verified;
+
+  const ShellEffectCheck({
+    required this.readCommand,
+    required this.description,
+    required this.verified,
+  });
+
+  /// The honest one-line verdict for a read-back result. A failed
+  /// read-back is named with what the phone actually showed, never
+  /// claimed as done.
+  String line(String result) => verified(result)
+      ? 'Effect verified: $description.'
+      : 'Effect NOT verified: $description — the read-back '
+          '"$readCommand" showed: '
+          '${PhoneBotSafety.summarizeReadBack(result)}.';
 }

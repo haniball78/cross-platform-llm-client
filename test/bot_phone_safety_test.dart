@@ -95,8 +95,15 @@ void main() {
           tapCalls++;
           return true;
         case 'agentWirelessShell':
+          final command = '${call.arguments['command'] ?? ''}';
           shellCalls++;
-          shellCommands.add('${call.arguments['command'] ?? ''}');
+          shellCommands.add(command);
+          // The effect read-back (see PhoneBotSafety.effectCheckFor):
+          // after a pm uninstall the package is gone, so the list is
+          // empty and the verdict is honest.
+          if (command.startsWith('pm list packages ')) {
+            return 'exit=0\n';
+          }
           return 'shell output';
         default:
           return null;
@@ -233,14 +240,19 @@ void main() {
       expect(agent.hasPendingDestructive, isTrue);
 
       final output = await agent.runPendingDestructive();
-      expect(output, 'shell output');
-      expect(shellCalls, 1);
-      expect(shellCommands.single, 'pm uninstall com.example.app');
+      // The uninstall plus its read-only effect read-back: the
+      // approved command is only reported done when the read-back
+      // proves the package is gone (2026-12-07 honesty rule).
+      expect(output, contains('shell output'));
+      expect(output, contains('Effect verified'));
+      expect(shellCalls, 2);
+      expect(shellCommands.first, 'pm uninstall com.example.app');
+      expect(shellCommands.last, 'pm list packages com.example.app');
       expect(agent.hasPendingDestructive, isFalse);
 
       // A yes can never run it twice.
       expect(await agent.runPendingDestructive(), isNull);
-      expect(shellCalls, 1);
+      expect(shellCalls, 2);
     });
 
     test('a read-only command runs directly, nothing pending', () async {

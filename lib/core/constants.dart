@@ -27,6 +27,12 @@ class AppConstants {
   static const String keyChatToolsEnabled = 'chat_tools_enabled';
   static const String keyAgentMemoryEnabled = 'agent_memory_enabled';
   static const String keyAgentMemoryFacts = 'agent_memory_facts';
+  // The destructive wirelessShell call waiting for the user's yes. It
+  // must survive a process restart: a cold start between the question
+  // and the answer used to wipe it, so "yes" ran nothing and the model
+  // claimed success (live proof 2026-12-07, brightness stayed 53).
+  static const String keyPendingDestructiveCall =
+      'pending_destructive_call';
   static const String keyExtraGuestToolsEnabled =
       'extra_guest_tools_enabled';
   static const String keyBackgroundTasksEnabled =

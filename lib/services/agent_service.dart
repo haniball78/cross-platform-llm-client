@@ -174,8 +174,15 @@ class AgentService extends GetxService {
   /// The destructive wirelessShell call waiting for the user's yes,
   /// or null. Set by the approval gate in [executeTool]; the user's
   /// next message answers it (ChatController), and [runPendingDestructive]
-  /// runs it once approved.
+  /// runs it once approved. Persisted to Hive so a process restart
+  /// between the question and the answer cannot wipe it (see
+  /// [_persistPendingDestructive]).
   Map<String, dynamic>? _pendingDestructiveCall;
+
+  /// The chat session of the run in progress, recorded with a
+  /// persisted pending destructive call so the restored record names
+  /// where it came from. Set at every [runToolLoop] start.
+  String? _activeRunSessionId;
 
   /// The user can turn the phone tools off entirely.
   final toolsEnabled = true.obs;
@@ -404,6 +411,15 @@ class AgentService extends GetxService {
     firstRunDismissed.value =
         hive.getSetting<bool>('first_run_dismissed', defaultValue: false) ??
             false;
+    // A destructive call that was waiting for the user's yes when the
+    // process died survives the restart: the next "yes" still runs
+    // exactly that command instead of nothing (live proof 2026-12-07:
+    // the app restarted between the question and the answer, the
+    // in-memory pending vanished, and the model claimed success twice
+    // with no tool line). Restored as UNapproved — the question is
+    // asked again with the exact command, a restored destructive call
+    // is never auto-run.
+    _restorePendingDestructive(hive);
   }
 
   /// Hides the first-run screen for good. The Linux guest can still be
@@ -728,6 +744,9 @@ class AgentService extends GetxService {
     // Bots slice 4 — a new run forgets the screen the last run
     // acted on: the user may have switched apps since.
     _phoneBotLastSeenPackage = null;
+    // Recorded with a persisted pending destructive call, so the
+    // restored record names the conversation it came from.
+    _activeRunSessionId = sessionId;
     final toolUses = <String>[];
     final messages = List<Map<String, String>>.from(history);
     var lastUserTurn = lastUserText;
@@ -1684,6 +1703,17 @@ class AgentService extends GetxService {
       // next round re-asks it with the list in history.
       final isDiscoveryCall =
           plan != null && step != null && name == 'listTools';
+      // An approval-gated destructive call is neither a step attempt
+      // nor a discovery: the command did NOT run — it is waiting for
+      // the user's exact yes. Treating the gate's answer as an attempt
+      // marked the step done with nothing executed, which is how the
+      // model came to announce "Step 1 done" while the phone stayed
+      // unchanged (live proof 2026-12-07, brightness still 53). The
+      // step stays as-is and the model is told to ask, never to claim.
+      final isApprovalGate = plan != null &&
+          step != null &&
+          name == 'wirelessShell' &&
+          result.startsWith(PhoneBotSafety.pendingConfirmationPrefix);
       if (isDiscoveryCall) {
         messages.add({'role': 'assistant', 'content': replyText});
         messages.add({
@@ -1696,7 +1726,10 @@ class AgentService extends GetxService {
         lastUserTurn = 'Tool listTools result:\n$result\n\n'
             '${_planStepPrompt(plan, retainedRead: retainedRead, retainedDump: _retainedDumpText(), retainedScreenDump: retainedScreenDump)}';
       }
-      if (plan != null && step != null && !isDiscoveryCall) {
+      if (plan != null &&
+          step != null &&
+          !isDiscoveryCall &&
+          !isApprovalGate) {
         // ── Plan mode: one tool call is one attempt at the step. ──
         final stepIndex = plan.currentIndex;
         // Phase 3: deterministic verification first (exit code, plus
@@ -1839,7 +1872,17 @@ class AgentService extends GetxService {
         // reaches the model only through this turn — there is no
         // separate result turn), then the probe. Any other tool
         // keeps the plain continuation.
-        if (name == 'listTools' &&
+        if (name == 'wirelessShell' &&
+            result.startsWith(PhoneBotSafety.pendingConfirmationPrefix)) {
+          // The gate asked; nothing ran. The model must ask the
+          // question in plain text, never claim the command was
+          // executed (live proof 2026-12-07: two false "done" claims).
+          lastUserTurn = 'Tool $name result:\n$result\n\n'
+              'The command did NOT run: it is waiting for the user\'s '
+              'exact confirmation. Reply with a plain-text question '
+              'that names the exact command and what it would change. '
+              'Do not claim it was executed.';
+        } else if (name == 'listTools' &&
             smartPlanningEnabled.value &&
             !listToolsReprobed) {
           listToolsReprobed = true;
@@ -3740,8 +3783,11 @@ class AgentService extends GetxService {
         PhoneBotSafety.isDestructiveShellCommand(
             '${call['command'] ?? ''}')) {
       _pendingDestructiveCall = Map<String, dynamic>.from(call);
-      return 'This command is destructive and needs the user\'s '
-          'confirmation first: `${call['command']}`. Tell the user '
+      // Durable BEFORE the question goes out: a restart between the
+      // question and the user's yes must not lose the call.
+      await _persistPendingDestructive(_pendingDestructiveCall);
+      return '${PhoneBotSafety.pendingConfirmationPrefix}: '
+          '`${call['command']}`. Tell the user '
           'what it would do and ask them to confirm. Do not run it '
           'again until they say yes.';
     }
@@ -3829,7 +3875,8 @@ class AgentService extends GetxService {
           if (command.isEmpty) {
             return 'wirelessShell failed: command is required';
           }
-          return await wirelessShell(command);
+          final output = await wirelessShell(command);
+          return _withShellEffectCheck(command, output);
         case 'guestShell':
           final command = '${call['command'] ?? ''}'.trim();
           if (command.isEmpty) {
@@ -4203,6 +4250,44 @@ class AgentService extends GetxService {
       }
     }
     return out;
+  }
+
+  /// Honest verdict for an executed shell command that claims a
+  /// checkable change. A read-only read-back re-reads the state; only
+  /// a matching result appends 'Effect verified'. A mismatch turns
+  /// the result into a failure the step machinery already recognises
+  /// ([AgentPlan.looksFailed]) — never a silent "done" (live proof
+  /// 2026-12-07: "I have executed the command" with no tool line and
+  /// the brightness still 53). Commands whose effect cannot be
+  /// checked cheaply ([PhoneBotSafety.effectCheckFor] returns null)
+  /// pass through unchanged.
+  Future<String> _withShellEffectCheck(
+      String command, String output) async {
+    final check = PhoneBotSafety.effectCheckFor(command);
+    if (check == null) return output;
+    // A command that failed needs no read-back: the failure is the
+    // verdict.
+    if (AgentPlan.looksFailed(output)) return output;
+    final readBack = await wirelessShell(check.readCommand);
+    _logToolCall('wirelessShell', {'command': check.readCommand});
+    final note = check.line(readBack);
+    _recordAgentEvent(AgentEvent(
+      kind: AgentEventKind.verify,
+      text: 'Effect check: ${check.readCommand}',
+      details: note,
+      tool: 'wirelessShell',
+    ));
+    if (check.verified(readBack)) return '$output\n$note';
+    _logToolFailure(
+      'Effect not verified',
+      details: 'command: ${_short(command)}\n'
+          'read-back: ${check.readCommand}\n${_tail(readBack)}',
+    );
+    return 'wirelessShell failed: the command was sent '
+        '(${output.split('\n').first.trim()}) but the change was not '
+        'verified — ${check.description}; the read-back '
+        '"${check.readCommand}" showed: '
+        '${PhoneBotSafety.summarizeReadBack(readBack)}.\n$output';
   }
 
   // ── Linux guest (Ubuntu under proot) ──────────────────────────────
@@ -5978,20 +6063,101 @@ class AgentService extends GetxService {
   Map<String, dynamic>? get pendingDestructiveCall =>
       _pendingDestructiveCall;
 
+  /// How long a stored pending destructive call stays restorable. A
+  /// day-old `rm` must not run just because the user says yes to
+  /// something else later; only a recent one is re-offered. Not const
+  /// so tests can shorten it.
+  static Duration pendingDestructiveMaxAge = const Duration(hours: 24);
+
+  /// Stores the pending destructive call in Hive so it survives a
+  /// process restart, or clears it when [call] is null. Best-effort:
+  /// persistence is a safety net, never a gate — a failed write must
+  /// not block the user's approval flow.
+  Future<void> _persistPendingDestructive(
+      Map<String, dynamic>? call) async {
+    final hive =
+        Get.isRegistered<HiveService>() ? Get.find<HiveService>() : null;
+    if (hive == null) return;
+    try {
+      if (call == null) {
+        await hive.deleteSetting(AppConstants.keyPendingDestructiveCall);
+        return;
+      }
+      await hive.setSetting(
+        AppConstants.keyPendingDestructiveCall,
+        jsonEncode({
+          'tool': 'wirelessShell',
+          'command': '${call['command'] ?? ''}',
+          if (_activeRunSessionId != null)
+            'sessionId': _activeRunSessionId,
+          'createdAt': DateTime.now().toIso8601String(),
+        }),
+      );
+    } catch (_) {
+      // Never block the approval flow on a failed write.
+    }
+  }
+
+  /// Restores a pending destructive call stored before a restart.
+  /// Only a recent one is restored, and it is restored as UNapproved:
+  /// the user is asked again with the exact command. A restored
+  /// destructive call is never auto-run.
+  void _restorePendingDestructive(HiveService hive) {
+    final raw =
+        hive.getSetting<String>(AppConstants.keyPendingDestructiveCall);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      final command = decoded is Map
+          ? '${decoded['command'] ?? ''}'.trim()
+          : '';
+      final createdAt = decoded is Map
+          ? DateTime.tryParse('${decoded['createdAt'] ?? ''}')
+          : null;
+      final expired = createdAt == null ||
+          DateTime.now().difference(createdAt) >
+              pendingDestructiveMaxAge;
+      if (command.isEmpty || expired) {
+        unawaited(
+            hive.deleteSetting(AppConstants.keyPendingDestructiveCall));
+        return;
+      }
+      _pendingDestructiveCall = {
+        'tool': 'wirelessShell',
+        'command': command,
+      };
+      if (Get.isRegistered<AppLogService>()) {
+        Get.find<AppLogService>().info(
+            'Pending destructive call restored after restart: '
+            '${_short(command)}');
+      }
+    } catch (_) {
+      // Unreadable record: drop it rather than restore a mystery.
+      unawaited(hive.deleteSetting(AppConstants.keyPendingDestructiveCall));
+    }
+  }
+
   /// Drops the pending destructive command without running it.
   void clearPendingDestructive() {
     _pendingDestructiveCall = null;
+    unawaited(_persistPendingDestructive(null));
   }
 
   /// Runs the pending destructive command after the user said yes.
   /// Returns its output, or null when nothing is pending. The call
   /// goes through the timed path with the approval gate skipped for
   /// this one call — asking again would loop forever — while the
-  /// allow-list and availability gates still run. Clears the pending
-  /// command either way, so a yes can never run it twice.
+  /// allow-list and availability gates still run, and the effect
+  /// read-back runs too: a command whose change cannot be seen is
+  /// reported as failed, never as done. Clears the pending command
+  /// (and its stored copy) either way, so a yes can never run it
+  /// twice.
   Future<String?> runPendingDestructive() async {
     final call = _pendingDestructiveCall;
     _pendingDestructiveCall = null;
+    // Clear the stored copy BEFORE running: a restart mid-execution
+    // must never re-offer a command that already started.
+    await _persistPendingDestructive(null);
     if (call == null) return null;
     return _executeToolTimed(
       call,
