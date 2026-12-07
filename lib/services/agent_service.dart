@@ -2447,10 +2447,16 @@ class AgentService extends GetxService {
   /// True when the reply is shaped like the local model's delimited
   /// call form: it carries the `<|"|>` quote delimiter or the
   /// `<tool_call|>` terminator, or a registry tool name followed by
-  /// `{` with no JSON `"tool"` key in sight.
+  /// `{` with no JSON `"tool"` key in sight. The angle form
+  /// (`<|tool_call>call:<ns>:<tool>`, live proof test #19) counts
+  /// here too: it is a delimited-form attempt, and the cut-off scan
+  /// below reads it as not cut off (no `{` to close) instead of
+  /// letting it fall through undetected.
   bool _isDelimitedCall(String text) =>
       text.contains('<|"|>') ||
       text.contains('<tool_call|>') ||
+      text.contains('<|tool_call>') ||
+      parseAngleToolCall(text) != null ||
       (_delimitedToolName(text) != null &&
           !text.contains('"tool"') &&
           !text.contains('"action"') &&
@@ -2988,13 +2994,22 @@ class AgentService extends GetxService {
   /// reply — the substring `'"tool"'` (with closing quote) is not in
   /// `"tool_call"`, so detection returned false, nothing was logged
   /// and the run stored the raw reply as its final answer.
+  ///
+  /// Live proof 2026-12-07, test #19: the fresh-chat control reply
+  /// `<|tool_call>call:google:home` — the ANGLE form (no pipe),
+  /// `tool_call` unquoted, no `{`, no quoted key — matched none of
+  /// the forms above, so it was never detected as a call attempt
+  /// and was displayed verbatim as chat text. The `<|tool_call>`
+  /// marker and a `call:<tool>` fragment count here too.
   static bool looksLikeToolCall(String reply) =>
       reply.contains('"tool"') ||
       reply.contains('"action"') ||
       reply.contains('"tool_name"') ||
       reply.contains('"tool_call"') ||
       reply.contains('<tool_call|>') ||
+      reply.contains('<|tool_call>') ||
       reply.contains('<|"|>') ||
+      _angleCallTail(reply) != null ||
       _delimitedToolName(reply) != null;
 
   /// Extracts the first tool call from the model reply, or null when
@@ -3007,9 +3022,54 @@ class AgentService extends GetxService {
   /// ([normalizeToolCall]) runs here, the single seam for all parse
   /// results, so every shape gets it exactly once.
   Map<String, dynamic>? _parseToolCall(String reply) {
-    final call = _parseJsonToolCall(reply) ?? parseDelimitedToolCall(reply);
+    final call = _parseJsonToolCall(reply) ??
+        parseDelimitedToolCall(reply) ??
+        parseAngleToolCall(reply);
     return call == null ? null : normalizeToolCall(call);
   }
+
+  /// The local model's angle-form tool-call fragment, live proof
+  /// 2026-12-07 test #19 (fresh-chat control):
+  /// `<|tool_call>call:google:home` — the `<|tool_call>` marker with
+  /// NO pipe, `tool_call` unquoted, no `{`, no quoted key. The tail
+  /// after the last `:` names the tool: `call:<ns>:<tool>` and
+  /// `call:<tool>` both yield `<tool>` when the tail is a registry
+  /// tool; namespace segments before it are ignored (the registry
+  /// has no namespaced tools). Args are always empty here — the
+  /// form carries none — so a tool with required arguments goes to
+  /// the invalid-args retry, which restates them from the registry
+  /// example; no arguments are ever invented. Null when the reply
+  /// holds no `call:` fragment, or its tail is not a registry tool.
+  /// Pure, so tests can assert the parse.
+  static Map<String, dynamic>? parseAngleToolCall(String reply) {
+    final tail = _angleCallTail(reply);
+    if (tail == null) return null;
+    if (ToolRegistry.byName(tail) == null) return null;
+    return {'tool': tail};
+  }
+
+  /// The tail of a `call:<ns>:<tool>` / `call:<tool>` fragment, or
+  /// null when the reply holds none. The `call` must not be part of
+  /// a longer word (`recall:`, `tool_call":`) — the char before it
+  /// is the start of the text or anything but a word character — so
+  /// prose and the JSON `"tool_call"` key never match.
+  static String? _angleCallTail(String reply) {
+    final match = RegExp(
+            r'(?:^|[^A-Za-z0-9_])call:\s*'
+            r'([A-Za-z][A-Za-z0-9_]*(?::[A-Za-z][A-Za-z0-9_]*)*)')
+        .firstMatch(reply);
+    if (match == null) return null;
+    return match.group(1)!.split(':').last;
+  }
+
+  /// True when [reply] carries an angle-form tool-call fragment
+  /// (the `<|tool_call>` marker, or a `call:<tool>` fragment) that
+  /// does not parse into a registry tool — debris, not a call.
+  /// Used by [honestFinalText]: such a reply never reaches the user
+  /// raw (see below).
+  static bool _isUnparseableAngleToolCall(String reply) =>
+      (reply.contains('<|tool_call>') || _angleCallTail(reply) != null) &&
+      parseAngleToolCall(reply) == null;
 
   /// Normalizes a parsed tool call into the flat form executeTool
   /// expects (`{'tool': name, ...args}`), whatever shape the model
@@ -5351,10 +5411,21 @@ class AgentService extends GetxService {
   /// plainly the step could not be finished. A reply with a real
   /// answer comes back unchanged, think tags included — the chat
   /// bubble splits them for display.
+  ///
+  /// The same treatment covers unparseable angle-form tool-call
+  /// debris (live proof test #19, `<|tool_call>call:google:fly`):
+  /// the fragment is stripped and the user sees the honest note,
+  /// never the raw debris — the same rule the plan-leak guard
+  /// already applies to raw plan JSON. A parseable angle call never
+  /// reaches here: it executes as a call first.
   static String honestFinalText(String reply) {
     if (splitThoughtTags(reply).answer.trim().isEmpty) {
       return 'I could not finish this step — please ask again in '
           'smaller parts.';
+    }
+    if (_isUnparseableAngleToolCall(reply)) {
+      return 'I tried to call a tool but the reply did not come out '
+          'right — please ask again in smaller parts.';
     }
     return reply;
   }
