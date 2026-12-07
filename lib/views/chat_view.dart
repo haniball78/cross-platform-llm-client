@@ -552,8 +552,13 @@ class ChatView extends GetView<ChatController> {
                         itemCount: quickModels.length,
                         itemBuilder: (context, index) {
                           final m = quickModels[index];
+                          // "Current" means selected, not merely loaded:
+                          // a loaded local model while inference runs on
+                          // the cloud stays tappable, so one tap brings
+                          // the brain and the model back together.
                           final isCurrent =
-                              m.filename == inf.loadedModelName.value;
+                              m.filename == inf.loadedModelName.value &&
+                                  settings.inferenceMode.value == 'local';
                           final isLoadingThis =
                               m.filename == inf.loadingModelName.value;
                           return InkWell(
@@ -739,7 +744,8 @@ class ChatView extends GetView<ChatController> {
                             subtitle:
                                 '${models.modelSizeLabel(m)} · On device',
                             isCurrent: m.filename ==
-                                inf.loadedModelName.value,
+                                    inf.loadedModelName.value &&
+                                settings.inferenceMode.value == 'local',
                             isLoading: m.filename ==
                                 inf.loadingModelName.value,
                             onTap: () {

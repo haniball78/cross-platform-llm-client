@@ -452,6 +452,29 @@ class AgentService extends GetxService {
     );
   }
 
+  /// Called after a local model has finished loading — from the Models
+  /// tab's Load button, a pick in the sheet, and the cold-start
+  /// auto-load, which all go through [ModelController.loadModel]. The
+  /// load already set the inference mode to 'local'; this applies the
+  /// same rule [resolveChatModelPick] uses so the brain agrees with
+  /// the model: a brain left on 'cloud' by an earlier cloud pick
+  /// becomes 'local' (otherwise the freshly loaded local model would
+  /// never answer), while 'both' and 'local' stay as they are.
+  ///
+  /// On-device proof for the bug this closes (2026-12-07): after
+  /// picking Groq and then loading Gemma from the Models tab, chat
+  /// kept answering from the cloud while the picker showed Gemma as
+  /// the loaded model.
+  Future<void> applyLocalModelLoaded() async {
+    final decision = resolveChatModelPick(
+      cloud: false,
+      currentBrainMode: brainMode.value,
+    );
+    if (decision.brainMode != null) {
+      await setBrainMode(decision.brainMode!);
+    }
+  }
+
   /// One tap switches everything that needs switching, so the model
   /// the user picked is the one that answers next — in plain chat
   /// (inferenceMode) and in the agent brain (brainMode).

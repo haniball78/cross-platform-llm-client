@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:hive/hive.dart';
@@ -133,6 +134,90 @@ void main() {
       expect(providerLabel(s), 'Mistral');
       s.cloudProvider.value = 'openrouter';
       expect(providerLabel(s), 'OpenRouter');
+    });
+  });
+
+  group('AgentService.applyLocalModelLoaded — brain follows a real load', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const agentChannel = MethodChannel('com.orailnoor.privatelm/agent');
+    late Directory dir;
+    late HiveService hive;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('apply_local_loaded_test');
+      Hive.init(dir.path);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(agentChannel, (call) async {
+        switch (call.method) {
+          case 'agentGuestSetupStatus':
+            return {'state': 'ready', 'packagesInstalled': true};
+          case 'agentAccessibilityEnabled':
+            return false;
+          case 'agentWirelessStatus':
+            return {
+              'wirelessDebugging': false,
+              'adbTcpPort': 0,
+              'paired': false,
+              'guid': '',
+            };
+          default:
+            return null;
+        }
+      });
+      hive = await HiveService().init();
+      Get.put<HiveService>(hive);
+      // AgentService.onInit reads Hive and pings the (mocked) agent
+      // channel; registering it is what sets brainMode from Hive.
+      Get.put<SettingsController>(SettingsController());
+      Get.put<AgentService>(AgentService());
+    });
+
+    tearDown(() async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(agentChannel, null);
+      Get.reset();
+      await Hive.deleteFromDisk();
+      await dir.delete(recursive: true);
+    });
+
+    test('brain left on cloud moves to local and is saved', () async {
+      final agent = Get.find<AgentService>();
+      await agent.setBrainMode('cloud');
+      expect(agent.brainMode.value, 'cloud');
+
+      await agent.applyLocalModelLoaded();
+
+      expect(agent.brainMode.value, 'local');
+      expect(
+        hive.getSetting<String>(AppConstants.keyAgentBrainMode),
+        'local',
+      );
+    });
+
+    test('brain on both stays both', () async {
+      final agent = Get.find<AgentService>();
+      await agent.setBrainMode('both');
+
+      await agent.applyLocalModelLoaded();
+
+      expect(agent.brainMode.value, 'both');
+      expect(
+        hive.getSetting<String>(AppConstants.keyAgentBrainMode),
+        'both',
+      );
+    });
+
+    test('brain on local stays local', () async {
+      final agent = Get.find<AgentService>();
+      await agent.setBrainMode('local');
+
+      await agent.applyLocalModelLoaded();
+
+      expect(agent.brainMode.value, 'local');
+      expect(
+        hive.getSetting<String>(AppConstants.keyAgentBrainMode),
+        'local',
+      );
     });
   });
 }

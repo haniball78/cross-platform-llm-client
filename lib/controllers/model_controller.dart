@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import '../services/agent_service.dart';
 import '../services/download_service.dart';
 import '../services/gguf_metadata.dart';
 import '../services/inference_service.dart';
@@ -936,14 +937,28 @@ class ModelController extends GetxController {
           showToast('Model Loaded', '$result$visionNote',
               tone: ToastTone.info, duration: const Duration(seconds: 5));
           await _settings.setInferenceMode('local');
+          await _applyLoadedLocalBrain();
           return;
         }
         await _settings.setInferenceMode('local');
+        await _applyLoadedLocalBrain();
         showToast('Model Loaded', result, tone: ToastTone.success);
       } else {
         _showLoadFailedSheet(filename, result);
       }
     }
+  }
+
+  /// Keeps the agent brain in step with a just-loaded local model.
+  /// [loadModel] is shared by the Models tab's Load button, the sheet
+  /// pick and the cold-start auto-load, so all three apply the
+  /// picker's rule here: a brain left on 'cloud' moves to 'local'
+  /// (otherwise the model that just loaded never answers), while
+  /// 'both' and 'local' stay as they are. Guarded because tests and
+  /// early startup can run without an AgentService registered.
+  Future<void> _applyLoadedLocalBrain() async {
+    if (!Get.isRegistered<AgentService>()) return;
+    await Get.find<AgentService>().applyLocalModelLoaded();
   }
 
   Future<int> _modelFileBytes(

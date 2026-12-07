@@ -320,4 +320,58 @@ void main() {
     // row (3 headers + 3 + 2 + 4 row subtitles).
     expect(find.text('Needs key'), findsNWidgets(12));
   });
+
+  testWidgets(
+      'a loaded local model is tappable while the brain is on cloud '
+      'and switches brain+mode to local without reloading', (tester) async {
+    // Gemma is loaded (setUp) but the user is on the cloud brain —
+    // the real bug: the loaded row was disabled, so there was no way
+    // back to the local model from the picker.
+    await tester.runAsync(() async {
+      await agent.setBrainMode('cloud');
+      await settings.setInferenceMode('cloud');
+    });
+    expect(agent.brainMode.value, 'cloud');
+    expect(settings.inferenceMode.value, 'cloud');
+
+    await pumpChat(tester);
+    await openSheet(tester);
+
+    // Gemma appears in the app bar / sheet header and in the Local
+    // models + All rows. The Local models section row is the one we
+    // need: it is the first tappable row appearance (index 2 when the
+    // header repeats the name = 4 total, index 0 when it doesn't = 2).
+    final gemma = find.text('gemma-4-E2B-it');
+    final gemmaCount = tester.widgetList(gemma).length;
+    expect(gemmaCount, greaterThanOrEqualTo(2));
+    final localRowIndex = gemmaCount >= 4 ? 2 : 0;
+    await tester.ensureVisible(gemma.at(localRowIndex));
+    await tester.pumpAndSettle();
+    await tester.tap(gemma.at(localRowIndex));
+    await tester.pump();
+
+    // pickChatModel awaits Hive writes; advance real async in steps
+    // until the brain-mode write has landed (same pattern as the
+    // cloud-pick test above).
+    for (var i = 0;
+        i < 15 &&
+            hive.getSetting<String>(AppConstants.keyAgentBrainMode) !=
+                'local';
+        i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pumpAndSettle();
+    }
+
+    expect(agent.brainMode.value, 'local');
+    expect(settings.inferenceMode.value, 'local');
+    expect(
+      hive.getSetting<String>(AppConstants.keyAgentBrainMode),
+      'local',
+    );
+    // Same model was already loaded — no reload.
+    final inf = Get.find<InferenceService>();
+    expect(inf.loadedModelName.value, 'gemma-4-E2B-it.litertlm');
+    expect(inf.isLoadingModel.value, isFalse);
+  });
 }
