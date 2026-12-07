@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Accessibility service config for PrivateLM. The service only acts
-     when the user asks the chat model to (tap / swipe / click text /
-     back / home / screen dump); it never acts by itself. -->
+<!-- Accessibility service config for PrivateLM. No packageNames
+     restriction: the service must see every app's window content —
+     that is the whole point of Phone Bot (dump the screen, tap,
+     click text on any app). It still only acts when the user asks
+     the chat model to (tap / swipe / click text / back / home /
+     screen dump); it never acts by itself, and the Phone Bot
+     safety gate still refuses taps while the user is using
+     another app. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:packageNames="com.orailnoor.privatelm"
     android:accessibilityEventTypes="typeAllMask"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault"
