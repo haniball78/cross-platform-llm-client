@@ -23,6 +23,7 @@ import '../utils/file_marker.dart';
 import '../utils/thought_parser.dart';
 import '../widgets/attachment_preview.dart';
 import '../widgets/agent_inspector.dart';
+import '../widgets/task_card.dart';
 import '../widgets/chat_bubble.dart';
 import '../widgets/chat_drawer.dart';
 import 'create_bot_sheet.dart';
@@ -142,6 +143,7 @@ class ChatView extends GetView<ChatController> {
       body: Column(
         children: [
           _modelLoadingBar(context, isDark),
+          _taskRunCard(context),
           Expanded(child: Obx(() {
             if (controller.currentSessionId.value.isEmpty ||
                 controller.messages.isEmpty) {
@@ -1377,6 +1379,18 @@ class ChatView extends GetView<ChatController> {
                   minHeight: 3)),
         ]),
       );
+    });
+  }
+
+  // ── Task run card (Phase 5) ──
+  Widget _taskRunCard(BuildContext context) {
+    if (!Get.isRegistered<AgentService>()) return const SizedBox.shrink();
+    final agent = Get.find<AgentService>();
+    return Obx(() {
+      final run = agent.activeTaskRun.value;
+      if (run == null) return const SizedBox.shrink();
+      final steps = agent.taskRunSteps.toList();
+      return TaskRunCard(run: run, steps: steps);
     });
   }
 
