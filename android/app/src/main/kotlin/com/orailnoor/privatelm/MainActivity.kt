@@ -342,10 +342,21 @@ class MainActivity : FlutterActivity() {
                 } catch (_: Exception) {
                     ""
                 }
-                val ours =
+                // The system stores the service as the flattened
+                // ComponentName form "pkg/pkg.Class" — the shorthand
+                // "pkg/.Class" never equals it, so comparing against
+                // the shorthand alone always read false (live proof
+                // 2026-12-07, test #18: the service was enabled and
+                // bound, yet the agent never saw its tools). Accept
+                // both forms so the check survives either spelling.
+                val oursFlattened =
+                    "com.orailnoor.privatelm/com.orailnoor.privatelm.PrivateLmAccessibilityService"
+                val oursShort =
                     "com.orailnoor.privatelm/.PrivateLmAccessibilityService"
                 result.success(
-                    enabled && services.split(":").any { it == ours })
+                    enabled && services.split(":").any {
+                        it == oursFlattened || it == oursShort
+                    })
                 return@setMethodCallHandler
             }
             // Linux guest: setup and agent tools. No accessibility needed.
