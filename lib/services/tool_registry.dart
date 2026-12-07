@@ -169,7 +169,9 @@ class ToolRegistry {
     ),
     ToolDefinition(
       name: 'swipe',
-      description: 'swipe from one point to another',
+      description: 'swipe from one point to another; swiping up '
+          '(y2 < y1) scrolls the content down to see more below, '
+          'swiping down (y2 > y1) scrolls it up',
       example: '{"tool":"swipe","x1":200,"y1":600,"x2":200,"y2":200}',
       requiredArgs: ['x1', 'y1', 'x2', 'y2'],
       keywords: ['screen'],
@@ -321,8 +323,9 @@ class ToolRegistry {
     ToolDefinition(
       name: 'guestBrowserScroll',
       description: 'scrolls the in-app browser page vertically by '
-          'pixels (negative scrolls up)',
-      example: '{"tool":"guestBrowserScroll","dy":-600}',
+          'pixels (positive scrolls down to see more below, negative '
+          'scrolls up)',
+      example: '{"tool":"guestBrowserScroll","dy":600}',
       requiredArgs: ['dy'],
       keywords: ['browser', 'web', 'scroll'],
       need: ToolNeed.browserReady,
