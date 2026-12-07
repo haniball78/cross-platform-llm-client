@@ -1346,8 +1346,16 @@ class AgentService extends GetxService {
             details: _head(replyText, rawReplyLogMaxChars),
             round: round,
           ));
+          // The app log is the persisted record — the Inspector
+          // event above is in-memory only. Log the HEAD here too,
+          // not the tail: the tail is the valid-looking JSON at the
+          // end, while the cause (a <think> preamble, a stray
+          // object) sits at the start. Live proof 2026-12-07,
+          // test #20 attempt 3: the log showed only the tail
+          // `{"tool":"tap","x":325,"y":196}` and the failure could
+          // not be diagnosed from the device.
           _logToolFailure('Could not parse a tool call',
-              details: _tail(replyText, 200));
+              details: _head(replyText, rawReplyLogMaxChars));
         }
         // A plan-shaped reply that reached here never parsed: the
         // adoption block above either never ran (a plan is still
@@ -1365,7 +1373,7 @@ class AgentService extends GetxService {
             round: round,
           ));
           _logToolFailure('Plan reply did not parse',
-              details: _tail(replyText, 200));
+              details: _head(replyText, rawReplyLogMaxChars));
           finalText = 'I tried to write a plan for this but it did '
               'not come out right — please ask again in smaller parts.';
           break;
@@ -3181,8 +3189,17 @@ class AgentService extends GetxService {
     return flat;
   }
 
-  /// Extracts the first JSON object from the model reply, or null when
-  /// there is no balanced `{...}` block in it. Tolerates ```json fences.
+  /// Extracts the first JSON object from the model reply that names
+  /// a tool, or null when there is none. Tolerates ```json fences.
+  /// A balanced object that names no tool — a `<think>` preamble
+  /// carrying `{...}`, for example — is skipped and the scan
+  /// continues at the next `{` instead of giving up (live proof
+  /// 2026-12-07, test #20 attempt 3: the model emitted a valid tap
+  /// JSON after a preamble, and the old code returned null after
+  /// the first object failed the tool check, so the tap never
+  /// executed). An unbalanced `{` is skipped the same way: it
+  /// cannot open a complete call. A malformed object (jsonDecode
+  /// throws) is skipped too, for the same reason.
   Map<String, dynamic>? _parseJsonToolCall(String reply) {
     var text = reply.trim();
     if (text.startsWith('```')) {
@@ -3190,75 +3207,85 @@ class AgentService extends GetxService {
       if (end > 3) text = text.substring(3, end).trim();
       if (text.startsWith('json')) text = text.substring(4).trim();
     }
-    final start = text.indexOf('{');
-    if (start < 0) return null;
-    var depth = 0;
-    var inString = false;
-    var escaped = false;
-    for (var i = start; i < text.length; i++) {
-      final c = text[i];
-      if (inString) {
-        if (escaped) {
-          escaped = false;
-        } else if (c == '\\') {
-          escaped = true;
-        } else if (c == '"') {
-          inString = false;
+    var start = text.indexOf('{');
+    while (start >= 0) {
+      var depth = 0;
+      var inString = false;
+      var escaped = false;
+      var end = -1;
+      for (var i = start; i < text.length; i++) {
+        final c = text[i];
+        if (inString) {
+          if (escaped) {
+            escaped = false;
+          } else if (c == '\\') {
+            escaped = true;
+          } else if (c == '"') {
+            inString = false;
+          }
+          continue;
         }
+        if (c == '"') {
+          inString = true;
+        } else if (c == '{') {
+          depth++;
+        } else if (c == '}') {
+          depth--;
+          if (depth == 0) {
+            end = i;
+            break;
+          }
+        }
+      }
+      if (end < 0) {
+        // Unbalanced from here — try the next `{`.
+        start = text.indexOf('{', start + 1);
         continue;
       }
-      if (c == '"') {
-        inString = true;
-      } else if (c == '{') {
-        depth++;
-      } else if (c == '}') {
-        depth--;
-        if (depth == 0) {
-          try {
-            final decoded = jsonDecode(text.substring(start, i + 1));
-            if (decoded is Map<String, dynamic>) {
-              final tool = decoded['tool'] ?? decoded['action'];
-              if (tool is String && tool.isNotEmpty) return decoded;
-              // Some models emit {"tool_name": ..., "tool_args": {...}}
-              // — and some {"tool_call": ..., "parameters": {...}}
-              // (live proof 2026-12-04, chat d498babf: Gemma emitted
-              // exactly that shape, and the old code dropped the call
-              // entirely because neither "tool" nor "tool_name"
-              // matched). Accept both and flatten the args, so
-              // executeTool sees top-level keys like 'path' exactly
-              // as with 'tool'. Live proof 2026-12-04: Gemma emits
-              // the FLAT form — {"tool_name": "guestShell",
-              // "command": "..."} with no tool_args object — and the
-              // old code dropped every top-level sibling arg, so the
-              // call reached executeTool as guestShell "" and failed
-              // with missing required arguments. Copy EVERY top-level
-              // key except tool_name/tool_call/tool_args into the flat
-              // map, then overlay tool_args if present (nested wins
-              // on conflict), so flat, nested, and mixed forms all
-              // work on one path.
-              final toolName =
-                  decoded['tool_name'] ?? decoded['tool_call'];
-              if (toolName is String && toolName.isNotEmpty) {
-                final flat = <String, dynamic>{'tool': toolName};
-                for (final entry in decoded.entries) {
-                  if (entry.key == 'tool_name' ||
-                      entry.key == 'tool_call' ||
-                      entry.key == 'tool_args') {
-                    continue;
-                  }
-                  flat[entry.key] = entry.value;
-                }
-                final args = decoded['tool_args'];
-                if (args is Map<String, dynamic>) flat.addAll(args);
-                return flat;
+      try {
+        final decoded = jsonDecode(text.substring(start, end + 1));
+        if (decoded is Map<String, dynamic>) {
+          final tool = decoded['tool'] ?? decoded['action'];
+          if (tool is String && tool.isNotEmpty) return decoded;
+          // Some models emit {"tool_name": ..., "tool_args": {...}}
+          // — and some {"tool_call": ..., "parameters": {...}}
+          // (live proof 2026-12-04, chat d498babf: Gemma emitted
+          // exactly that shape, and the old code dropped the call
+          // entirely because neither "tool" nor "tool_name"
+          // matched). Accept both and flatten the args, so
+          // executeTool sees top-level keys like 'path' exactly
+          // as with 'tool'. Live proof 2026-12-04: Gemma emits
+          // the FLAT form — {"tool_name": "guestShell",
+          // "command": "..."} with no tool_args object — and the
+          // old code dropped every top-level sibling arg, so the
+          // call reached executeTool as guestShell "" and failed
+          // with missing required arguments. Copy EVERY top-level
+          // key except tool_name/tool_call/tool_args into the flat
+          // map, then overlay tool_args if present (nested wins
+          // on conflict), so flat, nested, and mixed forms all
+          // work on one path.
+          final toolName =
+              decoded['tool_name'] ?? decoded['tool_call'];
+          if (toolName is String && toolName.isNotEmpty) {
+            final flat = <String, dynamic>{'tool': toolName};
+            for (final entry in decoded.entries) {
+              if (entry.key == 'tool_name' ||
+                  entry.key == 'tool_call' ||
+                  entry.key == 'tool_args') {
+                continue;
               }
+              flat[entry.key] = entry.value;
             }
-          } catch (_) {
-            return null;
+            final args = decoded['tool_args'];
+            if (args is Map<String, dynamic>) flat.addAll(args);
+            return flat;
           }
-          return null;
         }
+      } catch (_) {
+        // Not valid JSON — keep scanning after this object.
       }
+      // This object names no tool: look for the next one.
+      start = text.indexOf('{', end + 1);
     }
     return null;
   }
