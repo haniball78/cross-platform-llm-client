@@ -918,6 +918,24 @@ class AgentService extends GetxService {
     // from Step 1"). Cleared when a new plan is adopted: it belongs
     // to one plan only. Capped like every tool result.
     String? retainedRead;
+    // The most recent successful dumpScreen in this run, kept the
+    // same way: a tap / clickText step needs the dump's bounds and
+    // exact text, and the loop collapses the previous raw result to
+    // its one-line summary ("Screen:") after one round — without
+    // this the coordinates are gone by the retry round (live proof
+    // 2026-12-07, test #20 attempt 1: clickText with no args, then
+    // "I need the text from the screen dump" — the dump had already
+    // collapsed, so recovery was structurally impossible). Capped
+    // like every tool result. NOT cleared when a new plan is adopted
+    // (unlike retainedRead): a second plan in the same run is on the
+    // same screen, and clearing there would delete exactly the
+    // coordinates the tap step needs — the same reason the browser
+    // dump is not cleared there. Cleared when the screen changes
+    // (a successful tap / click / swipe / back / home / recents):
+    // those coordinates belong to the old screen. Per-run local,
+    // like retainedRead — a fresh run re-dumps, never clicks stale
+    // coordinates from a previous run.
+    String? retainedScreenDump;
     // The file the user asked to edit, if any: the loop enforces it
     // in code (rewritePlanEditPaths on the plan, rewriteWriteCallPath
     // before execution, and the arg-validation example) — the step
@@ -955,7 +973,8 @@ class AgentService extends GetxService {
                 ? lastUserTurn
                 : _planStepPrompt(plan,
                     retainedRead: retainedRead,
-                    retainedDump: _retainedDumpText()));
+                    retainedDump: _retainedDumpText(),
+                    retainedScreenDump: retainedScreenDump));
       }
       final reply = await askModel(
         prompt: prompt,
@@ -1203,7 +1222,8 @@ class AgentService extends GetxService {
           messages.add({'role': 'assistant', 'content': replyText});
           lastUserTurn = _planStepPrompt(plan,
               retainedRead: retainedRead,
-              retainedDump: _retainedDumpText());
+              retainedDump: _retainedDumpText(),
+              retainedScreenDump: retainedScreenDump);
           // Let the screen settle before the next step.
           await Future.delayed(const Duration(milliseconds: 700));
           continue;
@@ -1518,6 +1538,35 @@ class AgentService extends GetxService {
         retainedRead = 'Previously read content of "$path" — use it for '
             'the following steps, do not read the file again:\n$content';
       }
+      // Keep a successful dumpScreen the same way as a guestRead:
+      // the next step (tap / clickText) needs the dump's bounds and
+      // exact text, and the loop collapses the previous raw result
+      // to its first line ("Screen:") after one round. A failed or
+      // empty dump never replaces a good one.
+      if (name == 'dumpScreen' && result.startsWith('Screen:\n')) {
+        final dump =
+            result.length <= AppConstants.contextMaxToolResultChars
+                ? result
+                : result.substring(
+                    0, AppConstants.contextMaxToolResultChars);
+        retainedScreenDump = 'Previously dumped screen — the items '
+            'below are still on screen; use their exact text for '
+            'clickText or the center of their [left,top,right,bottom] '
+            'bounds for tap:\n$dump';
+      }
+      // A successful screen-changing tool invalidates the retained
+      // dump: its coordinates belong to the screen before the tap /
+      // navigation. A failed one leaves it alone — the screen never
+      // changed, so the dump is still valid.
+      if (retainedScreenDump != null &&
+          (result.startsWith('tapped (') ||
+              result.startsWith('clicked "') ||
+              result.startsWith('swiped (') ||
+              result == 'went back' ||
+              result == 'went home' ||
+              result == 'opened recents')) {
+        retainedScreenDump = null;
+      }
       // Keep the last browser dump the same way, across runs: a dump
       // in one message must still be clickable in the next, and a
       // chunked dump must accumulate instead of replacing. Only a
@@ -1622,7 +1671,7 @@ class AgentService extends GetxService {
         rawResultSummary =
             'Tools listed (${availability.toolNames.length} available)';
         lastUserTurn = 'Tool listTools result:\n$result\n\n'
-            '${_planStepPrompt(plan, retainedRead: retainedRead, retainedDump: _retainedDumpText())}';
+            '${_planStepPrompt(plan, retainedRead: retainedRead, retainedDump: _retainedDumpText(), retainedScreenDump: retainedScreenDump)}';
       }
       if (plan != null && step != null && !isDiscoveryCall) {
         // ── Plan mode: one tool call is one attempt at the step. ──
@@ -1746,6 +1795,7 @@ class AgentService extends GetxService {
             failedSummary: AgentPlan.summarizeResult(result),
             retainedRead: retainedRead,
             retainedDump: _retainedDumpText(),
+            retainedScreenDump: retainedScreenDump,
             unknownToolName: unknownName,
           );
         } else {
@@ -1753,7 +1803,8 @@ class AgentService extends GetxService {
               ? _planDonePrompt(plan)
               : _planStepPrompt(plan,
                   retainedRead: retainedRead,
-                  retainedDump: _retainedDumpText());
+                  retainedDump: _retainedDumpText(),
+                  retainedScreenDump: retainedScreenDump);
         }
       } else if (!isDiscoveryCall) {
         messages.add({'role': 'assistant', 'content': replyText});
@@ -1922,6 +1973,10 @@ class AgentService extends GetxService {
   /// [retainedDump] is the same idea for the browser: the last
   /// dumped page (possibly several accumulated chunks), re-injected
   /// so a click in a later message still has its coordinates.
+  /// [retainedScreenDump] is the same idea for the screen: the last
+  /// dumpScreen result, re-injected so a tap / clickText step still
+  /// has its bounds and exact text after the raw result collapsed
+  /// to "Screen:" in history. It is DATA, like the other two.
   /// The file the user asked to edit is NOT named here: the loop
   /// enforces it in code (rewritePlanEditPaths on the plan,
   /// rewriteWriteCallPath before execution), and the prompt
@@ -1933,6 +1988,7 @@ class AgentService extends GetxService {
       {String? failedSummary,
       String? retainedRead,
       String? retainedDump,
+      String? retainedScreenDump,
       String? unknownToolName}) {
     final step = plan.current!;
     final n = plan.currentIndex + 1;
@@ -1945,6 +2001,10 @@ class AgentService extends GetxService {
     final dump = retainedDump != null && retainedDump.isNotEmpty
         ? '\n\n$retainedDump'
         : '';
+    final screenDump =
+        retainedScreenDump != null && retainedScreenDump.isNotEmpty
+            ? '\n\n$retainedScreenDump'
+            : '';
     if (failedSummary != null) {
       // Forced re-probe (unknown-tool failure only): name the
       // hallucination and tell the model to list the real tools
@@ -1958,11 +2018,11 @@ class AgentService extends GetxService {
           : '';
       return 'Step $n of ${plan.steps.length} ("${step.text}") — the last '
           'attempt failed: $failedSummary. Try once more.$reProbe'
-          '$_stepThinkLine$hint$read$dump';
+          '$_stepThinkLine$hint$read$dump$screenDump';
     }
     return 'Step $n of ${plan.steps.length}: "${step.text}".'
         '$_stepThinkLine Then reply with exactly one JSON tool call for '
-        'this step, no other text.$hint$read$dump';
+        'this step, no other text.$hint$read$dump$screenDump';
   }
 
   /// Prompt once every step is done or failed: a new plan when parts
