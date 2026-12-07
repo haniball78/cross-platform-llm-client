@@ -151,6 +151,16 @@ class AppConstants {
   static const int contextMaxMemoryFacts = 7;
   static const int contextMaxToolResultChars = 4000;
 
+  // Slim packet for the cut-off / invalid-args retries: a reply cut
+  // off because the packet left too little room is cut off the same
+  // way when the retry re-sends the full packet, so the retry — whose
+  // only job is "emit the complete call as JSON" — sends the last
+  // user turn and the last tool result only, the result truncated
+  // harder (1500 chars still holds the target's dump line plus its
+  // neighbours). First attempts always use the full budget above.
+  static const int contextRetryRecentTurns = 2;
+  static const int contextRetryMaxToolResultChars = 1500;
+
   /// Rough chars-per-token estimate for the context meter.
   static const int contextCharsPerToken = 4;
 

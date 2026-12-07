@@ -1063,6 +1063,12 @@ class AgentService extends GetxService {
             history: messages,
             maxTokens: planReplyMaxTokens,
             allowCloud: cloudAllowed,
+            // Slim packet (see askModel): the first attempt was cut
+            // off for want of room — re-sending the full packet
+            // would cut the retry off the same way.
+            recentTurns: AppConstants.contextRetryRecentTurns,
+            maxToolResultChars:
+                AppConstants.contextRetryMaxToolResultChars,
           );
           parsed = AgentPlan.tryParseJson(retryReply.text) ??
               AgentPlan.parse(retryReply.text);
@@ -1227,6 +1233,11 @@ class AgentService extends GetxService {
           history: messages,
           maxTokens: stepReplyMaxTokens,
           allowCloud: cloudAllowed,
+          // Slim packet (see askModel): the first attempt was cut
+          // off for want of room — re-sending the full packet would
+          // cut the retry off the same way.
+          recentTurns: AppConstants.contextRetryRecentTurns,
+          maxToolResultChars: AppConstants.contextRetryMaxToolResultChars,
         );
         if (_parseToolCall(retryReply.text) != null) {
           replyText = retryReply.text;
@@ -1292,6 +1303,11 @@ class AgentService extends GetxService {
           history: messages,
           maxTokens: stepReplyMaxTokens,
           allowCloud: cloudAllowed,
+          // Slim packet (see askModel): same shape as the cut-off
+          // retries — the retry only needs the last turn and the
+          // last tool result to re-emit the complete call.
+          recentTurns: AppConstants.contextRetryRecentTurns,
+          maxToolResultChars: AppConstants.contextRetryMaxToolResultChars,
         );
         final retryCall = _parseToolCall(retryReply.text);
         if (retryCall != null) {
@@ -2008,6 +2024,16 @@ class AgentService extends GetxService {
   /// run-context turn ([runContextTurn]) inside [history], so the
   /// system prompt stays frozen. Memory facts likewise reach the
   /// model through that turn, not through this call.
+  /// [recentTurns] / [maxToolResultChars] override the packet
+  /// budget for this call only (defaults: the full
+  /// [AppConstants.contextRecentTurns] / contextMaxToolResultChars).
+  /// The cut-off and invalid-args retries pass the slim budget
+  /// ([AppConstants.contextRetryRecentTurns] /
+  /// contextRetryMaxToolResultChars): a reply cut off because the
+  /// packet left too little room is cut off the same way when the
+  /// retry re-sends the full packet, and the retry's only job is to
+  /// re-emit the complete call as JSON. Every other call site omits
+  /// both, so the first-attempt packet is exactly as before.
   /// One brain round, bounded by [brainReplyTimeout]: the whole call
   /// — local reply, its one unparseable retry, and a cloud
   /// escalation — must answer in time, or the loop gets an ERROR
@@ -2025,6 +2051,8 @@ class AgentService extends GetxService {
     String sessionSummary = '',
     int maxTokens = stepReplyMaxTokens,
     bool allowCloud = true,
+    int? recentTurns,
+    int? maxToolResultChars,
   }) async {
     final mode = brainMode.value;
     try {
@@ -2035,6 +2063,8 @@ class AgentService extends GetxService {
         sessionSummary: sessionSummary,
         maxTokens: maxTokens,
         allowCloud: allowCloud,
+        recentTurns: recentTurns,
+        maxToolResultChars: maxToolResultChars,
       ).timeout(brainReplyTimeout);
     } on TimeoutException {
       // The label is best-effort: in 'both' mode the stalled leg
@@ -2059,6 +2089,8 @@ class AgentService extends GetxService {
     String sessionSummary = '',
     int maxTokens = stepReplyMaxTokens,
     bool allowCloud = true,
+    int? recentTurns,
+    int? maxToolResultChars,
   }) async {
     // A local-only space forces the local leg for this call, whatever
     // the brain mode says — the escalation policy, the vision-forced
@@ -2088,6 +2120,9 @@ class AgentService extends GetxService {
       systemPrompt: systemPrompt,
       history: history ?? const [],
       sessionSummary: sessionSummary,
+      recentTurns: recentTurns ?? AppConstants.contextRecentTurns,
+      maxToolResultChars:
+          maxToolResultChars ?? AppConstants.contextMaxToolResultChars,
     );
     lastContextEstimateTokens.value = packet.estimatedTokens;
     lastContextTurns.value = packet.turnsKept;

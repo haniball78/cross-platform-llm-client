@@ -192,4 +192,65 @@ void main() {
       expect(budgeted.turns.last, history.last);
     });
   });
+
+  group('ContextBuilder.build, retry (slim) budget', () {
+    // Ten turns ending in a long tool result: the shape the loop
+    // sends when a step reply was cut off (live proof test #19
+    // attempt 4 — the tap-step reply cut off twice).
+    List<Map<String, String>> longHistory() => [
+          ...numberedTurns(8),
+          turn('user', 'Tool dumpScreen result:\n${'x' * 3000}'),
+          turn('user', 'Edit notes.docx'),
+        ];
+
+    test('the slim packet keeps 2 turns and truncates the tool '
+        'result harder', () {
+      final history = longHistory();
+      final full = ContextBuilder.build(
+        systemPrompt: 'sys',
+        history: history,
+      );
+      final slim = ContextBuilder.build(
+        systemPrompt: 'sys',
+        history: history,
+        recentTurns: AppConstants.contextRetryRecentTurns,
+        maxToolResultChars: AppConstants.contextRetryMaxToolResultChars,
+      );
+      expect(full.turnsKept, AppConstants.contextRecentTurns);
+      expect(slim.turnsKept, AppConstants.contextRetryRecentTurns);
+      expect(
+        slim.estimatedTokens,
+        lessThan(full.estimatedTokens),
+      );
+      // The kept tool result is truncated to the slim cap, not the
+      // full one — 1500 chars still holds the target's dump line
+      // plus its neighbours.
+      final result = slim.turns.firstWhere(
+          (t) => (t['content'] ?? '').startsWith('Tool '));
+      expect(
+        result['content']!.length,
+        lessThanOrEqualTo(
+            AppConstants.contextRetryMaxToolResultChars + 40),
+      );
+      expect(result['content'], contains('[truncated]'));
+      // The last turn is always kept, in both packets.
+      expect(slim.turns.last, history.last);
+      expect(full.turns.last, history.last);
+    });
+
+    test('omitting the overrides keeps the full budget', () {
+      final history = longHistory();
+      final packet = ContextBuilder.build(
+        systemPrompt: 'sys',
+        history: history,
+      );
+      expect(packet.turnsKept, AppConstants.contextRecentTurns);
+      // The 3000-char tool result fits the full 4000-char cap, so
+      // it arrives whole.
+      final result = packet.turns.firstWhere(
+          (t) => (t['content'] ?? '').startsWith('Tool '));
+      expect(result['content'], contains('x' * 3000));
+      expect(result['content'], isNot(contains('[truncated]')));
+    });
+  });
 }

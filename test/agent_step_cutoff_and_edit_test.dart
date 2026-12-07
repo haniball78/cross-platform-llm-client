@@ -14,11 +14,15 @@ import 'package:privatelm/services/inference_service.dart';
 /// Scripted brain that returns the queued replies in order and records
 /// every prompt it receives — the cut-off net is about which prompts
 /// are sent, so the tests assert on them as well as on the outcome.
+/// It also records the budgeted history each call received, so the
+/// slim-packet test can prove the retry sent less than the first
+/// attempt.
 class _RecordingBrain extends InferenceService {
   _RecordingBrain(this.replies);
 
   final List<String> replies;
   final prompts = <String>[];
+  final histories = <List<Map<String, String>>>[];
   var _next = 0;
 
   @override
@@ -34,6 +38,8 @@ class _RecordingBrain extends InferenceService {
     void Function(String token)? onToken,
   }) async {
     prompts.add(prompt);
+    histories.add(
+        List<Map<String, String>>.from(conversationHistory ?? const []));
     if (_next >= replies.length) return 'Done.';
     return replies[_next++];
   }
@@ -199,9 +205,15 @@ void main() {
           ),
         );
 
-    Future<({ToolLoopResult result, List<String> prompts})> runLoop(
+    Future<
+        ({
+          ToolLoopResult result,
+          List<String> prompts,
+          List<List<Map<String, String>>> histories,
+        })> runLoop(
       List<String> replies, {
       required String request,
+      List<Map<String, String>>? history,
     }) async {
       dir = await Directory.systemTemp.createTemp('step_cutoff_test');
       Hive.init(dir.path);
@@ -244,19 +256,22 @@ void main() {
       });
       final agent = AgentService();
       final result = await agent.runToolLoop(
-        history: const [
-          {'role': 'user', 'content': 'Edit notes.docx'},
-        ],
+        history: history ??
+            const [
+              {'role': 'user', 'content': 'Edit notes.docx'},
+            ],
         lastUserText: request,
         systemPrompt: 'sys',
       );
       final prompts = List<String>.from(brain.prompts);
+      final histories =
+          List<List<Map<String, String>>>.from(brain.histories);
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(agentChannel, null);
       Get.reset();
       await Hive.deleteFromDisk();
       await dir.delete(recursive: true);
-      return (result: result, prompts: prompts);
+      return (result: result, prompts: prompts, histories: histories);
     }
 
     const planJson = '{"goal": "Edit notes.docx into a short report then '
@@ -287,7 +302,7 @@ void main() {
 
     test('a cut-off write is retried once and the file is written',
         () async {
-      final (:result, :prompts) = await runLoop([
+      final (:result, :prompts, histories: _) = await runLoop([
         planJson,
         '{"tool":"guestRead","path":"notes.docx"}',
         truncatedWrite,
@@ -316,7 +331,7 @@ void main() {
 
     test('cut off twice ends with an honest note, never raw JSON',
         () async {
-      final (:result, :prompts) = await runLoop([
+      final (:result, :prompts, histories: _) = await runLoop([
         planJson,
         '{"tool":"guestRead","path":"notes.docx"}',
         truncatedWrite,
@@ -336,7 +351,7 @@ void main() {
     });
 
     test('a complete but malformed call gets no cut-off retry', () async {
-      final (:result, :prompts) = await runLoop([
+      final (:result, :prompts, histories: _) = await runLoop([
         planJson,
         '{"tool":"guestRead","path":"notes.docx"}',
         '{"tool": 123}',
@@ -346,6 +361,53 @@ void main() {
       // falls back to text exactly as before — no extra net prompt.
       expect(result.finalText, 'Done.');
       expect(prompts.length, 4);
+    });
+
+    test('the cut-off retry sends a slim packet, not the full history',
+        () async {
+      // Live proof test #19 attempt 4: the tap-step reply was cut
+      // off twice, and each retry re-sent the full packet — so it
+      // was cut off the same way. The retry only needs the last
+      // turn and the last tool result to re-emit the complete call.
+      final history = <Map<String, String>>[
+        for (var i = 0; i < 8; i++)
+          {
+            'role': i.isEven ? 'user' : 'assistant',
+            'content': 'filler turn $i',
+          },
+        {
+          'role': 'user',
+          'content': 'Tool dumpScreen result:\n${'x' * 3000}',
+        },
+        {'role': 'user', 'content': 'Edit notes.docx'},
+      ];
+      final (:result, :prompts, :histories) = await runLoop([
+        planJson,
+        '{"tool":"guestRead","path":"notes.docx"}',
+        truncatedWrite,
+        truncatedWrite,
+        validWrite,
+        '{"tool":"guestShare","path":"notes.docx"}',
+        'Done.',
+      ], request: request, history: history);
+      expect(result.finalText, contains('Done'));
+      expect(prompts.length, 7);
+      // The first attempt sent the full budget: 8 turns, including
+      // the 3000-char tool result untruncated.
+      expect(histories.first.length, 8);
+      final firstChars = histories.first.fold<int>(
+          0, (sum, t) => sum + (t['content'] ?? '').length);
+      expect(firstChars, greaterThan(3000));
+      // The cut-off retry — the one prompt asking for the complete
+      // call — sent the slim packet: 2 turns, far fewer chars.
+      final retryIndex =
+          prompts.indexWhere((p) => p.contains('cut off'));
+      expect(retryIndex, greaterThanOrEqualTo(0));
+      expect(histories[retryIndex].length, 2);
+      final retryChars = histories[retryIndex].fold<int>(
+          0, (sum, t) => sum + (t['content'] ?? '').length);
+      expect(retryChars, lessThan(firstChars));
+      expect(retryChars, lessThan(500));
     });
   });
 }
