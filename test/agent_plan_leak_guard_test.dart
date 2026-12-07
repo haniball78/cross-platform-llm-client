@@ -170,30 +170,36 @@ void main() {
           isNot(contains('Learn more link')));
     });
 
-    test('a plan with "steps" but no "goal" gets its one cut-off '
-        'retry', () async {
-      // The strict parser requires a goal, so a goalless plan never
-      // parses — and the old cut-off net only recognised "goal" or a
-      // ```json fence, so it never got its one retry either. The
-      // widened net recognises the "steps" fragment.
+    test('a plan with "steps" but no "goal" is adopted directly, '
+        'with no cut-off retry', () async {
+      // Repair (f): a goalless plan with valid steps is a plan with
+      // a null goal, like the text path — it is adopted and runs
+      // instead of spending its one cut-off retry. The strict parser
+      // used to require a goal, so this plan never parsed and the
+      // widened cut-off net gave it a retry; now the retry is not
+      // needed, and no raw JSON leaks.
       const noGoalPlan = '{"title": "Do the edit", "steps": [{"id": 1, '
           '"title": "Read notes.docx", "doneWhen": "content read", '
           '"toolHint": "guestRead"}]}';
       // NOTE: this request classifies as plain chat here, so there
       // is no tracked task run and the round-1 plan-probe escalation
-      // does not run — the cut-off retry consumes the second reply
-      // directly.
+      // does not run.
       final (:result, :prompts) = await runLoop([
         noGoalPlan,
         'Done.',
       ], request: request);
-      // The cut-off retry fired.
+      // No cut-off retry fired: the plan was adopted directly.
       expect(
         prompts.any((p) => p.contains('was cut off')),
-        isTrue,
+        isFalse,
       );
-      // The coherent retry reply became the final answer.
+      // The adopted plan's line is recorded, with its step.
+      expect(result.toolUses.join('\n'), contains('Plan (1 step)'));
+      expect(result.toolUses.join('\n'), contains('Read notes.docx'));
+      // The coherent next reply became the final answer, and no raw
+      // JSON leaked.
       expect(result.finalText, 'Done.');
+      expect(result.finalText, isNot(contains('"steps"')));
     });
 
     test('a tool call with a "steps" key is never hijacked into a '

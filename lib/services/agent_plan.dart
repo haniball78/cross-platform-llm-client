@@ -191,35 +191,117 @@ class AgentPlan {
   ///               "doneWhen": "how to know it worked",
   ///               "toolHint": "guestShell"}]}
   ///
-  /// Validation is strict: a missing/empty goal, a missing or
-  /// non-list `steps`, no steps at all, or any step without a
-  /// non-empty title rejects the whole plan (the caller falls back to
-  /// [parse], the text path). A one-step plan is accepted: a single
-  /// action the model framed as a plan must run as a plan, never be
-  /// shown to the user as raw JSON. Extra steps past [maxSteps] are
-  /// dropped, like the text path. `id`, `doneWhen` and `toolHint` are
-  /// optional. Never throws.
+  /// Validation is strict: a missing or non-list `steps`, no steps
+  /// at all, or any step without a non-empty title rejects the whole
+  /// plan (the caller falls back to [parse], the text path). A
+  /// one-step plan is accepted: a single action the model framed as
+  /// a plan must run as a plan, never be shown to the user as raw
+  /// JSON. Extra steps past [maxSteps] are dropped, like the text
+  /// path. `id`, `doneWhen` and `toolHint` are optional. Never
+  /// throws.
+  ///
+  /// A weak local model garbles plan syntax (live proof 2026-12-06:
+  /// the Q2 uncensored model produced 'Plan reply did not parse' on
+  /// a complete but malformed plan, and the cut-off retry never
+  /// fired because the plan was not cut off). When the reply visibly
+  /// tried to be a JSON plan, deterministic repair is attempted, in
+  /// order, re-trying the decode after each step: (a) trailing
+  /// commas, (b) single-quoted strings, (c) unquoted keys, (d)
+  /// missing closing brackets, (e) steps as plain strings, (f) a
+  /// missing or empty goal (accepted with a null goal, like the text
+  /// path, which needs no goal — a goal is never invented). Repair
+  /// only fixes syntax: it never invents steps, never invents or
+  /// changes tool names, never alters a title, doneWhen or toolHint
+  /// text. When repair still fails the result is null, exactly as
+  /// before. Pure Dart, no prompt change, no extra model call.
   static AgentPlan? tryParseJson(String reply) {
+    var text = reply.trim();
+    if (text.startsWith('```')) {
+      final end = text.indexOf('```', 3);
+      if (end > 3) text = text.substring(3, end).trim();
+      if (text.startsWith('json')) text = text.substring(4).trim();
+    }
+    final start = text.indexOf('{');
+    if (start < 0) return null;
+    final end = text.lastIndexOf('}');
+    final candidate =
+        end > start ? text.substring(start, end + 1) : text.substring(start);
+    // The well-formed path first: strict, then the two relaxed
+    // readings (plain-string steps, missing goal). A plan that
+    // parses here never sees a repair.
+    final plan = _decodeAny(candidate);
+    if (plan != null) return plan;
+    // Repair only runs on a visible JSON-plan attempt: a `steps`
+    // key (double-quoted, single-quoted or bare). Anything else —
+    // a tool call, plain text, garbage — returns null exactly as
+    // before.
+    if (!_looksLikeJsonPlan(candidate)) return null;
+    var repaired = candidate;
+    repaired = _removeTrailingCommas(repaired);
+    final afterCommas = _decodeAny(repaired);
+    if (afterCommas != null) return afterCommas;
+    repaired = _singleToDoubleQuotes(repaired);
+    final afterQuotes = _decodeAny(repaired);
+    if (afterQuotes != null) return afterQuotes;
+    repaired = _quoteUnquotedKeys(repaired);
+    final afterKeys = _decodeAny(repaired);
+    if (afterKeys != null) return afterKeys;
+    // Missing closers need the full text, not the candidate cut at
+    // the last `}`: cutting there can hide an incomplete step behind
+    // a complete one. The balance scan refuses a step that is cut
+    // off mid-object or mid-string, so only a complete steps array
+    // gains its closers.
+    final full = _singleToDoubleQuotes(
+        _quoteUnquotedKeys(_removeTrailingCommas(text.substring(start))));
+    final balanced = _balanceBrackets(full);
+    if (balanced != null) {
+      final afterBalance = _decodeAny(balanced);
+      if (afterBalance != null) return afterBalance;
+    }
+    return null;
+  }
+
+  /// Decodes [jsonText] into a plan, or null when it is not a usable
+  /// plan. [relaxed] allows the two repair readings: steps as plain
+  /// strings (each string is a step title) and a missing or empty
+  /// goal (the plan keeps a null goal, like the text path, which
+  /// needs no goal). Strict mode keeps the original rules: a goal is
+  /// required and every step must be a map with a title. Both modes
+  /// reject a step map without a title, a non-string step other than
+  /// a plain string, and an empty steps list. Never throws.
+  static AgentPlan? _decodePlan(String jsonText, {bool relaxed = false}) {
     try {
-      var text = reply.trim();
-      if (text.startsWith('```')) {
-        final end = text.indexOf('```', 3);
-        if (end > 3) text = text.substring(3, end).trim();
-        if (text.startsWith('json')) text = text.substring(4).trim();
-      }
-      final start = text.indexOf('{');
-      if (start < 0) return null;
-      final end = text.lastIndexOf('}');
-      if (end <= start) return null;
-      final decoded = jsonDecode(text.substring(start, end + 1));
+      final decoded = jsonDecode(jsonText);
       if (decoded is! Map<String, dynamic>) return null;
-      final goal = decoded['goal'];
-      if (goal is! String || goal.trim().isEmpty) return null;
+      // A tool call is never a plan: a top-level "tool" key means
+      // the model called a tool, even when the call carries a
+      // "steps" array of strings (a confused model echoing plan
+      // fields into the call). Without this, the relaxed
+      // plain-string-steps reading would adopt such a call as a plan
+      // and the call would never execute.
+      if (decoded.containsKey('tool')) return null;
+      String? goal;
+      final rawGoal = decoded['goal'];
+      if (rawGoal is String && rawGoal.trim().isNotEmpty) {
+        goal = rawGoal.trim();
+      } else if (!relaxed) {
+        return null;
+      }
       final rawSteps = decoded['steps'];
       if (rawSteps is! List || rawSteps.isEmpty) return null;
       final steps = <AgentPlanStep>[];
       for (final raw in rawSteps) {
         if (steps.length >= maxSteps) break;
+        if (raw is String) {
+          if (!relaxed) return null;
+          if (raw.trim().isEmpty) return null;
+          var stepText = raw.trim();
+          if (stepText.length > maxStepChars) {
+            stepText = '${stepText.substring(0, maxStepChars)}…';
+          }
+          steps.add(AgentPlanStep(stepText));
+          continue;
+        }
         if (raw is! Map) return null;
         final title = raw['title'];
         if (title is! String || title.trim().isEmpty) return null;
@@ -240,10 +322,227 @@ class AgentPlan {
         ));
       }
       if (steps.isEmpty) return null;
-      return AgentPlan(steps, goal: goal.trim());
+      return AgentPlan(steps, goal: goal);
     } catch (_) {
       return null;
     }
+  }
+
+  /// Strict decode first, then the relaxed readings. A plan that
+  /// parses strictly is never re-read loosely.
+  static AgentPlan? _decodeAny(String jsonText) =>
+      _decodePlan(jsonText) ?? _decodePlan(jsonText, relaxed: true);
+
+  /// True when [text] visibly tried to be a JSON plan: it holds a
+  /// `steps` key — double-quoted, single-quoted or bare. The repair
+  /// path only runs on such text; a tool call or plain prose never
+  /// gets repaired.
+  static bool _looksLikeJsonPlan(String text) =>
+      RegExp(r'''["']?steps["']?\s*:''').hasMatch(text);
+
+  /// Splits [text] into string literals and the JSON structure
+  /// between them, applying [onPart] to each part: string parts
+  /// arrive with their quote (`"` or `'`), structure parts with a
+  /// null quote. A single quote only opens a string after `{`, `[`,
+  /// `:` or `,` (or at the start), so an apostrophe in prose or
+  /// inside a double-quoted string never starts one. Backslash
+  /// escapes stay with their string. An unterminated string is
+  /// returned as a string part; the decode decides it.
+  static String _mapJsonParts(
+    String text,
+    String Function(String part, bool isString, String? quote) onPart,
+  ) {
+    final out = StringBuffer();
+    final buf = StringBuffer();
+    String? quote;
+    var i = 0;
+    void flush(bool isString) {
+      if (buf.isEmpty) return;
+      out.write(onPart(buf.toString(), isString, isString ? quote : null));
+      buf.clear();
+    }
+
+    while (i < text.length) {
+      final c = text[i];
+      if (quote == null) {
+        if (c == '"') {
+          flush(false);
+          quote = '"';
+          buf.write(c);
+          i++;
+        } else if (c == "'" && _singleQuoteOpens(text, i)) {
+          flush(false);
+          quote = "'";
+          buf.write(c);
+          i++;
+        } else {
+          buf.write(c);
+          i++;
+        }
+      } else {
+        buf.write(c);
+        if (c == '\\' && i + 1 < text.length) {
+          buf.write(text[i + 1]);
+          i += 2;
+        } else if (c == quote) {
+          i++;
+          flush(true);
+          quote = null;
+        } else {
+          i++;
+        }
+      }
+    }
+    flush(quote != null);
+    return out.toString();
+  }
+
+  /// True when the `'` at [index] opens a single-quoted string:
+  /// the previous non-whitespace character is `{`, `[`, `:` or
+  /// `,`, or there is none (start of text). A `'` between letters
+  /// is a contraction, not a delimiter.
+  static bool _singleQuoteOpens(String text, int index) {
+    for (var j = index - 1; j >= 0; j--) {
+      final c = text[j];
+      if (c == ' ' || c == '\n' || c == '\r' || c == '\t') continue;
+      return c == '{' || c == '[' || c == ':' || c == ',';
+    }
+    return true;
+  }
+
+  /// Repair (a): drops commas directly before `}` or `]` — the
+  /// trailing-comma slip. String-aware: a comma inside a title is
+  /// never touched.
+  static String _removeTrailingCommas(String text) => _mapJsonParts(
+        text,
+        (part, isString, _) => isString
+            ? part
+            : part.replaceAllMapped(
+                RegExp(r',\s*([}\]])'), (m) => m[1]!),
+      );
+
+  /// Repair (b): converts single-quoted strings to double-quoted
+  /// ones. A `"` inside becomes `\"`, an escaped apostrophe `\'`
+  /// becomes a plain `'`, and raw control characters are escaped —
+  /// so the converted string is valid JSON. Double-quoted strings
+  /// and structure pass through untouched, so an apostrophe inside
+  /// an already double-quoted title is never touched. An
+  /// unterminated single-quoted string is left alone; the decode
+  /// rejects it.
+  static String _singleToDoubleQuotes(String text) => _mapJsonParts(
+        text,
+        (part, isString, quote) {
+          if (!isString || quote != "'") return part;
+          if (part.length < 2 || !part.endsWith("'")) return part;
+          final inner = part.substring(1, part.length - 1);
+          final out = StringBuffer()..write('"');
+          var i = 0;
+          while (i < inner.length) {
+            final c = inner[i];
+            if (c == '\\' && i + 1 < inner.length) {
+              final next = inner[i + 1];
+              if (next == "'") {
+                out.write("'");
+              } else if (next == '"') {
+                out.write('\\"');
+              } else {
+                out.write(c);
+                out.write(next);
+              }
+              i += 2;
+            } else if (c == '"') {
+              out.write('\\"');
+              i++;
+            } else if (c == '\n') {
+              out.write(r'\n');
+              i++;
+            } else if (c == '\r') {
+              out.write(r'\r');
+              i++;
+            } else if (c == '\t') {
+              out.write(r'\t');
+              i++;
+            } else {
+              out.write(c);
+              i++;
+            }
+          }
+          out.write('"');
+          return out.toString();
+        },
+      );
+
+  /// Repair (c): quotes bare object keys (`{goal: "g"}` →
+  /// `{"goal": "g"}`). String-aware: a `{word:` inside a title is
+  /// never touched.
+  static String _quoteUnquotedKeys(String text) => _mapJsonParts(
+        text,
+        (part, isString, _) => isString
+            ? part
+            : part.replaceAllMapped(
+                RegExp(r'([\{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:'),
+                (m) => '${m[1]}"${m[2]}":',
+              ),
+      );
+
+  /// Repair (d): appends the closers needed to balance the JSON —
+  /// a missing final `}` or `]}`. Only when the steps array itself
+  /// is complete: the scan must end with just the root object open
+  /// (its steps array already closed — trailing prose after the
+  /// array is dropped) or with the root plus the steps array open
+  /// and every step object closed. A step cut off mid-object or
+  /// mid-string, a stray or mismatched closer, or an already
+  /// balanced text returns null: that is a cut-off plan, and the
+  /// caller's cut-off retry owns it.
+  static String? _balanceBrackets(String text) {
+    final stack = <String>[];
+    var inString = false;
+    var lastJsonEnd = 0;
+    var stepsCloseEnd = 0;
+    for (var i = 0; i < text.length; i++) {
+      final c = text[i];
+      if (inString) {
+        if (c == '\\') {
+          i++;
+          continue;
+        }
+        if (c == '"') {
+          inString = false;
+          lastJsonEnd = i + 1;
+        }
+        continue;
+      }
+      if (c == '"') {
+        inString = true;
+        continue;
+      }
+      if (c == '{' || c == '[') {
+        stack.add(c);
+        lastJsonEnd = i + 1;
+      } else if (c == '}' || c == ']') {
+        if (stack.isEmpty) return null;
+        final open = stack.removeLast();
+        if ((c == '}' && open != '{') || (c == ']' && open != '[')) {
+          return null;
+        }
+        if (c == ']' && stack.length == 1 && stack[0] == '{') {
+          stepsCloseEnd = i + 1;
+        }
+        lastJsonEnd = i + 1;
+      } else if (c == ',' || c == ':') {
+        lastJsonEnd = i + 1;
+      }
+    }
+    if (inString) return null;
+    if (stack.isEmpty) return null;
+    if (stack.length == 1 && stack[0] == '{') {
+      if (stepsCloseEnd == 0) return null;
+      return '${text.substring(0, stepsCloseEnd)}}';
+    }
+    if (stack.length == 2 && stack[0] == '{' && stack[1] == '[') {
+      return '${text.substring(0, lastJsonEnd)}]}';
+    }
+    return null;
   }
 
   /// Deterministic check: did this tool result fail? Every tool in

@@ -253,15 +253,18 @@ void main() {
       expect(plan!.steps.length, 2);
     });
 
-    test('missing goal rejects the plan', () {
-      expect(
-          AgentPlan.tryParseJson(
-              '{"steps": [{"title": "a"}, {"title": "b"}]}'),
-          isNull);
-      expect(
-          AgentPlan.tryParseJson(
-              '{"goal": "  ", "steps": [{"title": "a"}, {"title": "b"}]}'),
-          isNull);
+    test('missing or empty goal is accepted with a null goal', () {
+      // Repair (f): a goal-less plan with valid steps is a plan with
+      // no goal, like the text path — a goal is never invented.
+      final noGoal = AgentPlan.tryParseJson(
+          '{"steps": [{"title": "a"}, {"title": "b"}]}');
+      expect(noGoal, isNotNull);
+      expect(noGoal!.goal, isNull);
+      expect(noGoal.steps.length, 2);
+      final emptyGoal = AgentPlan.tryParseJson(
+          '{"goal": "  ", "steps": [{"title": "a"}, {"title": "b"}]}');
+      expect(emptyGoal, isNotNull);
+      expect(emptyGoal!.goal, isNull);
     });
 
     test('a one-step JSON plan is accepted (never shown raw)', () {
@@ -324,6 +327,194 @@ void main() {
       expect(plan!.steps[0].doneWhen, isNull);
       expect(plan.steps[0].toolHint, isNull);
       expect(plan.goal, 'g');
+    });
+  });
+
+  group('AgentPlan.tryParseJson repair', () {
+    test('(a) trailing commas before } and ] are repaired', () {
+      const reply = '{"goal": "Set up notes", "steps": ['
+          '{"title": "Create notes.md",}, '
+          '{"title": "List the files",},],}';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.goal, 'Set up notes');
+      expect(plan.steps.length, 2);
+      expect(plan.steps[0].text, 'Create notes.md');
+      expect(plan.steps[1].text, 'List the files');
+    });
+
+    test('(a) a comma inside a title is never touched', () {
+      const reply = '{"goal": "g", "steps": ['
+          '{"title": "Pick a, b, or c"}, {"title": "Done"}]}';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps[0].text, 'Pick a, b, or c');
+    });
+
+    test('(b) single-quoted strings become double-quoted', () {
+      const reply = "{'goal': 'Set up notes', 'steps': ["
+          "{'title': 'Create notes.md', 'doneWhen': 'notes.md exists', "
+          "'toolHint': 'guestWrite'}, {'title': 'List the files'}]}";
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.goal, 'Set up notes');
+      expect(plan.steps.length, 2);
+      expect(plan.steps[0].text, 'Create notes.md');
+      expect(plan.steps[0].doneWhen, 'notes.md exists');
+      expect(plan.steps[0].toolHint, 'guestWrite');
+    });
+
+    test('(b) an apostrophe inside a double-quoted title is kept', () {
+      const reply = '{"goal": "g", "steps": ['
+          '{"title": "Check it\'s done"}, {"title": "Done"}]}';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps[0].text, "Check it's done");
+    });
+
+    test('(b) an escaped apostrophe inside single quotes is kept', () {
+      const reply = "{'goal': 'g', 'steps': ["
+          "{'title': 'Check it\\'s done'}, {'title': 'Done'}]}";
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps[0].text, "Check it's done");
+    });
+
+    test('(c) unquoted keys are quoted', () {
+      const reply = '{goal: "Set up notes", steps: ['
+          '{title: "Create notes.md", toolHint: "guestWrite"}, '
+          '{title: "List the files"}]}';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.goal, 'Set up notes');
+      expect(plan.steps[0].text, 'Create notes.md');
+      expect(plan.steps[0].toolHint, 'guestWrite');
+    });
+
+    test('(c) a {word: inside a title is never touched', () {
+      const reply = '{"goal": "g", "steps": ['
+          '{"title": "Use {a: b} syntax"}, {"title": "Done"}]}';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps[0].text, 'Use {a: b} syntax');
+    });
+
+    test('(d) a missing final } is appended', () {
+      const reply = '{"goal": "g", "steps": ['
+          '{"title": "Create notes.md"}, {"title": "List the files"}]';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps.length, 2);
+    });
+
+    test('(d) missing ]} are appended, trailing prose dropped', () {
+      const reply = '{"goal": "g", "steps": ['
+          '{"title": "Create notes.md"}, {"title": "List the files"}'
+          '\nLet me know if that works.';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps.length, 2);
+    });
+
+    test('(d) cut off mid-step returns null, never a partial plan', () {
+      expect(
+          AgentPlan.tryParseJson('{"goal": "g", "steps": ['
+              '{"title": "Create notes.md"}, {"title": "List the fi'),
+          isNull);
+    });
+
+    test('(d) cut off mid-string returns null', () {
+      expect(
+          AgentPlan.tryParseJson('{"goal": "g", "steps": ['
+              '{"title": "Create notes.md"}, {"title": "List the '),
+          isNull);
+    });
+
+    test('(e) steps as plain strings become step titles', () {
+      const reply = '{"goal": "Set up notes", "steps": ['
+          '"Create notes.md", "List the files"]}';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.goal, 'Set up notes');
+      expect(plan.steps.length, 2);
+      expect(plan.steps[0].text, 'Create notes.md');
+      expect(plan.steps[1].text, 'List the files');
+      expect(plan.steps[0].doneWhen, isNull);
+      expect(plan.steps[0].toolHint, isNull);
+    });
+
+    test('(e) a non-string, non-map step still rejects the plan', () {
+      expect(
+          AgentPlan.tryParseJson('{"goal": "g", "steps": ['
+              '"Create notes.md", 42]}'),
+          isNull);
+    });
+
+    test('(f) a missing goal is accepted with a null goal', () {
+      final plan = AgentPlan.tryParseJson(
+          '{"steps": [{"title": "a"}, {"title": "b"}]}');
+      expect(plan, isNotNull);
+      expect(plan!.goal, isNull);
+      expect(plan.steps.length, 2);
+    });
+
+    test('a step map without a title still rejects the plan', () {
+      expect(
+          AgentPlan.tryParseJson('{"goal": "g", "steps": ['
+              '"ok", {"doneWhen": "nothing"}]}'),
+          isNull);
+    });
+
+    test('a tool call carrying a "steps" array is never a plan', () {
+      // A confused model echoing plan fields into a tool call must
+      // still execute as a call: the relaxed plain-string-steps
+      // reading must not adopt it as a plan.
+      expect(
+          AgentPlan.tryParseJson('{"tool":"guestWriteDocx",'
+              '"path":"notes.docx","title":"T",'
+              '"paragraphs":["Short report."],'
+              '"steps":["Read the file","Write the report"]}'),
+          isNull);
+    });
+
+    test('garbage text with no steps still returns null', () {
+      expect(AgentPlan.tryParseJson('just some words { and }'), isNull);
+      expect(AgentPlan.tryParseJson('{"tool":"guestList"}'), isNull);
+      expect(
+          AgentPlan.tryParseJson(
+              '{"goal": "g", "steps": "not a list"}'),
+          isNull);
+    });
+
+    test('combined garble: single quotes + trailing comma + '
+        'missing closer', () {
+      const reply = "{'goal': 'Set up notes', 'steps': ["
+          "{'title': 'Create notes.md',}, {'title': 'List the files',},]";
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.goal, 'Set up notes');
+      expect(plan.steps.length, 2);
+      expect(plan.steps[0].text, 'Create notes.md');
+    });
+
+    test('a repaired plan keeps its tool hints exactly', () {
+      const reply = '{"goal": "Edit the file", "steps": ['
+          '{"title": "Open the file", "toolHint": "guestRead",}, '
+          '{"title": "Write the report", "toolHint": "guestWriteDocx",},],}';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.steps[0].toolHint, 'guestRead');
+      expect(plan.steps[1].toolHint, 'guestWriteDocx');
+      expect(plan.unknownToolNames(), isEmpty);
+    });
+
+    test('a repaired plan still flags an invented tool hint', () {
+      const reply = '{"goal": "Edit the file", "steps": ['
+          '{"title": "Open the file", "toolHint": "Word",}, '
+          '{"title": "Write the report", "toolHint": "guestWriteDocx",},],}';
+      final plan = AgentPlan.tryParseJson(reply);
+      expect(plan, isNotNull);
+      expect(plan!.unknownToolNames(), ['Word']);
     });
   });
 
