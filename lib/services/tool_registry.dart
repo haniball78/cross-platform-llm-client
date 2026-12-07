@@ -153,7 +153,10 @@ class ToolRegistry {
     ),
     ToolDefinition(
       name: 'tap',
-      description: 'tap at dp coordinates',
+      description: 'tap at dp coordinates; call dumpScreen first, then '
+          'tap the CENTER of the target\'s [left,top,right,bottom] '
+          'bounds: x=(left+right)/2, y=(top+bottom)/2 — never guess '
+          'coordinates, never tap without them',
       example: '{"tool":"tap","x":120,"y":300}',
       requiredArgs: ['x', 'y'],
       keywords: ['screen'],
@@ -161,7 +164,8 @@ class ToolRegistry {
     ),
     ToolDefinition(
       name: 'clickText',
-      description: 'tap the item with this text',
+      description: 'tap the item with this exact text from dumpScreen; '
+          'prefer this over tap when the item has text',
       example: '{"tool":"clickText","text":"Settings"}',
       requiredArgs: ['text'],
       keywords: ['screen'],
@@ -201,7 +205,9 @@ class ToolRegistry {
     ToolDefinition(
       name: 'dumpScreen',
       description: 'lists visible texts with dp bounds '
-          '(* = clickable); use it first when you need to see the screen',
+          '(* = clickable); use it first when you need to see the screen '
+          '— tap the center of an item\'s [left,top,right,bottom] bounds, '
+          'or clickText its exact text',
       example: '{"tool":"dumpScreen"}',
       keywords: ['screen'],
       need: ToolNeed.accessibility,

@@ -3562,7 +3562,11 @@ class AgentService extends GetxService {
         case 'tap':
           final x = (call['x'] as num?)?.toDouble();
           final y = (call['y'] as num?)?.toDouble();
-          if (x == null || y == null) return 'tap failed: x and y are required';
+          if (x == null || y == null) {
+            return 'tap failed: x and y are required — call dumpScreen '
+                'first, take the [left,top,right,bottom] bounds of the '
+                'item, and tap their center';
+          }
           final ok = await _callBool('agentTap', {'x': x, 'y': y});
           if (!ok) return 'tap failed';
           // The tap may have opened another app: record the screen
@@ -3575,7 +3579,8 @@ class AgentService extends GetxService {
           final x2 = (call['x2'] as num?)?.toDouble();
           final y2 = (call['y2'] as num?)?.toDouble();
           if (x1 == null || y1 == null || x2 == null || y2 == null) {
-            return 'swipe failed: x1, y1, x2, y2 are required';
+            return 'swipe failed: x1, y1, x2, y2 are required — call '
+                'dumpScreen first and use the centers of the items\' bounds';
           }
           final ok = await _callBool(
             'agentSwipe',
@@ -3586,7 +3591,10 @@ class AgentService extends GetxService {
           return 'swiped ($x1,$y1) → ($x2,$y2)';
         case 'clickText':
           final text = '${call['text'] ?? ''}';
-          if (text.isEmpty) return 'clickText failed: text is required';
+          if (text.isEmpty) {
+            return 'clickText failed: text is required — call dumpScreen '
+                'first and use the item\'s exact text';
+          }
           final ok = await _callBool('agentClickText', {'text': text});
           if (!ok) return 'nothing matching "$text" found';
           await _notePhoneForeground();
