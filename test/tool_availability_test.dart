@@ -602,4 +602,31 @@ void main() {
     });
   });
 
+  group('AgentService.cloudReplyLogLine — cloud turn in the log', () {
+    test('records provider, model and reply length, never content', () {
+      // 2026-12-07 (test #16): a Groq turn left no entry in
+      // app-log.txt at all — the local path logs its stream, the
+      // cloud path logged nothing.
+      expect(
+        AgentService.cloudReplyLogLine(
+          'groq',
+          'openai/gpt-oss-120b',
+          '2 + 2 = 4.',
+        ),
+        '[Inference] Cloud reply - groq / openai/gpt-oss-120b, 10 chars',
+      );
+    });
+
+    test('counts chars of the reply as given', () {
+      expect(
+        AgentService.cloudReplyLogLine('groq', 'openai/gpt-oss-120b', ''),
+        '[Inference] Cloud reply - groq / openai/gpt-oss-120b, 0 chars',
+      );
+      expect(
+        AgentService.cloudReplyLogLine('mistral', 'mistral-small-latest', 'ok'),
+        '[Inference] Cloud reply - mistral / mistral-small-latest, 2 chars',
+      );
+    });
+  });
+
 }

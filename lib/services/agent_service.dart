@@ -2254,7 +2254,7 @@ class AgentService extends GetxService {
     final needsPrompt = last == null ||
         last['role'] != 'user' ||
         last['content'] != safePrompt;
-    return cloud.sendMessageAs(
+    final reply = await cloud.sendMessageAs(
       provider,
       messages: [
         {'role': 'system', 'content': safeSystem},
@@ -2264,6 +2264,16 @@ class AgentService extends GetxService {
       maxTokens: maxTokens,
       imageBase64: imageBase64,
     );
+    // A successful cloud reply leaves a line in app-log.txt, the way
+    // the local path logs '[Inference] LiteRT-LM stream done' — the
+    // cloud path logged nothing at all (device proof 2026-12-07: a
+    // Groq turn left no entry). An 'ERROR' reply is not logged here:
+    // the loop's ERROR branch already logs it. An empty reply is not
+    // a reply (e.g. a provider returning no candidates).
+    if (reply.isNotEmpty && !reply.startsWith('ERROR')) {
+      _logCloudReply(provider, reply);
+    }
+    return reply;
   }
 
   /// Phase 6 — complex-plan escalation for the round-1 plan probe,
@@ -5021,6 +5031,28 @@ class AgentService extends GetxService {
   void _logToolCall(String name, Map<String, dynamic> call) {
     if (!Get.isRegistered<AppLogService>()) return;
     Get.find<AppLogService>().info(toolCallLogLine(name, call));
+  }
+
+  /// One successful cloud reply as a single app-log line, so a later
+  /// retest can tell a cloud turn from a local one from the log alone:
+  /// the local path logs '[Inference] LiteRT-LM stream done - N chunks'
+  /// and the cloud path logged nothing at all (device proof 2026-12-07:
+  /// a Groq turn left no entry in app-log.txt). Provider + model +
+  /// reply length in chars only — never the reply content, never a key.
+  /// Pure, so tests can assert the format. Successes only: an 'ERROR'
+  /// reply never reaches here (the loop's ERROR branch logs it).
+  static String cloudReplyLogLine(String provider, String model, String reply) {
+    return '[Inference] Cloud reply - $provider / $model, ${reply.length} chars';
+  }
+
+  /// Logs one successful cloud reply to app-log (see [cloudReplyLogLine]).
+  /// No-op when the log service is not registered (tests).
+  void _logCloudReply(String provider, String reply) {
+    if (!Get.isRegistered<AppLogService>()) return;
+    final model = Get.isRegistered<HiveService>()
+        ? CloudService.modelNameForProvider(provider, Get.find<HiveService>())
+        : '';
+    Get.find<AppLogService>().info(cloudReplyLogLine(provider, model, reply));
   }
 
   /// Resizes a browser screenshot (PNG, 1280×800) to the vision size
