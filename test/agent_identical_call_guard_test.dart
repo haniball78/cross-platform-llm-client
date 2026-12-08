@@ -164,6 +164,34 @@ void main() {
       expect(result.finalText, isNot(contains('repeating')));
     });
 
+    test('the same call three times with other calls between them '
+        'does not trip the guard', () async {
+      // Regression 2026-12-08 (parent review of 493f6aa): the
+      // run-level guard killed legitimate re-use — dump → tap →
+      // dump → tap → dump is a normal phone session, not a loop.
+      // Consecutive counting only trips on a streak.
+      const dumpScreenCall = '{"tool":"dumpScreen"}';
+      const tapCall = '{"tool":"tap","x":100,"y":200}';
+      final (:result, :prompts) = await runLoop([
+        dumpScreenCall,
+        tapCall,
+        dumpScreenCall,
+        tapCall,
+        dumpScreenCall,
+        'Done.',
+      ], request: request);
+      expect(result.hitLimit, isFalse);
+      expect(result.finalText, contains('Done'));
+      expect(prompts.length, 6);
+      expect(result.finalText, isNot(contains('repeating')));
+      // All three dumps executed: re-use after other calls is not
+      // a loop.
+      expect(
+        'dumpScreen'.allMatches(result.toolUses.join('\n')).length,
+        3,
+      );
+    });
+
     test('repeated discovery listTools calls in plan mode trip the '
         'guard too', () async {
       const goodPlan = '{"goal": "Check the phone brightness", "steps": '

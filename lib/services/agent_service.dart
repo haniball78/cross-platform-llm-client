@@ -110,11 +110,15 @@ class AgentService extends GetxService {
   static const maxToolRounds = 20;
 
   /// Max times the identical tool call (same tool, same arguments)
-  /// may execute in one run. The first execution plus one retry:
-  /// the third identical call never runs — the run ends with an
-  /// honest note instead of looping to [maxToolRounds] (live proof
-  /// 2026-12-08, test t23: 19 identical listTools calls in one
-  /// run, the final message the raw {"tool":"listTools"} JSON).
+  /// may execute CONSECUTIVELY in one run. The first execution
+  /// plus one retry: the third consecutive identical call never
+  /// runs — the run ends with an honest note instead of looping
+  /// to [maxToolRounds] (live proof 2026-12-08, test t23: 19
+  /// identical listTools calls in one run, the final message the
+  /// raw {"tool":"listTools"} JSON). Consecutive, not per-run: a
+  /// legitimate session re-uses a call after other calls (dump →
+  /// tap → dump), and only a model stuck on one call repeats it
+  /// without anything in between.
   static const maxIdenticalCallsPerRun = 2;
 
   /// Reply budget for one tool call or a short answer: a short call
@@ -1024,13 +1028,17 @@ class AgentService extends GetxService {
     // guard before executeTool). Set when a step fails, cleared
     // when a step succeeds or a new plan is adopted.
     String? lastFailedCallJson;
-    // Identical calls executed so far in this run, keyed by
-    // canonical call JSON (see the identical-call guard before
-    // executeTool): a model stuck on one call burns every round on
-    // it. Only calls that actually execute are counted — a blocked
-    // retry or a call missing arguments never runs, so it never
-    // counts.
-    final identicalCallCounts = <String, int>{};
+    // The last executed tool call, as canonical JSON, and how many
+    // times it has repeated back-to-back (see the identical-call
+    // guard before executeTool): the guard is consecutive, not
+    // per-run — a legitimate session re-uses a call after other
+    // calls (dump → tap → dump), and only a model stuck on one
+    // call repeats it without anything in between. Only calls that
+    // actually execute count — and a call that never executes (a
+    // blocked retry, missing arguments) neither counts nor breaks
+    // the streak: the model is still stuck on the same call.
+    String? lastExecutedCallJson;
+    var consecutiveIdenticalCount = 0;
 
     for (var round = 1; round <= maxToolRounds; round++) {
       if (shouldStop?.call() == true) {
@@ -1647,8 +1655,8 @@ class AgentService extends GetxService {
           round: round,
         ));
       }
-      // Run-level identical-call guard: the third identical call
-      // in one run never executes. The step-retry guard above only
+      // Consecutive identical-call guard: the third identical call
+      // in a row never executes. The step-retry guard above only
       // covers a FAILED call repeated on its retry round, and
       // listToolsReprobed only gates the re-probe prompt — neither
       // stops a model that keeps calling the same tool with the
@@ -1656,24 +1664,31 @@ class AgentService extends GetxService {
       // test t23: 19 identical listTools calls in one run). The
       // run ends here with an honest note instead of looping to
       // the round limit and leaking the raw call as the final
-      // answer. Only calls that would actually execute count: a
-      // blocked retry or a call missing arguments never runs.
+      // answer. Consecutive, not per-run: a legitimate session
+      // re-uses a call after other calls (dump → tap → dump), and
+      // only a streak of the same call means the model is stuck.
+      // Only calls that would actually execute count — and a call
+      // that never executes (a blocked retry, missing arguments)
+      // neither counts nor breaks the streak: the model is still
+      // stuck on the same call.
       if (!repeated && missing == null) {
         final callJson = _canonicalCallJson(call);
-        final identicalCount = (identicalCallCounts[callJson] ?? 0) + 1;
-        identicalCallCounts[callJson] = identicalCount;
-        if (identicalCount > maxIdenticalCallsPerRun) {
+        consecutiveIdenticalCount = callJson == lastExecutedCallJson
+            ? consecutiveIdenticalCount + 1
+            : 1;
+        lastExecutedCallJson = callJson;
+        if (consecutiveIdenticalCount > maxIdenticalCallsPerRun) {
           _recordAgentEvent(AgentEvent(
             kind: AgentEventKind.error,
             text: 'Repeated the identical tool call $name '
-                '$identicalCount times in one run',
+                '$consecutiveIdenticalCount times in a row',
             details: _head(replyText, rawReplyLogMaxChars),
             tool: name,
             round: round,
           ));
           _logToolFailure(
             'Repeated the identical tool call $name '
-            '$identicalCount times in one run',
+            '$consecutiveIdenticalCount times in a row',
             details: _tail(callJson),
           );
           finalText = 'I kept repeating the same tool call ($name) '
