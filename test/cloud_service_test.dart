@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:hive/hive.dart';
+import 'package:http/http.dart' as http;
 import 'package:privatelm/core/constants.dart';
 import 'package:privatelm/services/app_log_service.dart';
 import 'package:privatelm/services/cloud_service.dart';
@@ -59,6 +60,7 @@ void main() {
 
   tearDown(() async {
     CloudService.streamIdleTimeout = const Duration(seconds: 60);
+    CloudService.rateLimitRetryDelay = const Duration(seconds: 2);
     await server.close(force: true);
     Get.reset();
     await Hive.deleteFromDisk();
@@ -487,5 +489,96 @@ void main() {
         expect(lastRequestBody!.containsKey('tool_choice'), isFalse);
       });
     }
+  });
+  group('rate-limit retry (429)', () {
+    Future<String> sendNonStreaming() => cloud.sendMessageAs(
+          'custom',
+          messages: [
+            {'role': 'user', 'content': 'hi'}
+          ],
+        );
+
+    test('429 then 200 returns the reply and posts twice', () async {
+      CloudService.rateLimitRetryDelay = Duration.zero;
+      var requests = 0;
+      respond = (req, res) async {
+        requests++;
+        res.headers.contentType = ContentType.json;
+        if (requests == 1) {
+          res.statusCode = 429;
+          res.write(jsonEncode({
+            'error': {'message': 'Rate limit reached for model'}
+          }));
+        } else {
+          res.write(jsonEncode({
+            'choices': [
+              {
+                'message': {'content': 'recovered'}
+              }
+            ]
+          }));
+        }
+        await res.close();
+      };
+      expect(await sendNonStreaming(), 'recovered');
+      expect(requests, 2);
+      expect(lastRequestBody, isNotNull);
+    });
+
+    test('two 429s in a row return the honest error, no second retry',
+        () async {
+      CloudService.rateLimitRetryDelay = Duration.zero;
+      var requests = 0;
+      respond = (req, res) async {
+        requests++;
+        res.statusCode = 429;
+        res.headers.contentType = ContentType.json;
+        res.write(jsonEncode({
+          'error': {'message': 'Rate limit reached for model'}
+        }));
+        await res.close();
+      };
+      final result = await sendNonStreaming();
+      expect(result, contains('429'));
+      expect(result, startsWith('ERROR:'));
+      expect(requests, 2);
+    });
+
+    test('a 500 is not retried', () async {
+      var requests = 0;
+      respond = (req, res) async {
+        requests++;
+        res.statusCode = 500;
+        res.headers.contentType = ContentType.json;
+        res.write('internal error');
+        await res.close();
+      };
+      final result = await sendNonStreaming();
+      expect(result, contains('500'));
+      expect(requests, 1);
+    });
+
+    test('retryDelayFor429 honors Retry-After and clamps it', () {
+      CloudService.rateLimitRetryDelay = const Duration(seconds: 2);
+      expect(
+        CloudService.retryDelayFor429(
+            http.Response('', 429, headers: {'retry-after': '5'})),
+        const Duration(seconds: 5),
+      );
+      expect(
+        CloudService.retryDelayFor429(
+            http.Response('', 429, headers: {'retry-after': '120'})),
+        const Duration(seconds: 30),
+      );
+      expect(
+        CloudService.retryDelayFor429(
+            http.Response('', 429, headers: {'retry-after': 'garbage'})),
+        const Duration(seconds: 2),
+      );
+      expect(
+        CloudService.retryDelayFor429(http.Response('', 429)),
+        const Duration(seconds: 2),
+      );
+    });
   });
 }

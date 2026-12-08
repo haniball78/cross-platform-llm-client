@@ -202,6 +202,30 @@ class CloudService extends GetxService {
   /// Max gap between streamed chunks. Not const so tests can shorten it.
   static Duration streamIdleTimeout = const Duration(seconds: 60);
 
+  /// Delay before the single retry after a 429, when the response
+  /// carries no usable Retry-After header. Not const so tests can
+  /// shorten it (same precedent as [streamIdleTimeout]).
+  static Duration rateLimitRetryDelay = const Duration(seconds: 2);
+
+  /// Max wait honoring a Retry-After header, so a pathological header
+  /// cannot stall the chat.
+  static const _rateLimitRetryMaxWait = Duration(seconds: 30);
+
+  /// The wait before retrying a 429: the response's Retry-After
+  /// (seconds), clamped to [_rateLimitRetryMaxWait], or
+  /// [rateLimitRetryDelay] when the header is absent or invalid.
+  static Duration retryDelayFor429(http.Response response) {
+    final raw = response.headers['retry-after'];
+    if (raw != null) {
+      final seconds = int.tryParse(raw.trim());
+      if (seconds != null && seconds >= 0) {
+        final wait = Duration(seconds: seconds);
+        return wait <= _rateLimitRetryMaxWait ? wait : _rateLimitRetryMaxWait;
+      }
+    }
+    return rateLimitRetryDelay;
+  }
+
   /// Test-only endpoint overrides (provider id → full endpoint URL),
   /// so unit tests can point a fixed-endpoint provider at a local fake
   /// server. Production code never sets it. Same precedent as
@@ -213,9 +237,26 @@ class CloudService extends GetxService {
   static String _endpointFor(String provider, String defaultEndpoint) =>
       testEndpointOverrides[provider] ?? defaultEndpoint;
 
+  /// Shared non-streaming POST for every cloud sender. A 429 means the
+  /// request was rejected (rate limit), not processed, so it is safe to
+  /// retry once after a short backoff — a TPM quota resets within the
+  /// minute, so the retry usually succeeds where the first attempt hit
+  /// the limit. Never more than one retry: a second 429 is reported
+  /// honestly by the caller.
   Future<http.Response> _post(Uri url,
-          {Map<String, String>? headers, Object? body}) =>
-      http.post(url, headers: headers, body: body).timeout(_responseTimeout);
+      {Map<String, String>? headers, Object? body}) async {
+    final first = await http
+        .post(url, headers: headers, body: body)
+        .timeout(_responseTimeout);
+    if (first.statusCode != 429) return first;
+    final wait = retryDelayFor429(first);
+    Get.find<AppLogService>().warning(
+        'Cloud API rate-limited (429), retrying once after ${wait.inSeconds}s');
+    await Future.delayed(wait);
+    return http
+        .post(url, headers: headers, body: body)
+        .timeout(_responseTimeout);
+  }
 
   /// Aborts the streaming response in progress, if any. Closing the client
   /// drops the connection, so the provider stops generating (and billing).
