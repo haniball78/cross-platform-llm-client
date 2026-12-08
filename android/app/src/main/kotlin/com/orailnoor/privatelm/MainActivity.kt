@@ -303,7 +303,16 @@ class MainActivity : FlutterActivity() {
                 val connectPort =
                     (call.argument<Any>("connectPort") as? Number)?.toInt() ?: 0
                 thread {
-                    val output = AdbWireless.shell(this, command, connectPort)
+                    // A throwable escaping this raw thread would kill the
+                    // whole process (Adjacent crash logs from 2026-12-08
+                    // prove it). Convert any Throwable — Exception or
+                    // Error — into a result the model can read.
+                    val output = try {
+                        AdbWireless.shell(this, command, connectPort)
+                    } catch (t: Throwable) {
+                        "error: wireless shell failed (" +
+                            (t.message ?: t.toString()) + ")"
+                    }
                     mainHandler.post { result.success(output) }
                 }
                 return@setMethodCallHandler
@@ -312,7 +321,14 @@ class MainActivity : FlutterActivity() {
                 val port = (call.argument<Any>("port") as? Number)?.toInt() ?: 0
                 val code = call.argument<String>("code").orEmpty()
                 thread {
-                    val output = AdbWireless.pair(this, port, code)
+                    // Same guard as agentWirelessShell: never let a
+                    // throwable from the pairing call kill the app.
+                    val output = try {
+                        AdbWireless.pair(this, port, code)
+                    } catch (t: Throwable) {
+                        "error: wireless pairing failed (" +
+                            (t.message ?: t.toString()) + ")"
+                    }
                     mainHandler.post { result.success(output) }
                 }
                 return@setMethodCallHandler

@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -71,7 +72,13 @@ object AdbWireless {
                 .apply()
             "Paired with this phone. " +
                 "The chat model can now run shell commands as the shell user."
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Any throwable — an Exception or an Error such as
+            // NoClassDefFoundError/OutOfMemoryError — must become a
+            // result string, not an uncaught crash on the caller's
+            // thread (an uncaught throwable on a plain thread kills
+            // the whole app). Live proof that this matters: the app
+            // died twice on 2026-12-08 while running a wireless tool.
             "error: " + (e.message ?: e.toString())
         }
     }
@@ -123,7 +130,10 @@ object AdbWireless {
             } else {
                 out
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Same guard as pair(): a Throwable from Kadb (an Error
+            // included) is returned as a result instead of escaping
+            // the caller's thread and killing the process.
             "error: wireless shell could not connect (" +
                 (e.message ?: e.toString()) +
                 ") — pairing is still saved; if this keeps failing, " +
@@ -207,22 +217,41 @@ object AdbWireless {
         }
         val latch = CountDownLatch(1)
         val found = AtomicReference<Int?>(null)
-        val resolveListener = object : NsdManager.ResolveListener {
-            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                latch.countDown()
-            }
-
-            override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                if (serviceInfo.port > 0) {
-                    found.set(serviceInfo.port)
-                }
-                latch.countDown()
-            }
-        }
+        // Android refuses to reuse one ResolveListener for a second
+        // resolve ("listener already in use"), and onServiceFound runs
+        // on the system's ConnectivityThread, so that exception cannot
+        // be caught by our own thread — it killed the whole app twice
+        // (live crash 2026-12-08 03:38:05 and 03:48:16, stack:
+        // AdbWireless$discoverConnectPort$discoveryListener$1
+        // .onServiceFound(AdbWireless.kt:225)). Resolve one service at
+        // a time with a fresh listener, and keep the call itself inside
+        // a guard.
+        val resolving = AtomicBoolean(false)
         val discoveryListener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {}
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                nsd.resolveService(serviceInfo, resolveListener)
+                if (found.get() != null) return
+                if (!resolving.compareAndSet(false, true)) return
+                val resolveListener = object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        // Let a later discovered service try; the latch
+                        // still times out if none succeeds.
+                        resolving.set(false)
+                    }
+
+                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                        if (serviceInfo.port > 0) {
+                            found.compareAndSet(null, serviceInfo.port)
+                            latch.countDown()
+                        }
+                        resolving.set(false)
+                    }
+                }
+                try {
+                    nsd.resolveService(serviceInfo, resolveListener)
+                } catch (_: Exception) {
+                    resolving.set(false)
+                }
             }
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
             override fun onDiscoveryStopped(serviceType: String) {}
