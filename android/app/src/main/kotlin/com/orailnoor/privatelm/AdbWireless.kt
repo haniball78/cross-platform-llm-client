@@ -120,15 +120,53 @@ object AdbWireless {
         }
         return try {
             loadOrCreateIdentity(context.applicationContext)
-            val port = resolveConnectEndpoint(context, connectPortHint)
-            val response = Kadb.create(LOOPBACK, port, CONNECT_TIMEOUT_MS, SHELL_TIMEOUT_MS)
-                .use { adb -> adb.shell(command) }
-            prefs.edit().putInt(PREF_CONNECT_PORT, port).apply()
-            val out = formatShellResult(response)
-            if (out.length > MAX_OUTPUT_CHARS) {
-                out.substring(0, MAX_OUTPUT_CHARS) + "\n[output truncated]"
+            // A ghost mDNS advertisement can outlive the port change
+            // that created it (live proof 2026-12-08: _adb-tls-connect
+            // advertised BOTH 36705, stale, and 42655, live, for this
+            // phone, so discovery returned the dead port first).
+            // Try every candidate in turn — discovered, last working,
+            // Server-view hint — and re-discover past the ports that
+            // refused, instead of failing on the first refusal.
+            val tried = mutableListOf<Int>()
+            var lastError: String? = null
+            var result: String? = null
+            for (round in 1..3) {
+                val candidates = connectCandidates(
+                    context, connectPortHint, tried.toSet()
+                )
+                if (candidates.isEmpty()) break
+                for (port in candidates) {
+                    tried += port
+                    try {
+                        val response = Kadb.create(
+                            LOOPBACK, port, CONNECT_TIMEOUT_MS, SHELL_TIMEOUT_MS
+                        ).use { adb -> adb.shell(command) }
+                        prefs.edit().putInt(PREF_CONNECT_PORT, port).apply()
+                        val out = formatShellResult(response)
+                        result = if (out.length > MAX_OUTPUT_CHARS) {
+                            out.substring(0, MAX_OUTPUT_CHARS) + "\n[output truncated]"
+                        } else {
+                            out
+                        }
+                        break
+                    } catch (e: Throwable) {
+                        lastError = e.message ?: e.toString()
+                    }
+                }
+                if (result != null) break
+            }
+            result ?: if (tried.isEmpty()) {
+                "error: wireless shell could not connect (no connect " +
+                    "port known — open Developer options → Wireless " +
+                    "debugging and enter the 'IP address & Port' shown " +
+                    "there in the Server view, or keep wireless " +
+                    "debugging on so discovery can find it)"
             } else {
-                out
+                "error: wireless shell could not connect (tried ports " +
+                    tried.joinToString() + ": " +
+                    (lastError ?: "no connect port known") +
+                    ") — pairing is still saved; if this keeps " +
+                    "failing, re-pair from the Server view"
             }
         } catch (e: Throwable) {
             // Same guard as pair(): a Throwable from Kadb (an Error
@@ -183,25 +221,31 @@ object AdbWireless {
     }
 
     /**
-     * Finds the connect port: mDNS discovery of _adb-tls-connect._tcp
-     * first, then the last port that worked, then the port the user
-     * typed in the Server view. The host is always loopback:
-     * discovery only supplies the port. Throws when none of them
-     * knows it.
+     * Candidate connect ports, best first: mDNS discovery of
+     * _adb-tls-connect._tcp, then the last port that worked, then
+     * the port the user typed in the Server view. Ports in
+     * [exclude] (already tried and refused) are skipped, so a
+     * re-discovery round can find the next service. The host is
+     * always loopback: discovery only supplies the port.
      */
-    private fun resolveConnectEndpoint(context: Context, connectPortHint: Int): Int {
-        val discovered = discoverConnectPort(context)
-        if (discovered != null) return discovered
+    private fun connectCandidates(
+        context: Context,
+        connectPortHint: Int,
+        exclude: Set<Int>,
+    ): List<Int> {
+        val candidates = ArrayList<Int>()
+        discoverConnectPort(context, exclude)?.let { candidates += it }
         val savedPort = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getInt(PREF_CONNECT_PORT, 0)
-        if (savedPort > 0) return savedPort
-        if (connectPortHint > 0) return connectPortHint
-        throw IllegalStateException("no connect port known — open Developer options " +
-            "→ Wireless debugging and enter the 'IP address & Port' shown there " +
-            "in the Server view, or keep wireless debugging on so discovery can find it")
+        if (savedPort > 0) candidates += savedPort
+        if (connectPortHint > 0) candidates += connectPortHint
+        return candidates.distinct().filter { it !in exclude }
     }
 
-    private fun discoverConnectPort(context: Context): Int? {
+    private fun discoverConnectPort(
+        context: Context,
+        excludePorts: Set<Int> = emptySet(),
+    ): Int? {
         val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return null
         val wifi = context.applicationContext
             .getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -240,7 +284,15 @@ object AdbWireless {
                     }
 
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        if (serviceInfo.port > 0) {
+                        // Skip ports already tried and refused: a ghost
+                        // advertisement can outlive its port, so the
+                        // first resolved service is not always the live
+                        // one. Skipping keeps discovery running until
+                        // the timeout instead of latching onto the dead
+                        // port.
+                        if (serviceInfo.port > 0 &&
+                            serviceInfo.port !in excludePorts
+                        ) {
                             found.compareAndSet(null, serviceInfo.port)
                             latch.countDown()
                         }
