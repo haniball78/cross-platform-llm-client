@@ -558,6 +558,47 @@ void main() {
       expect(requests, 1);
     });
 
+    test('streaming 429 then 200 returns the text, no duplicate tokens',
+        () async {
+      CloudService.rateLimitRetryDelay = Duration.zero;
+      var requests = 0;
+      respond = (req, res) async {
+        requests++;
+        if (requests == 1) {
+          res.statusCode = 429;
+          res.write(jsonEncode({
+            'error': {'message': 'Rate limit reached for model'}
+          }));
+        } else {
+          res.write(_chunk('Hello '));
+          res.write(_chunk('world', finish: 'stop'));
+          res.write('data: [DONE]\n\n');
+        }
+        await res.close();
+      };
+      final tokens = <String>[];
+      expect(await send(tokens), 'Hello world');
+      expect(tokens.join(), 'Hello world');
+      expect(requests, 2);
+    });
+
+    test('streaming two 429s in a row return the honest error', () async {
+      CloudService.rateLimitRetryDelay = Duration.zero;
+      var requests = 0;
+      respond = (req, res) async {
+        requests++;
+        res.statusCode = 429;
+        res.write(jsonEncode({
+          'error': {'message': 'Rate limit reached for model'}
+        }));
+        await res.close();
+      };
+      final result = await send([]);
+      expect(result, contains('429'));
+      expect(result, startsWith('ERROR:'));
+      expect(requests, 2);
+    });
+
     test('retryDelayFor429 honors Retry-After and clamps it', () {
       CloudService.rateLimitRetryDelay = const Duration(seconds: 2);
       expect(

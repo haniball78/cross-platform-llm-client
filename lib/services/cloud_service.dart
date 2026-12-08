@@ -214,8 +214,14 @@ class CloudService extends GetxService {
   /// The wait before retrying a 429: the response's Retry-After
   /// (seconds), clamped to [_rateLimitRetryMaxWait], or
   /// [rateLimitRetryDelay] when the header is absent or invalid.
-  static Duration retryDelayFor429(http.Response response) {
-    final raw = response.headers['retry-after'];
+  static Duration retryDelayFor429(http.Response response) =>
+      retryDelayFor429Headers(response.headers);
+
+  /// Same as [retryDelayFor429] but over raw headers, so the streaming
+  /// path (which gets a [http.StreamedResponse], not a [http.Response])
+  /// can honor Retry-After too.
+  static Duration retryDelayFor429Headers(Map<String, String> headers) {
+    final raw = headers['retry-after'];
     if (raw != null) {
       final seconds = int.tryParse(raw.trim());
       if (seconds != null && seconds >= 0) {
@@ -933,30 +939,50 @@ class CloudService extends GetxService {
     Map<String, String> extraHeaders = const {},
     List<Map<String, dynamic>>? tools,
   }) async {
-    final request = http.Request('POST', Uri.parse(endpoint));
-    request.headers.addAll({
-      'Authorization': 'Bearer $_apiKey',
-      'Content-Type': 'application/json',
-      'Accept': 'text/event-stream',
-      ...extraHeaders,
-    });
-    request.body = jsonEncode(buildOpenAICompatibleBody(
-      model: _model,
-      messages: _buildOpenAICompatibleMessages(messages, imageBase64),
-      temperature: temperature ?? AppConstants.defaultTemperature,
-      maxTokens: maxTokens ?? AppConstants.defaultMaxTokens,
-      tools: tools,
-      stream: true,
-    ));
+    // Built fresh per attempt: a sent http.Request cannot be re-sent,
+    // so the 429 retry below needs a new request each time.
+    http.Request buildRequest() {
+      final request = http.Request('POST', Uri.parse(endpoint));
+      request.headers.addAll({
+        'Authorization': 'Bearer $_apiKey',
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream',
+        ...extraHeaders,
+      });
+      request.body = jsonEncode(buildOpenAICompatibleBody(
+        model: _model,
+        messages: _buildOpenAICompatibleMessages(messages, imageBase64),
+        temperature: temperature ?? AppConstants.defaultTemperature,
+        maxTokens: maxTokens ?? AppConstants.defaultMaxTokens,
+        tools: tools,
+        stream: true,
+      ));
+      return request;
+    }
 
-    final client = http.Client();
-    _activeStreamClient = client;
-    try {
-      final response = await client.send(request).timeout(_connectTimeout);
-      if (response.statusCode != 200) {
-        final body = await response.stream.bytesToString();
-        return 'ERROR: $providerLabel returned ${response.statusCode} — $body';
-      }
+    // Same single-retry rule as the non-streaming [_post]: a 429 means
+    // the request was rejected, not processed, so retrying once after
+    // the Retry-After backoff is safe. A second 429 is reported
+    // honestly. Only the pre-body status is retried — once tokens have
+    // streamed, a retry would duplicate them.
+    for (var attempt = 0;; attempt++) {
+      final client = http.Client();
+      _activeStreamClient = client;
+      try {
+        final response =
+            await client.send(buildRequest()).timeout(_connectTimeout);
+        if (response.statusCode == 429 && attempt == 0) {
+          final wait = retryDelayFor429Headers(response.headers);
+          Get.find<AppLogService>().warning(
+              'Cloud API rate-limited (429), retrying stream once after ${wait.inSeconds}s');
+          await response.stream.bytesToString();
+          await Future.delayed(wait);
+          continue;
+        }
+        if (response.statusCode != 200) {
+          final body = await response.stream.bytesToString();
+          return 'ERROR: $providerLabel returned ${response.statusCode} — $body';
+        }
 
       final buffer = StringBuffer();
       final lines = response.stream
@@ -1023,9 +1049,12 @@ class CloudService extends GetxService {
         return '$text\n\n⚠️ The response was cut off before it finished.';
       }
       return text;
-    } finally {
-      if (identical(_activeStreamClient, client)) _activeStreamClient = null;
-      client.close();
+      } finally {
+        if (identical(_activeStreamClient, client)) {
+          _activeStreamClient = null;
+        }
+        client.close();
+      }
     }
   }
 
