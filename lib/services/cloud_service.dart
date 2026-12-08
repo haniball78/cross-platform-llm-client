@@ -202,6 +202,17 @@ class CloudService extends GetxService {
   /// Max gap between streamed chunks. Not const so tests can shorten it.
   static Duration streamIdleTimeout = const Duration(seconds: 60);
 
+  /// Test-only endpoint overrides (provider id → full endpoint URL),
+  /// so unit tests can point a fixed-endpoint provider at a local fake
+  /// server. Production code never sets it. Same precedent as
+  /// [streamIdleTimeout] above.
+  static final Map<String, String> testEndpointOverrides = {};
+
+  /// The endpoint for a fixed-endpoint provider, honoring the
+  /// test-only override above.
+  static String _endpointFor(String provider, String defaultEndpoint) =>
+      testEndpointOverrides[provider] ?? defaultEndpoint;
+
   Future<http.Response> _post(Uri url,
           {Map<String, String>? headers, Object? body}) =>
       http.post(url, headers: headers, body: body).timeout(_responseTimeout);
@@ -252,12 +263,14 @@ class CloudService extends GetxService {
           return await _sendGoogle(
               messages, imageBase64, temperature, maxTokens);
         case 'kimi':
-          return await _sendKimi(messages, imageBase64, temperature, maxTokens);
+          return await _sendKimi(messages, imageBase64, temperature, maxTokens,
+              tools: tools);
         case 'stability':
           return await _sendStability(messages);
         case 'nvidia':
           return await _sendNvidia(
-              messages, imageBase64, temperature, maxTokens);
+              messages, imageBase64, temperature, maxTokens,
+              tools: tools);
         case 'openrouter':
           return await _sendOpenRouter(
               messages, imageBase64, temperature, maxTokens,
@@ -284,7 +297,8 @@ class CloudService extends GetxService {
               tools: tools);
         default:
           return await _sendOpenAI(
-              messages, imageBase64, temperature, maxTokens);
+              messages, imageBase64, temperature, maxTokens,
+              tools: tools);
       }
     } on TimeoutException {
       Get.find<AppLogService>().warning('Cloud API request timed out');
@@ -374,8 +388,9 @@ class CloudService extends GetxService {
     List<Map<String, String>> messages,
     String? imageBase64,
     double? temperature,
-    int? maxTokens,
-  ) async {
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) async {
     final apiMessages = <Map<String, dynamic>>[];
 
     for (final msg in messages) {
@@ -398,17 +413,18 @@ class CloudService extends GetxService {
     }
 
     final response = await _post(
-      Uri.parse(AppConstants.openaiEndpoint),
+      Uri.parse(_endpointFor('openai', AppConstants.openaiEndpoint)),
       headers: {
         'Authorization': 'Bearer $_apiKey',
         'Content-Type': 'application/json',
       },
-      body: jsonEncode({
-        'model': _model,
-        'messages': apiMessages,
-        'temperature': temperature ?? AppConstants.defaultTemperature,
-        'max_tokens': maxTokens ?? AppConstants.defaultMaxTokens,
-      }),
+      body: jsonEncode(buildOpenAICompatibleBody(
+        model: _model,
+        messages: apiMessages,
+        temperature: temperature ?? AppConstants.defaultTemperature,
+        maxTokens: maxTokens ?? AppConstants.defaultMaxTokens,
+        tools: tools,
+      )),
     );
 
     if (response.statusCode != 200) {
@@ -416,7 +432,7 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
-    return data['choices'][0]['message']['content'] ?? '';
+    return extractOpenAICompatibleReply(data as Map);
   }
 
   // ─── Anthropic ──────────────────────────────────
@@ -554,8 +570,9 @@ class CloudService extends GetxService {
     List<Map<String, String>> messages,
     String? imageBase64,
     double? temperature,
-    int? maxTokens,
-  ) async {
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) async {
     final apiMessages = <Map<String, dynamic>>[];
 
     for (final msg in messages) {
@@ -563,17 +580,18 @@ class CloudService extends GetxService {
     }
 
     final response = await _post(
-      Uri.parse(AppConstants.kimiEndpoint),
+      Uri.parse(_endpointFor('kimi', AppConstants.kimiEndpoint)),
       headers: {
         'Authorization': 'Bearer $_apiKey',
         'Content-Type': 'application/json',
       },
-      body: jsonEncode({
-        'model': _model,
-        'messages': apiMessages,
-        'temperature': temperature ?? AppConstants.defaultTemperature,
-        'max_tokens': maxTokens ?? AppConstants.defaultMaxTokens,
-      }),
+      body: jsonEncode(buildOpenAICompatibleBody(
+        model: _model,
+        messages: apiMessages,
+        temperature: temperature ?? AppConstants.defaultTemperature,
+        maxTokens: maxTokens ?? AppConstants.defaultMaxTokens,
+        tools: tools,
+      )),
     );
 
     if (response.statusCode != 200) {
@@ -581,15 +599,16 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
-    return data['choices'][0]['message']['content'] ?? '';
+    return extractOpenAICompatibleReply(data as Map);
   }
 
   Future<String> _sendNvidia(
     List<Map<String, String>> messages,
     String? imageBase64,
     double? temperature,
-    int? maxTokens,
-  ) async {
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) async {
     final apiMessages = <Map<String, dynamic>>[];
 
     for (final msg in messages) {
@@ -612,17 +631,19 @@ class CloudService extends GetxService {
     }
 
     final response = await _post(
-      Uri.parse('${AppConstants.nvidiaEndpoint}/chat/completions'),
+      Uri.parse(_endpointFor(
+          'nvidia', '${AppConstants.nvidiaEndpoint}/chat/completions')),
       headers: {
         'Authorization': 'Bearer $_apiKey',
         'Content-Type': 'application/json',
       },
-      body: jsonEncode({
-        'model': _model,
-        'messages': apiMessages,
-        'temperature': temperature ?? AppConstants.defaultTemperature,
-        'max_tokens': maxTokens ?? AppConstants.defaultMaxTokens,
-      }),
+      body: jsonEncode(buildOpenAICompatibleBody(
+        model: _model,
+        messages: apiMessages,
+        temperature: temperature ?? AppConstants.defaultTemperature,
+        maxTokens: maxTokens ?? AppConstants.defaultMaxTokens,
+        tools: tools,
+      )),
     );
 
     if (response.statusCode != 200) {
@@ -630,7 +651,7 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
-    return data['choices'][0]['message']['content'] ?? '';
+    return extractOpenAICompatibleReply(data as Map);
   }
 
   Future<String> _sendOpenRouter(

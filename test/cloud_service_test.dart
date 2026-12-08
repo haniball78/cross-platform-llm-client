@@ -395,4 +395,97 @@ void main() {
       expect(result, '{"name":"local.now","arguments":{}}');
     });
   });
+
+  group('tool calling (OpenAI / Kimi / NVIDIA private senders)', () {
+    List<Map<String, dynamic>> nowTools() => [
+          {
+            'type': 'function',
+            'function': {
+              'name': 'local.now',
+              'description': 'time',
+              'parameters': {
+                'type': 'object',
+                'properties': <String, dynamic>{}
+              },
+            }
+          }
+        ];
+
+    setUp(() async {
+      final hive = Get.find<HiveService>();
+      await hive.setSetting(AppConstants.keyOpenaiKey, 'test-key');
+      await hive.setSetting(AppConstants.keyKimiKey, 'test-key');
+      await hive.setSetting(AppConstants.keyNvidiaKey, 'test-key');
+      final local = 'http://127.0.0.1:${server.port}/v1/chat/completions';
+      CloudService.testEndpointOverrides['openai'] = local;
+      CloudService.testEndpointOverrides['kimi'] = local;
+      CloudService.testEndpointOverrides['nvidia'] = local;
+    });
+
+    tearDown(() {
+      CloudService.testEndpointOverrides.clear();
+    });
+
+    for (final provider in ['openai', 'kimi', 'nvidia']) {
+      test('$provider: tools reach the request body and tool_calls convert',
+          () async {
+        respond = (req, res) async {
+          res.headers.contentType = ContentType.json;
+          res.write(jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': null,
+                  'tool_calls': [
+                    {
+                      'id': 'call_1',
+                      'type': 'function',
+                      'function': {'name': 'local.now', 'arguments': '{}'}
+                    }
+                  ]
+                }
+              }
+            ]
+          }));
+          await res.close();
+        };
+        final result = await cloud.sendMessageAs(
+          provider,
+          messages: [
+            {'role': 'user', 'content': 'what time is it'}
+          ],
+          tools: nowTools(),
+        );
+        expect(result, '{"name":"local.now","arguments":{}}');
+        expect(lastRequestBody, isNotNull);
+        expect(lastRequestBody!['tools'], nowTools());
+        expect(lastRequestBody!['tool_choice'], 'auto');
+      });
+
+      test('$provider: no-tools body is clean and plain text is unchanged',
+          () async {
+        respond = (req, res) async {
+          res.headers.contentType = ContentType.json;
+          res.write(jsonEncode({
+            'choices': [
+              {
+                'message': {'content': 'ok'}
+              }
+            ]
+          }));
+          await res.close();
+        };
+        final result = await cloud.sendMessageAs(
+          provider,
+          messages: [
+            {'role': 'user', 'content': 'hi'}
+          ],
+        );
+        expect(result, 'ok');
+        expect(lastRequestBody, isNotNull);
+        expect(lastRequestBody!.containsKey('tools'), isFalse);
+        expect(lastRequestBody!.containsKey('tool_choice'), isFalse);
+      });
+    }
+  });
 }
