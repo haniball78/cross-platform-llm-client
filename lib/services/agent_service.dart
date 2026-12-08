@@ -109,6 +109,14 @@ class AgentService extends GetxService {
   /// Max tool rounds per user message.
   static const maxToolRounds = 20;
 
+  /// Max times the identical tool call (same tool, same arguments)
+  /// may execute in one run. The first execution plus one retry:
+  /// the third identical call never runs — the run ends with an
+  /// honest note instead of looping to [maxToolRounds] (live proof
+  /// 2026-12-08, test t23: 19 identical listTools calls in one
+  /// run, the final message the raw {"tool":"listTools"} JSON).
+  static const maxIdenticalCallsPerRun = 2;
+
   /// Reply budget for one tool call or a short answer: a short call
   /// fits in 320 tokens, but a write call carries its payload — a
   /// guestWriteDocx JSON with the document's paragraphs runs far
@@ -1016,6 +1024,13 @@ class AgentService extends GetxService {
     // guard before executeTool). Set when a step fails, cleared
     // when a step succeeds or a new plan is adopted.
     String? lastFailedCallJson;
+    // Identical calls executed so far in this run, keyed by
+    // canonical call JSON (see the identical-call guard before
+    // executeTool): a model stuck on one call burns every round on
+    // it. Only calls that actually execute are counted — a blocked
+    // retry or a call missing arguments never runs, so it never
+    // counts.
+    final identicalCallCounts = <String, int>{};
 
     for (var round = 1; round <= maxToolRounds; round++) {
       if (shouldStop?.call() == true) {
@@ -1632,6 +1647,41 @@ class AgentService extends GetxService {
           round: round,
         ));
       }
+      // Run-level identical-call guard: the third identical call
+      // in one run never executes. The step-retry guard above only
+      // covers a FAILED call repeated on its retry round, and
+      // listToolsReprobed only gates the re-probe prompt — neither
+      // stops a model that keeps calling the same tool with the
+      // same arguments and succeeding (live proof 2026-12-08,
+      // test t23: 19 identical listTools calls in one run). The
+      // run ends here with an honest note instead of looping to
+      // the round limit and leaking the raw call as the final
+      // answer. Only calls that would actually execute count: a
+      // blocked retry or a call missing arguments never runs.
+      if (!repeated && missing == null) {
+        final callJson = _canonicalCallJson(call);
+        final identicalCount = (identicalCallCounts[callJson] ?? 0) + 1;
+        identicalCallCounts[callJson] = identicalCount;
+        if (identicalCount > maxIdenticalCallsPerRun) {
+          _recordAgentEvent(AgentEvent(
+            kind: AgentEventKind.error,
+            text: 'Repeated the identical tool call $name '
+                '$identicalCount times in one run',
+            details: _head(replyText, rawReplyLogMaxChars),
+            tool: name,
+            round: round,
+          ));
+          _logToolFailure(
+            'Repeated the identical tool call $name '
+            '$identicalCount times in one run',
+            details: _tail(callJson),
+          );
+          finalText = 'I kept repeating the same tool call ($name) '
+              'without making progress, so I stopped — please ask '
+              'again in smaller parts.';
+          break;
+        }
+      }
       // A call still missing arguments after the one retry is never
       // executed: report the failure as the tool result, in the same
       // wording executeTool uses ("<tool> failed: …"), so the step
@@ -2042,7 +2092,15 @@ class AgentService extends GetxService {
       await Future.delayed(const Duration(milliseconds: 700));
       if (round == maxToolRounds) {
         hitLimit = true;
-        finalText = replyText;
+        // The limit reply is the raw tool call of the last round,
+        // not an answer (live proof 2026-12-08, test t23: the run
+        // ended on round 20 with the raw {"tool":"listTools"} JSON
+        // as the final message): a tool call is never a final
+        // answer — say so plainly instead of showing it. Any round
+        // reaching here had a call (the call == null branch breaks
+        // the loop earlier), so no condition is needed.
+        finalText = 'I ran out of steps without finishing — please '
+            'ask again in smaller parts.';
       }
     }
 
