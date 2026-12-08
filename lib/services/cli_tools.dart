@@ -29,13 +29,17 @@ class CliTools {
   static const String agyBinary = 'agy';
 
   /// The opencode release the Models → CLI tools install button
-  /// installs in the guest (verified present 2026-12-06: the musl
-  /// ARM64 tarball, ~78 MB). Pinned: a floating "latest" would let
-  /// a release rename break the installer silently.
+  /// installs in the guest (verified present 2026-12-08: the glibc
+  /// ARM64 tarball, ~79 MB). Pinned: a floating "latest" would let
+  /// a release rename break the installer silently. glibc, not
+  /// musl: device-proven 2026-12-08 (test t23) that the musl
+  /// binary cannot run in the Ubuntu 22.04 guest — it needs the
+  /// musl loader (/lib/ld-musl-aarch64.so.1), which the guest does
+  /// not have, while the glibc loader is present.
   static const String opencodeVersion = 'v1.19.6';
   static const String opencodeReleaseUrl =
       'https://github.com/anomalyco/opencode/releases/download/'
-      'v1.19.6/opencode-linux-arm64-musl.tar.gz';
+      'v1.19.6/opencode-linux-arm64.tar.gz';
 
   /// The official Claude Code and agy installers the Models → CLI
   /// tools install buttons run in the guest. Both verified
@@ -205,10 +209,13 @@ class CliTools {
 
   /// The detached opencode installer script, one line per entry
   /// (written with printf like the Chromium installer). Downloads
-  /// the pinned musl ARM64 tarball, extracts it, copies the binary
+  /// the pinned glibc ARM64 tarball, extracts it, copies the binary
   /// to /usr/local/bin (root's PATH in the guest — the same shell
   /// the `command -v` probe runs in), and leaves its exit code in
-  /// the done marker. Carries no key and no secret of any kind.
+  /// the done marker. The copy overwrites any binary already there,
+  /// so re-running the installer replaces a stale musl binary left
+  /// by the pre-fix installer. Carries no key and no secret of any
+  /// kind.
   static List<String> buildOpencodeInstallScript() => [
         '#!/bin/bash',
         'rm -f $installDonePath',

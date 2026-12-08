@@ -6,12 +6,13 @@ import 'package:privatelm/services/cli_tools.dart';
 /// the new location. Pure Dart — no guest, no channels.
 void main() {
   group('CliTools.buildOpencodeInstallScript', () {
-    test('pins the v1.19.6 musl tarball and installs to /usr/local/bin',
+    test('pins the v1.19.6 glibc tarball and installs to /usr/local/bin',
         () {
       final text = CliTools.buildOpencodeInstallScript().join('\n');
       expect(text, contains(CliTools.opencodeReleaseUrl));
       expect(text, contains('v1.19.6'));
-      expect(text, contains('opencode-linux-arm64-musl.tar.gz'));
+      expect(text, contains('opencode-linux-arm64.tar.gz'));
+      expect(text, isNot(contains('musl')));
       expect(text, contains('/usr/local/bin/opencode'));
       expect(text, contains('set -e'));
       expect(
