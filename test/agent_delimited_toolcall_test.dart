@@ -115,6 +115,28 @@ void main() {
       );
     });
 
+    test('strips a leading tool_ prefix (live proof 2026-12-08, t25)', () {
+      // The exact live reply: Gemma emitted
+      // `<|tool_call>call:tool_dumpScreen{}<tool_call|>` and the run
+      // logged 'Could not parse a tool call'.
+      final call = AgentService.parseDelimitedToolCall(
+          '<|tool_call>call:tool_dumpScreen{}<tool_call|>');
+      expect(call, {'tool': 'dumpScreen'});
+      // With arguments the strip still resolves and the args parse.
+      final write = AgentService.parseDelimitedToolCall(
+        'tool_guestWrite{path:<|"|>x.txt<|"|>,content:<|"|>hi<|"|>}',
+      );
+      expect(write, isNotNull);
+      expect(write!['tool'], 'guestWrite');
+      expect(write['path'], 'x.txt');
+      expect(write['content'], 'hi');
+      // A prefixed unknown name still does not parse.
+      expect(
+        AgentService.parseDelimitedToolCall('tool_foo{}'),
+        isNull,
+      );
+    });
+
     test('values may hold } and , inside their quotes', () {
       final call = AgentService.parseDelimitedToolCall(
         'guestWrite{path:<|"|>a}b,c.docx<|"|>,'
@@ -509,6 +531,22 @@ void main() {
       );
       expect(
         AgentService.parseAngleToolCall('call:fly'),
+        isNull,
+      );
+    });
+
+    test('strips a leading tool_ prefix', () {
+      expect(
+        AgentService.parseAngleToolCall('<|tool_call>call:tool_home'),
+        {'tool': 'home'},
+      );
+      expect(
+        AgentService.parseAngleToolCall('call:tool_guestRead'),
+        {'tool': 'guestRead'},
+      );
+      // A prefixed unknown tail still does not parse.
+      expect(
+        AgentService.parseAngleToolCall('<|tool_call>call:tool_fly'),
         isNull,
       );
     });

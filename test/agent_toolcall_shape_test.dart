@@ -247,6 +247,28 @@ void main() {
       expect(call['tool'], 'guestShare');
       expect(call.containsKey('tool_call'), isFalse);
     });
+
+    test('strips a leading tool_ prefix (live proof 2026-12-08, t25)', () {
+      expect(
+        AgentService.normalizeToolCall({'tool': 'tool_dumpScreen'})['tool'],
+        'dumpScreen',
+      );
+      // Combined with the local. prefix, both strips apply.
+      expect(
+        AgentService.normalizeToolCall({'tool': 'local.tool_tap'})['tool'],
+        'tap',
+      );
+      // A bare tool_ (empty remainder) is left alone.
+      expect(
+        AgentService.normalizeToolCall({'tool': 'tool_'})['tool'],
+        'tool_',
+      );
+      // An unprefixed name is untouched.
+      expect(
+        AgentService.normalizeToolCall({'tool': 'dumpScreen'})['tool'],
+        'dumpScreen',
+      );
+    });
   });
 
   group('AgentService.fillMissingPathFromEditTarget', () {

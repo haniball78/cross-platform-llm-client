@@ -3350,6 +3350,22 @@ class AgentService extends GetxService {
     return _delimitedToolName(reply);
   }
 
+  /// A tool name with a leading `tool_` prefix removed
+  /// (`tool_dumpScreen` → `dumpScreen`), or the name unchanged when
+  /// it carries no such prefix. Live proof 2026-12-08, t25 17:57:12:
+  /// Gemma emitted `<|tool_call>call:tool_dumpScreen{}<tool_call|>`
+  /// — the model's own `tool_` namespace on the name — and every
+  /// parser rejected it because `tool_dumpScreen` is not a registry
+  /// tool, so the run logged 'Could not parse a tool call' and
+  /// ended with the honest 'ask again in smaller parts' note. No
+  /// registry tool is named `tool_*`, so the strip can never
+  /// collide with a real name; a bare `tool_` (empty remainder) is
+  /// left alone. Pure, so tests can assert the strip.
+  static String _withoutToolPrefix(String name) =>
+      name.startsWith('tool_') && name.length > 5
+          ? name.substring(5)
+          : name;
+
   /// The tool named by the local model's delimited call form
   /// (`guestWriteDocx{...}`), or null when the reply holds no
   /// `name{` whose name is a tool in the registry. The first
@@ -3358,7 +3374,7 @@ class AgentService extends GetxService {
   static String? _delimitedToolName(String reply) {
     final namePattern = RegExp(r'([A-Za-z][A-Za-z0-9_]*)\s*\{');
     for (final m in namePattern.allMatches(reply)) {
-      final name = m.group(1)!;
+      final name = _withoutToolPrefix(m.group(1)!);
       if (ToolRegistry.byName(name) != null) return name;
     }
     return null;
@@ -3455,8 +3471,9 @@ class AgentService extends GetxService {
   static Map<String, dynamic>? parseAngleToolCall(String reply) {
     final tail = _angleCallTail(reply);
     if (tail == null) return null;
-    if (ToolRegistry.byName(tail) == null) return null;
-    return {'tool': tail};
+    final tool = _withoutToolPrefix(tail);
+    if (ToolRegistry.byName(tool) == null) return null;
+    return {'tool': tool};
   }
 
   /// The tail of a `call:<ns>:<tool>` / `call:<tool>` fragment, or
@@ -3548,6 +3565,18 @@ class AgentService extends GetxService {
     if (resolvedTool is String && resolvedTool.startsWith('local.')) {
       final stripped = resolvedTool.substring('local.'.length);
       if (stripped.isNotEmpty) flat['tool'] = stripped;
+    }
+    // The local model can prefix the name with `tool_` instead
+    // (live proof 2026-12-08, t25: `tool_dumpScreen`); same strip,
+    // same reason — the registry holds `dumpScreen`, never
+    // `tool_dumpScreen`. Covers the JSON path (`{"tool":
+    // "tool_dumpScreen", ...}`) and any other path that reaches
+    // this seam with the prefixed name; the delimited and angle
+    // parsers strip before their own registry lookup too.
+    final prefixedTool = flat['tool'];
+    if (prefixedTool is String) {
+      final stripped = _withoutToolPrefix(prefixedTool);
+      if (stripped != prefixedTool) flat['tool'] = stripped;
     }
     final file = flat['file'];
     if (file is String && file.trim().isNotEmpty) {
@@ -3703,7 +3732,7 @@ class AgentService extends GetxService {
   static Map<String, dynamic>? parseDelimitedToolCall(String reply) {
     final namePattern = RegExp(r'([A-Za-z][A-Za-z0-9_]*)\s*\{');
     for (final m in namePattern.allMatches(reply)) {
-      final name = m.group(1)!;
+      final name = _withoutToolPrefix(m.group(1)!);
       if (ToolRegistry.byName(name) == null) continue;
       final parsed = _parseDelimitedArgs(reply, m.end, name);
       // Same normalization as the JSON path (see normalizeToolCall):
