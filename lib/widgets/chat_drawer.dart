@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../controllers/chat_controller.dart';
 import '../controllers/home_controller.dart';
+import '../models/chat_multi_select.dart';
 import '../models/chat_session.dart';
 import 'tonal_button.dart';
 import '../core/haptics.dart';
@@ -44,6 +45,10 @@ class ChatDrawer extends StatefulWidget {
 class _ChatDrawerState extends State<ChatDrawer> {
   final _search = TextEditingController();
   String _query = '';
+
+  /// Multi-delete selection (S9). Plain state, not reactive: every
+  /// mutation happens inside setState.
+  final _select = ChatMultiSelect();
 
   @override
   void dispose() {
@@ -118,6 +123,72 @@ class _ChatDrawerState extends State<ChatDrawer> {
     if (ok == true) _chat.deleteChat(s.id);
   }
 
+  /// Multi-delete confirm sheet (S9): deletes only the selected chats.
+  Future<void> _confirmDeleteMany(BuildContext context) async {
+    final n = _select.count;
+    if (n == 0) return;
+    Haptics.mediumImpact();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Delete $n chats?',
+                  style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: isDark ? Colors.white : Colors.black)),
+              const SizedBox(height: 4),
+              Text('These conversations will be permanently deleted.',
+                  style: GoogleFonts.inter(
+                      fontSize: 13.5, color: Theme.of(ctx).hintColor)),
+              const SizedBox(height: 22),
+              Row(children: [
+                Expanded(
+                  child: TonalButton.neutral(ctx,
+                      label: 'Cancel', onTap: () => Navigator.pop(ctx, false)),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TonalButton.destructive(ctx,
+                      label: 'Delete', onTap: () => Navigator.pop(ctx, true)),
+                ),
+              ]),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (ok == true) {
+      final ids = _select.selected;
+      setState(() => _select.exit());
+      _chat.deleteChats(ids);
+    }
+  }
+
+  /// The sessions the list currently shows (blank shells hidden except
+  /// the open one, search filter applied). Shared by the list and by
+  /// the selection bar's Select-all, so both agree on what is visible.
+  List<ChatSession> _visibleSessions() {
+    final current = _chat.currentSessionId.value;
+    return _chat.sessions
+        .where((s) =>
+            (s.lastMessage ?? '').trim().isNotEmpty || s.id == current)
+        .where((s) =>
+            _query.isEmpty ||
+            s.title.toLowerCase().contains(_query) ||
+            (s.lastMessage ?? '').toLowerCase().contains(_query))
+        .toList();
+  }
+
   /// Buckets sessions (already sorted newest first) into date sections.
   List<(String, List<ChatSession>)> _group(List<ChatSession> list) {
     final now = DateTime.now();
@@ -170,18 +241,38 @@ class _ChatDrawerState extends State<ChatDrawer> {
             padding: const EdgeInsets.fromLTRB(20, 14, 8, 10),
             child: Row(children: [
               Expanded(
-                child: Text('Chats',
+                child: Text(
+                    _select.isSelecting
+                        ? (_select.count == 0
+                            ? 'Select chats'
+                            : '${_select.count} selected')
+                        : 'Chats',
                     style: GoogleFonts.inter(
                         fontSize: 24,
                         fontWeight: FontWeight.w700,
                         letterSpacing: -0.6,
                         color: text)),
               ),
-              IconButton(
-                tooltip: 'New chat',
-                onPressed: _newChat,
-                icon: Icon(Icons.edit_square, size: 21, color: accent),
-              ),
+              if (_select.isSelecting)
+                IconButton(
+                  key: const Key('cancel_multi_delete'),
+                  tooltip: 'Cancel',
+                  onPressed: () => setState(_select.exit),
+                  icon: Icon(Icons.close, size: 21, color: muted),
+                ),
+              if (!_select.isSelecting) ...[
+                IconButton(
+                  key: const Key('multi_delete_button'),
+                  tooltip: 'Delete chats',
+                  onPressed: () => setState(_select.enter),
+                  icon: Icon(Icons.delete_outline, size: 21, color: muted),
+                ),
+                IconButton(
+                  tooltip: 'New chat',
+                  onPressed: _newChat,
+                  icon: Icon(Icons.edit_square, size: 21, color: accent),
+                ),
+              ],
             ]),
           ),
           // Search
@@ -228,15 +319,7 @@ class _ChatDrawerState extends State<ChatDrawer> {
           // List
           Expanded(child: Obx(() {
             final current = _chat.currentSessionId.value;
-            // Hide blank "New Chat" shells, except the one that's open.
-            final all = _chat.sessions
-                .where((s) =>
-                    (s.lastMessage ?? '').trim().isNotEmpty || s.id == current)
-                .where((s) =>
-                    _query.isEmpty ||
-                    s.title.toLowerCase().contains(_query) ||
-                    (s.lastMessage ?? '').toLowerCase().contains(_query))
-                .toList();
+            final all = _visibleSessions();
 
             if (all.isEmpty) {
               return Padding(
@@ -283,20 +366,73 @@ class _ChatDrawerState extends State<ChatDrawer> {
                       active: s.id == current,
                       text: text,
                       selected: selected,
-                      onTap: () => _open(s),
-                      onLongPress: () => _confirmDelete(context, s),
+                      accent: accent,
+                      muted: muted,
+                      selecting: _select.isSelecting,
+                      checked: _select.isSelected(s.id),
+                      onTap: () {
+                        if (_select.isSelecting) {
+                          Haptics.selectionClick();
+                          setState(() => _select.toggle(s.id));
+                        } else {
+                          _open(s);
+                        }
+                      },
+                      onLongPress: _select.isSelecting
+                          ? null
+                          : () => _confirmDelete(context, s),
                     ),
                 ],
               ],
             );
           })),
-          // Footer hint
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-            child: Text('Long-press a chat to delete it',
-                style: GoogleFonts.inter(
-                    fontSize: 12, color: muted.withValues(alpha: 0.8))),
-          ),
+          // Selection bar in selection mode, footer hint otherwise.
+          if (_select.isSelecting)
+            Obx(() {
+              final ids = _visibleSessions().map((s) => s.id).toList();
+              final allSelected = _select.isAllSelected(ids);
+              final n = _select.count;
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                child: Row(children: [
+                  Flexible(
+                    child: TextButton(
+                      key: const Key('select_all_button'),
+                      style: TextButton.styleFrom(
+                          padding:
+                              const EdgeInsets.symmetric(horizontal: 8)),
+                      onPressed: () => setState(() {
+                        if (allSelected) {
+                          _select.deselectAll();
+                        } else {
+                          _select.selectAll(ids);
+                        }
+                      }),
+                      child: Text(allSelected ? 'Deselect all' : 'Select all',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: accent)),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (n > 0)
+                    TonalButton.destructive(context,
+                        label: 'Delete ($n)',
+                        onTap: () => _confirmDeleteMany(context)),
+                ]),
+              );
+            })
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+              child: Text(
+                  'Long-press a chat to delete it, or tap the delete button to select several',
+                  style: GoogleFonts.inter(
+                      fontSize: 12, color: muted.withValues(alpha: 0.8))),
+            ),
         ]),
       ),
     );
@@ -308,14 +444,22 @@ class _SessionRow extends StatelessWidget {
   final bool active;
   final Color text;
   final Color selected;
+  final Color accent;
+  final Color muted;
+  final bool selecting;
+  final bool checked;
   final VoidCallback onTap;
-  final VoidCallback onLongPress;
+  final VoidCallback? onLongPress;
 
   const _SessionRow({
     required this.session,
     required this.active,
     required this.text,
     required this.selected,
+    required this.accent,
+    required this.muted,
+    required this.selecting,
+    required this.checked,
     required this.onTap,
     required this.onLongPress,
   });
@@ -335,14 +479,29 @@ class _SessionRow extends StatelessWidget {
           highlightColor: selected,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
-            child: Text(session.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
-                    fontSize: 15,
-                    letterSpacing: -0.15,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                    color: text)),
+            child: Row(children: [
+              if (selecting) ...[
+                Icon(
+                  checked
+                      ? Icons.check_circle
+                      : Icons.radio_button_unchecked,
+                  size: 21,
+                  color: checked ? accent : muted,
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: Text(session.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                        fontSize: 15,
+                        letterSpacing: -0.15,
+                        fontWeight:
+                            active ? FontWeight.w600 : FontWeight.w400,
+                        color: text)),
+              ),
+            ]),
           ),
         ),
       ),

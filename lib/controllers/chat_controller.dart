@@ -561,13 +561,22 @@ class ChatController extends GetxController {
     return null;
   }
 
-  void deleteChat(String sessionId) {
-    if (currentSessionId.value == sessionId && isLoading.value) {
+  void deleteChat(String sessionId) => deleteChats([sessionId]);
+
+  /// Deletes several sessions at once (multi-delete in the chat list).
+  /// Stops generation once if the open chat is among them and loading;
+  /// clears the open chat when it is deleted. No-op for an empty set.
+  void deleteChats(Iterable<String> sessionIds) {
+    final ids = sessionIds.toSet();
+    if (ids.isEmpty) return;
+    if (ids.contains(currentSessionId.value) && isLoading.value) {
       stopGenerating();
     }
-    _hive.deleteSession(sessionId);
-    sessions.removeWhere((s) => s.id == sessionId);
-    if (currentSessionId.value == sessionId) {
+    for (final id in ids) {
+      _hive.deleteSession(id);
+    }
+    sessions.removeWhere((s) => ids.contains(s.id));
+    if (ids.contains(currentSessionId.value)) {
       currentSessionId.value = '';
       messages.clear();
     }
