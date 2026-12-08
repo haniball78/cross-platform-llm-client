@@ -22,8 +22,9 @@ void main() {
   late Directory dir;
   late HttpServer server;
   late CloudService cloud;
+  late Map<String, dynamic>? lastRequestBody;
   // What the fake provider streams back for the next request.
-  late Future<void> Function(HttpResponse res) respond;
+  late Future<void> Function(HttpRequest req, HttpResponse res) respond;
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('cloud_test');
@@ -31,13 +32,21 @@ void main() {
     final hive = await HiveService().init();
     Get.put(hive);
     Get.put(AppLogService());
+    lastRequestBody = null;
 
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((req) async {
-      await req.drain<void>();
+      final body = await utf8.decoder.bind(req).join();
+      if (body.isNotEmpty) {
+        try {
+          lastRequestBody = jsonDecode(body) as Map<String, dynamic>;
+        } catch (_) {
+          lastRequestBody = null;
+        }
+      }
       req.response.headers.contentType =
           ContentType('text', 'event-stream', charset: 'utf-8');
-      await respond(req.response);
+      await respond(req, req.response);
     });
 
     await hive.setSetting(AppConstants.keyCloudProvider, 'custom');
@@ -64,7 +73,7 @@ void main() {
       );
 
   test('a complete stream returns the text', () async {
-    respond = (res) async {
+    respond = (req, res) async {
       res.write(_chunk('Hello '));
       res.write(_chunk('world', finish: 'stop'));
       res.write('data: [DONE]\n\n');
@@ -77,7 +86,7 @@ void main() {
 
   test('an error event mid-stream is reported, not shown as a reply',
       () async {
-    respond = (res) async {
+    respond = (req, res) async {
       res.write(_chunk('Partial '));
       res.write('data: ${jsonEncode({
             'error': {'message': 'Rate limit exceeded'}
@@ -90,7 +99,7 @@ void main() {
   });
 
   test('an error event before any text is an ERROR', () async {
-    respond = (res) async {
+    respond = (req, res) async {
       res.write('data: ${jsonEncode({'error': 'upstream failed'})}\n\n');
       await res.close();
     };
@@ -98,7 +107,7 @@ void main() {
   });
 
   test('a stream that ends without [DONE] is marked as cut off', () async {
-    respond = (res) async {
+    respond = (req, res) async {
       res.write(_chunk('Half an answer'));
       await res.close();
     };
@@ -108,7 +117,7 @@ void main() {
   });
 
   test('an empty stream is an ERROR, not a blank reply', () async {
-    respond = (res) async {
+    respond = (req, res) async {
       res.write('data: [DONE]\n\n');
       await res.close();
     };
@@ -117,7 +126,7 @@ void main() {
 
   test('a stalled stream times out instead of hanging', () async {
     CloudService.streamIdleTimeout = const Duration(milliseconds: 300);
-    respond = (res) async {
+    respond = (req, res) async {
       res.write(_chunk('Start'));
       await res.flush(); // ...then nothing more
       await Future.delayed(const Duration(seconds: 5));
@@ -128,7 +137,7 @@ void main() {
   });
 
   test('cancel() aborts the stream in progress', () async {
-    respond = (res) async {
+    respond = (req, res) async {
       res.write(_chunk('Start'));
       await res.flush();
       await Future.delayed(const Duration(seconds: 5));
@@ -211,6 +220,179 @@ void main() {
       await hive.setSetting(AppConstants.keyCustomCloudKey, '');
       expect(cloud.agentCloudProvider, isNull);
       expect(cloud.agentCloudVisionReady, isFalse);
+    });
+  });
+
+  group('tool calling (OpenAI-compatible)', () {
+    test('buildOpenAICompatibleBody adds tools and tool_choice only when tools passed', () {
+      final messages = [
+        {'role': 'user', 'content': 'hi'}
+      ];
+      final tools = [
+        {
+          'type': 'function',
+          'function': {
+            'name': 'local.now',
+            'description': 'time Example: {"tool":"now"}',
+            'parameters': {'type': 'object', 'properties': <String, dynamic>{}},
+          }
+        }
+      ];
+      final withTools = CloudService.buildOpenAICompatibleBody(
+        model: 'm',
+        messages: messages,
+        temperature: 0.7,
+        maxTokens: 100,
+        tools: tools,
+      );
+      expect(withTools['tools'], tools);
+      expect(withTools['tool_choice'], 'auto');
+      expect(withTools['model'], 'm');
+      expect(withTools['messages'], messages);
+      expect(withTools['temperature'], 0.7);
+      expect(withTools['max_tokens'], 100);
+      expect(withTools.containsKey('stream'), isFalse);
+
+      final noTools = CloudService.buildOpenAICompatibleBody(
+        model: 'm',
+        messages: messages,
+        temperature: 0.7,
+        maxTokens: 100,
+      );
+      expect(noTools.containsKey('tools'), isFalse);
+      expect(noTools.containsKey('tool_choice'), isFalse);
+      expect(noTools['model'], 'm');
+      expect(noTools['messages'], messages);
+      expect(noTools['temperature'], 0.7);
+      expect(noTools['max_tokens'], 100);
+    });
+
+    test('extractOpenAICompatibleReply converts tool_calls to agent JSON text', () {
+      final reply = CloudService.extractOpenAICompatibleReply({
+        'choices': [
+          {
+            'message': {
+              'content': null,
+              'tool_calls': [
+                {
+                  'id': 'call_1',
+                  'type': 'function',
+                  'function': {
+                    'name': 'local.dumpScreen',
+                    'arguments': '{"action":"dumpScreen"}'
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      });
+      expect(
+        reply,
+        '{"name":"local.dumpScreen","arguments":{"action":"dumpScreen"}}',
+      );
+    });
+
+    test('extractOpenAICompatibleReply keeps normal text reply unchanged', () {
+      final reply = CloudService.extractOpenAICompatibleReply({
+        'choices': [
+          {
+            'message': {'content': 'hello there', 'tool_calls': []}
+          }
+        ]
+      });
+      expect(reply, 'hello there');
+    });
+
+    test('sendMessageAs passes tools through to the OpenAI-compatible request body', () async {
+      respond = (req, res) async {
+        res.headers.contentType = ContentType.json;
+        res.write(jsonEncode({
+          'choices': [
+            {
+              'message': {'content': 'ok'}
+            }
+          ]
+        }));
+        await res.close();
+      };
+      final tools = [
+        {
+          'type': 'function',
+          'function': {
+            'name': 'local.now',
+            'description': 'time',
+            'parameters': {'type': 'object', 'properties': <String, dynamic>{}},
+          }
+        }
+      ];
+      final result = await cloud.sendMessageAs(
+        'custom',
+        messages: [
+          {'role': 'user', 'content': 'hi'}
+        ],
+        tools: tools,
+      );
+      expect(result, 'ok');
+      expect(lastRequestBody, isNotNull);
+      expect(lastRequestBody!['tools'], tools);
+      expect(lastRequestBody!['tool_choice'], 'auto');
+
+      // No-tools path: body must not carry tools/tool_choice.
+      lastRequestBody = null;
+      final plain = await cloud.sendMessageAs(
+        'custom',
+        messages: [
+          {'role': 'user', 'content': 'hi'}
+        ],
+      );
+      expect(plain, 'ok');
+      expect(lastRequestBody, isNotNull);
+      expect(lastRequestBody!.containsKey('tools'), isFalse);
+      expect(lastRequestBody!.containsKey('tool_choice'), isFalse);
+    });
+
+    test('non-streaming tool_calls response is converted end-to-end', () async {
+      respond = (req, res) async {
+        res.headers.contentType = ContentType.json;
+        res.write(jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': null,
+                'tool_calls': [
+                  {
+                    'id': 'call_1',
+                    'type': 'function',
+                    'function': {
+                      'name': 'local.now',
+                      'arguments': '{}'
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }));
+        await res.close();
+      };
+      final result = await cloud.sendMessageAs(
+        'custom',
+        messages: [
+          {'role': 'user', 'content': 'what time is it'}
+        ],
+        tools: [
+          {
+            'type': 'function',
+            'function': {
+              'name': 'local.now',
+              'description': 'time',
+              'parameters': {'type': 'object', 'properties': <String, dynamic>{}},
+            }
+          }
+        ],
+      );
+      expect(result, '{"name":"local.now","arguments":{}}');
     });
   });
 }

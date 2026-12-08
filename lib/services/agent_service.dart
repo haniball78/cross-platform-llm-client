@@ -893,6 +893,13 @@ class AgentService extends GetxService {
     // bot, space and skill policies never widen.
     final List<String>? policyAllowedTools =
         policyToolsFor(bot, space, storedSkills);
+    // Cloud-brain tool specs: the same usable set the run context
+    // exposes (availability ∩ bot/space/skill policy), so the cloud
+    // model can emit native tool_calls instead of guessing.
+    final cloudTools = ToolRegistry.openAIToolSpecs(
+      availability,
+      allowedNames: allowedToolNames,
+    );
 
     // The frozen system prompt for this run: the base prompt plus
     // the tools pointer plus the plan format — the same string on
@@ -1055,6 +1062,7 @@ class AgentService extends GetxService {
             ? planReplyMaxTokens
             : stepReplyMaxTokens,
         allowCloud: cloudAllowed,
+        cloudTools: cloudTools,
       );
       if (shouldStop?.call() == true) {
         stopped = true;
@@ -1147,6 +1155,7 @@ class AgentService extends GetxService {
             history: messages,
             maxTokens: planReplyMaxTokens,
             allowCloud: cloudAllowed,
+        cloudTools: cloudTools,
             // Slim packet (see askModel): the first attempt was cut
             // off for want of room — re-sending the full packet
             // would cut the retry off the same way.
@@ -1193,6 +1202,7 @@ class AgentService extends GetxService {
             history: messages,
             maxTokens: planReplyMaxTokens,
             allowCloud: cloudAllowed,
+        cloudTools: cloudTools,
           );
           parsed = AgentPlan.tryParseJson(retryReply.text) ??
               AgentPlan.parse(retryReply.text);
@@ -1318,6 +1328,7 @@ class AgentService extends GetxService {
           history: messages,
           maxTokens: stepReplyMaxTokens,
           allowCloud: cloudAllowed,
+        cloudTools: cloudTools,
           // Slim packet (see askModel): the first attempt was cut
           // off for want of room — re-sending the full packet would
           // cut the retry off the same way.
@@ -1392,6 +1403,7 @@ class AgentService extends GetxService {
           history: messages,
           maxTokens: stepReplyMaxTokens,
           allowCloud: cloudAllowed,
+        cloudTools: cloudTools,
           // Slim packet (see askModel): same shape as the cut-off
           // retries — the retry only needs the last turn and the
           // last tool result to re-emit the complete call.
@@ -1529,6 +1541,7 @@ class AgentService extends GetxService {
             history: messages,
             maxTokens: stepReplyMaxTokens,
             allowCloud: cloudAllowed,
+        cloudTools: cloudTools,
             // Slim packet (see askModel): the reminder only needs
             // the last turn and the last tool result to re-emit the
             // step's call.
@@ -2306,6 +2319,7 @@ class AgentService extends GetxService {
     bool allowCloud = true,
     int? recentTurns,
     int? maxToolResultChars,
+    List<Map<String, dynamic>>? cloudTools,
   }) async {
     final mode = brainMode.value;
     try {
@@ -2318,6 +2332,7 @@ class AgentService extends GetxService {
         allowCloud: allowCloud,
         recentTurns: recentTurns,
         maxToolResultChars: maxToolResultChars,
+        cloudTools: cloudTools,
       ).timeout(brainReplyTimeout);
     } on TimeoutException {
       // The label is best-effort: in 'both' mode the stalled leg
@@ -2344,6 +2359,7 @@ class AgentService extends GetxService {
     bool allowCloud = true,
     int? recentTurns,
     int? maxToolResultChars,
+    List<Map<String, dynamic>>? cloudTools,
   }) async {
     // A local-only space forces the local leg for this call, whatever
     // the brain mode says — the escalation policy, the vision-forced
@@ -2385,7 +2401,7 @@ class AgentService extends GetxService {
       return _BrainReply(
           'cloud',
           await _askCloud(prompt, budgetedSystem, budgetedHistory,
-              maxTokens: maxTokens, imageBase64: cloudShotBase64));
+              maxTokens: maxTokens, imageBase64: cloudShotBase64, tools: cloudTools));
     }
     if (_hasLocalModel) {
       // Phase 6: a packet that no longer fits the local window goes
@@ -2402,7 +2418,7 @@ class AgentService extends GetxService {
       );
       if (windowDecision.escalate) {
         final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory,
-            maxTokens: maxTokens, imageBase64: cloudShotBase64);
+            maxTokens: maxTokens, imageBase64: cloudShotBase64, tools: cloudTools);
         return _BrainReply('cloud', cloud, true);
       }
       // The image forces the leg that can see it: in 'both' mode a
@@ -2417,7 +2433,7 @@ class AgentService extends GetxService {
           mode != 'local') {
         final cloud = await _askCloud(prompt, budgetedSystem,
             budgetedHistory,
-            maxTokens: maxTokens, imageBase64: cloudShotBase64);
+            maxTokens: maxTokens, imageBase64: cloudShotBase64, tools: cloudTools);
         return _BrainReply('cloud', cloud, true);
       }
       final reply = await _askLocal(prompt, budgetedSystem, budgetedHistory,
@@ -2465,7 +2481,7 @@ class AgentService extends GetxService {
           return _BrainReply('local', retry, false, true);
         }
         final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory,
-            maxTokens: maxTokens, imageBase64: cloudShotBase64);
+            maxTokens: maxTokens, imageBase64: cloudShotBase64, tools: cloudTools);
         return _BrainReply('cloud', cloud, true);
       }
       return _BrainReply('local', reply);
@@ -2477,7 +2493,7 @@ class AgentService extends GetxService {
       );
     }
     final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory,
-        maxTokens: maxTokens, imageBase64: cloudShotBase64);
+        maxTokens: maxTokens, imageBase64: cloudShotBase64, tools: cloudTools);
     return _BrainReply('cloud', cloud, true);
   }
 
@@ -2520,6 +2536,7 @@ class AgentService extends GetxService {
     List<Map<String, String>>? history, {
     int maxTokens = stepReplyMaxTokens,
     String? imageBase64,
+    List<Map<String, dynamic>>? tools,
   }) async {
     if (!Get.isRegistered<CloudService>()) {
       return 'ERROR: Cloud service is not available on this build.';
@@ -2561,6 +2578,7 @@ class AgentService extends GetxService {
       ],
       maxTokens: maxTokens,
       imageBase64: imageBase64,
+      tools: tools,
     );
     // A successful cloud reply leaves a line in app-log.txt, the way
     // the local path logs '[Inference] LiteRT-LM stream done' — the
@@ -3433,6 +3451,8 @@ class AgentService extends GetxService {
     // name. The JSON parser flattens this form before normalize
     // runs, so this is belt-and-braces for any other path that
     // yields the key. A `tool`/`action` already present wins.
+    // `name` is the same (OpenAI tool-call shape / Groq
+    // failed_generation: {"name":"local.dumpScreen","arguments":{...}}).
     final toolCall = flat['tool_call'];
     if (toolCall is String && toolCall.trim().isNotEmpty) {
       final tool = flat['tool'];
@@ -3440,6 +3460,21 @@ class AgentService extends GetxService {
         flat['tool'] = toolCall;
       }
       flat.remove('tool_call');
+    }
+    final nameField = flat['name'];
+    if (nameField is String && nameField.trim().isNotEmpty) {
+      final tool = flat['tool'];
+      if (tool == null || (tool is String && tool.trim().isEmpty)) {
+        flat['tool'] = nameField;
+      }
+      flat.remove('name');
+    }
+    // Cloud tool specs name tools `local.<name>`; strip the prefix
+    // so executeTool / registry lookup sees the real name.
+    final resolvedTool = flat['tool'];
+    if (resolvedTool is String && resolvedTool.startsWith('local.')) {
+      final stripped = resolvedTool.substring('local.'.length);
+      if (stripped.isNotEmpty) flat['tool'] = stripped;
     }
     final file = flat['file'];
     if (file is String && file.trim().isNotEmpty) {
@@ -3542,13 +3577,14 @@ class AgentService extends GetxService {
           // on conflict), so flat, nested, and mixed forms all
           // work on one path.
           final toolName =
-              decoded['tool_name'] ?? decoded['tool_call'];
+              decoded['tool_name'] ?? decoded['tool_call'] ?? decoded['name'];
           if (toolName is String && toolName.isNotEmpty) {
             final flat = <String, dynamic>{'tool': toolName};
             for (final entry in decoded.entries) {
               if (entry.key == 'tool_name' ||
                   entry.key == 'tool_call' ||
-                  entry.key == 'tool_args') {
+                  entry.key == 'tool_args' ||
+                  entry.key == 'name') {
                 continue;
               }
               flat[entry.key] = entry.value;

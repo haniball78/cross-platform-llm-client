@@ -52,6 +52,7 @@ class _FakeCloud extends CloudService {
     required List<Map<String, String>> messages,
     String? imageBase64,
     int? maxTokens,
+    List<Map<String, dynamic>>? tools,
   }) async {
     calls++;
     lastMessages = messages;

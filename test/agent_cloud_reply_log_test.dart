@@ -40,6 +40,7 @@ class _ScriptedBrain extends InferenceService {
 /// [CloudService.agentCloudProvider] non-null.
 class _FakeCloud extends CloudService {
   String canned = 'cloud answer';
+  List<Map<String, dynamic>>? lastTools;
 
   @override
   Future<String> sendMessageAs(
@@ -47,7 +48,9 @@ class _FakeCloud extends CloudService {
     required List<Map<String, String>> messages,
     String? imageBase64,
     int? maxTokens,
+    List<Map<String, dynamic>>? tools,
   }) async {
+    lastTools = tools;
     return canned;
   }
 }
@@ -117,6 +120,30 @@ void main() {
       );
       expect(lines.any((l) => l.contains('cloud fixed it')), isFalse);
     });
+
+    test('cloud brain receives tool specs when provided', () async {
+      final agent = agentWithBrain(_ScriptedBrain([]));
+      agent.brainMode.value = 'cloud';
+      cloud.canned = 'ok';
+      final tools = [
+        {
+          'type': 'function',
+          'function': {
+            'name': 'local.now',
+            'description': 'time',
+            'parameters': {'type': 'object', 'properties': <String, dynamic>{}},
+          }
+        }
+      ];
+      final reply = await agent.askModel(
+        prompt: 'what time is it',
+        systemPrompt: 'sys',
+        cloudTools: tools,
+      );
+      expect(reply.brain, 'cloud');
+      expect(cloud.lastTools, tools);
+    });
+
 
     test('an ERROR cloud reply leaves no cloud-reply line', () async {
       final agent = agentWithBrain(_ScriptedBrain([

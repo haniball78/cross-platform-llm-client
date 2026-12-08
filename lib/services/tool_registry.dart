@@ -463,6 +463,41 @@ class ToolRegistry {
   static List<ToolDefinition> available(ToolAvailability availability) =>
       all.where((d) => d.isAvailable(availability)).toList();
 
+  /// The usable definitions filtered by the policy allow-list (the
+  /// same intersection the run context / system prompt exposes).
+  static List<ToolDefinition> availableFor(
+    ToolAvailability availability, {
+    Iterable<String>? allowedNames,
+  }) {
+    final allowed = allowedNames?.toSet();
+    return available(availability)
+        .where((d) => allowed == null || allowed.contains(d.name))
+        .toList();
+  }
+
+  /// OpenAI-compatible tool specs for the cloud brain. One function
+  /// per usable definition, named `local.<name>` so the model emits a
+  /// namespaced call; the parser strips the prefix back.
+  static List<Map<String, dynamic>> openAIToolSpecs(
+    ToolAvailability availability, {
+    Iterable<String>? allowedNames,
+  }) {
+    return [
+      for (final def in availableFor(availability, allowedNames: allowedNames))
+        {
+          'type': 'function',
+          'function': {
+            'name': 'local.${def.name}',
+            'description': '${def.description} Example: ${def.example}',
+            'parameters': {
+              'type': 'object',
+              'properties': <String, dynamic>{},
+            },
+          },
+        },
+    ];
+  }
+
   /// The usable definitions matching [filter], in registry order.
   /// An empty filter returns all usable definitions.
   static List<ToolDefinition> availableMatching(

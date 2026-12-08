@@ -178,12 +178,16 @@ class CloudService extends GetxService {
     required List<Map<String, String>> messages,
     String? imageBase64,
     int? maxTokens,
+    List<Map<String, dynamic>>? tools,
   }) async {
     final previous = _providerOverride;
     _providerOverride = provider;
     try {
       return await sendMessage(
-          messages: messages, imageBase64: imageBase64, maxTokens: maxTokens);
+          messages: messages,
+          imageBase64: imageBase64,
+          maxTokens: maxTokens,
+          tools: tools);
     } finally {
       _providerOverride = previous;
     }
@@ -219,6 +223,7 @@ class CloudService extends GetxService {
     double? temperature,
     int? maxTokens,
     void Function(String token)? onToken,
+    List<Map<String, dynamic>>? tools,
   }) async {
     if (!isConfigured) {
       return 'ERROR: No API key configured for $_provider. Go to Settings.';
@@ -235,6 +240,7 @@ class CloudService extends GetxService {
           maxTokens: maxTokens,
           extraHeaders: _openAICompatibleExtraHeaders,
           onToken: onToken,
+          tools: tools,
         );
       }
 
@@ -254,22 +260,28 @@ class CloudService extends GetxService {
               messages, imageBase64, temperature, maxTokens);
         case 'openrouter':
           return await _sendOpenRouter(
-              messages, imageBase64, temperature, maxTokens);
+              messages, imageBase64, temperature, maxTokens,
+              tools: tools);
         case 'deepseek':
           return await _sendDeepSeek(
-              messages, imageBase64, temperature, maxTokens);
+              messages, imageBase64, temperature, maxTokens,
+              tools: tools);
         case 'groq':
           return await _sendGroq(
-              messages, imageBase64, temperature, maxTokens);
+              messages, imageBase64, temperature, maxTokens,
+              tools: tools);
         case 'cerebras':
           return await _sendCerebras(
-              messages, imageBase64, temperature, maxTokens);
+              messages, imageBase64, temperature, maxTokens,
+              tools: tools);
         case 'mistral':
           return await _sendMistral(
-              messages, imageBase64, temperature, maxTokens);
+              messages, imageBase64, temperature, maxTokens,
+              tools: tools);
         case 'custom':
           return await _sendCustomOpenAICompatible(
-              messages, imageBase64, temperature, maxTokens);
+              messages, imageBase64, temperature, maxTokens,
+              tools: tools);
         default:
           return await _sendOpenAI(
               messages, imageBase64, temperature, maxTokens);
@@ -625,8 +637,9 @@ class CloudService extends GetxService {
     List<Map<String, String>> messages,
     String? imageBase64,
     double? temperature,
-    int? maxTokens,
-  ) async {
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) async {
     return _sendOpenAICompatible(
       endpoint: '${AppConstants.openRouterEndpoint}/chat/completions',
       providerLabel: 'OpenRouter',
@@ -638,6 +651,7 @@ class CloudService extends GetxService {
         'HTTP-Referer': 'https://ai-chat.local',
         'X-Title': 'AI Chat',
       },
+      tools: tools,
     );
   }
 
@@ -645,8 +659,9 @@ class CloudService extends GetxService {
     List<Map<String, String>> messages,
     String? imageBase64,
     double? temperature,
-    int? maxTokens,
-  ) async {
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) async {
     return _sendOpenAICompatible(
       endpoint: '${AppConstants.deepSeekEndpoint}/chat/completions',
       providerLabel: 'DeepSeek',
@@ -654,6 +669,7 @@ class CloudService extends GetxService {
       imageBase64: imageBase64,
       temperature: temperature,
       maxTokens: maxTokens,
+      tools: tools,
     );
   }
 
@@ -663,8 +679,9 @@ class CloudService extends GetxService {
     List<Map<String, String>> messages,
     String? imageBase64,
     double? temperature,
-    int? maxTokens,
-  ) async {
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) async {
     return _sendOpenAICompatible(
       endpoint: '${AppConstants.groqEndpoint}/chat/completions',
       providerLabel: 'Groq',
@@ -672,6 +689,7 @@ class CloudService extends GetxService {
       imageBase64: imageBase64,
       temperature: temperature,
       maxTokens: maxTokens,
+      tools: tools,
     );
   }
 
@@ -681,8 +699,9 @@ class CloudService extends GetxService {
     List<Map<String, String>> messages,
     String? imageBase64,
     double? temperature,
-    int? maxTokens,
-  ) async {
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) async {
     return _sendOpenAICompatible(
       endpoint: '${AppConstants.cerebrasEndpoint}/chat/completions',
       providerLabel: 'Cerebras',
@@ -690,6 +709,7 @@ class CloudService extends GetxService {
       imageBase64: imageBase64,
       temperature: temperature,
       maxTokens: maxTokens,
+      tools: tools,
     );
   }
 
@@ -699,8 +719,9 @@ class CloudService extends GetxService {
     List<Map<String, String>> messages,
     String? imageBase64,
     double? temperature,
-    int? maxTokens,
-  ) async {
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) async {
     return _sendOpenAICompatible(
       endpoint: '${AppConstants.mistralEndpoint}/chat/completions',
       providerLabel: 'Mistral',
@@ -708,6 +729,7 @@ class CloudService extends GetxService {
       imageBase64: imageBase64,
       temperature: temperature,
       maxTokens: maxTokens,
+      tools: tools,
     );
   }
 
@@ -715,8 +737,9 @@ class CloudService extends GetxService {
     List<Map<String, String>> messages,
     String? imageBase64,
     double? temperature,
-    int? maxTokens,
-  ) async {
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) async {
     final baseUrl = (_hive.getSetting(AppConstants.keyCustomCloudBaseUrl) ?? '')
         .toString()
         .replaceAll(RegExp(r'/+$'), '');
@@ -728,6 +751,7 @@ class CloudService extends GetxService {
       imageBase64: imageBase64,
       temperature: temperature,
       maxTokens: maxTokens,
+      tools: tools,
     );
   }
 
@@ -739,10 +763,19 @@ class CloudService extends GetxService {
     required double? temperature,
     required int? maxTokens,
     Map<String, String> extraHeaders = const {},
+    List<Map<String, dynamic>>? tools,
   }) async {
     final apiMessages = <Map<String, dynamic>>[];
 
     apiMessages.addAll(_buildOpenAICompatibleMessages(messages, imageBase64));
+
+    final body = buildOpenAICompatibleBody(
+      model: _model,
+      messages: apiMessages,
+      temperature: temperature ?? AppConstants.defaultTemperature,
+      maxTokens: maxTokens ?? AppConstants.defaultMaxTokens,
+      tools: tools,
+    );
 
     final response = await _post(
       Uri.parse(endpoint),
@@ -751,12 +784,7 @@ class CloudService extends GetxService {
         'Content-Type': 'application/json',
         ...extraHeaders,
       },
-      body: jsonEncode({
-        'model': _model,
-        'messages': apiMessages,
-        'temperature': temperature ?? AppConstants.defaultTemperature,
-        'max_tokens': maxTokens ?? AppConstants.defaultMaxTokens,
-      }),
+      body: jsonEncode(body),
     );
 
     if (response.statusCode != 200) {
@@ -764,7 +792,72 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
-    return data['choices'][0]['message']['content'] ?? '';
+    return extractOpenAICompatibleReply(data as Map);
+  }
+
+  /// Builds the OpenAI-compatible request body. When [tools] is
+  /// non-empty, adds `tools` and `tool_choice: "auto"`; when absent
+  /// the body is identical to the pre-tools shape (no extra keys).
+  static Map<String, dynamic> buildOpenAICompatibleBody({
+    required String model,
+    required List<Map<String, dynamic>> messages,
+    required double temperature,
+    required int maxTokens,
+    List<Map<String, dynamic>>? tools,
+    bool stream = false,
+  }) {
+    final body = <String, dynamic>{
+      'model': model,
+      'messages': messages,
+      'temperature': temperature,
+      'max_tokens': maxTokens,
+    };
+    if (stream) body['stream'] = true;
+    if (tools != null && tools.isNotEmpty) {
+      body['tools'] = tools;
+      body['tool_choice'] = 'auto';
+    }
+    return body;
+  }
+
+  /// Extracts the assistant reply text. When the message carries
+  /// `tool_calls`, converts each to the JSON the agent parser reads
+  /// (`{"name":"<name>","arguments":{...}}`). Otherwise returns the
+  /// text content (or '').
+  static String extractOpenAICompatibleReply(Map data) {
+    final choices = data['choices'];
+    if (choices is! List || choices.isEmpty) return '';
+    final choice = choices.first;
+    if (choice is! Map) return '';
+    final message = choice['message'];
+    if (message is! Map) return '';
+    final toolCalls = message['tool_calls'];
+    if (toolCalls is List && toolCalls.isNotEmpty) {
+      final lines = <String>[];
+      for (final call in toolCalls) {
+        if (call is! Map) continue;
+        final function = call['function'];
+        if (function is! Map) continue;
+        final name = function['name']?.toString() ?? '';
+        if (name.isEmpty) continue;
+        final rawArgs = function['arguments'];
+        dynamic args;
+        if (rawArgs is String) {
+          try {
+            args = jsonDecode(rawArgs);
+          } catch (_) {
+            args = <String, dynamic>{};
+          }
+        } else if (rawArgs is Map) {
+          args = Map<String, dynamic>.from(rawArgs);
+        } else {
+          args = <String, dynamic>{};
+        }
+        lines.add(jsonEncode({'name': name, 'arguments': args}));
+      }
+      if (lines.isNotEmpty) return lines.join('\n');
+    }
+    return message['content']?.toString() ?? '';
   }
 
   Future<String> _streamOpenAICompatible({
@@ -776,6 +869,7 @@ class CloudService extends GetxService {
     required int? maxTokens,
     required void Function(String token) onToken,
     Map<String, String> extraHeaders = const {},
+    List<Map<String, dynamic>>? tools,
   }) async {
     final request = http.Request('POST', Uri.parse(endpoint));
     request.headers.addAll({
@@ -784,13 +878,14 @@ class CloudService extends GetxService {
       'Accept': 'text/event-stream',
       ...extraHeaders,
     });
-    request.body = jsonEncode({
-      'model': _model,
-      'messages': _buildOpenAICompatibleMessages(messages, imageBase64),
-      'temperature': temperature ?? AppConstants.defaultTemperature,
-      'max_tokens': maxTokens ?? AppConstants.defaultMaxTokens,
-      'stream': true,
-    });
+    request.body = jsonEncode(buildOpenAICompatibleBody(
+      model: _model,
+      messages: _buildOpenAICompatibleMessages(messages, imageBase64),
+      temperature: temperature ?? AppConstants.defaultTemperature,
+      maxTokens: maxTokens ?? AppConstants.defaultMaxTokens,
+      tools: tools,
+      stream: true,
+    ));
 
     final client = http.Client();
     _activeStreamClient = client;
