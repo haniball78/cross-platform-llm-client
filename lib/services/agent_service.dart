@@ -50,7 +50,15 @@ class _BrainReply {
   /// or its reply was unusable.
   final bool escalated;
 
-  const _BrainReply(this.brain, this.text, [this.escalated = false]);
+  /// True when this text is askModel's own local retry, not the
+  /// round's first reply: the first local reply looked like a tool
+  /// call but did not parse, so askModel asked once more for only
+  /// the JSON call and this is what came back. The loop's nets must
+  /// not stack a second reminder on it (see the text-claim net).
+  final bool retriedLocally;
+
+  const _BrainReply(this.brain, this.text,
+      [this.escalated = false, this.retriedLocally = false]);
 }
 
 /// Result of one tool loop, for the chat.
@@ -936,6 +944,18 @@ class AgentService extends GetxService {
     // (see the safety net below the plan-adoption block) — never one
     // per round.
     var cutOffToolCallRetried = false;
+    // A text claim that a step is done gets exactly one reminder per
+    // run (see the `call == null` branch below) — never one per
+    // round: a model that keeps claiming in text ends with an honest
+    // note naming the open step instead of a reminder loop.
+    var textClaimReminded = false;
+    // True when this round's reply was already substituted by another
+    // net (a cut-off or invalid-args coherent retry, or the cut-off-
+    // twice note): nets do not stack — that net's verdict is the
+    // round's reply, so the text-claim net below does not fire on
+    // it. Reset at the start of every round; unlike the flags above
+    // it is per-round, not per-run.
+    var replyReplacedByNet = false;
     // A tool call missing required arguments gets exactly one retry
     // per run (see the validation below the cut-off net) — never one
     // per round.
@@ -995,6 +1015,8 @@ class AgentService extends GetxService {
         stopped = true;
         break;
       }
+      // A fresh round: no net has substituted this round's reply yet.
+      replyReplacedByNet = false;
       // Prompt for this round: a plan probe on round 1, the current
       // step's goal in plan mode, the tool result otherwise.
       var prompt = lastUserTurn;
@@ -1307,15 +1329,19 @@ class AgentService extends GetxService {
           replyBrain = retryReply.brain;
         } else if (!_looksLikeCutOffToolCall(retryReply.text)) {
           // Coherent retry (plain text) — use it as this round's
-          // reply instead of the discarded fragment.
+          // reply instead of the discarded fragment. This net has
+          // spoken for the round: the text-claim net below does not
+          // fire on a substituted reply.
           replyText = retryReply.text;
           replyBrain = retryReply.brain;
+          replyReplacedByNet = true;
         } else {
           // Cut off twice: say so plainly instead of showing a
           // fragment of JSON as the final answer.
           replyText = 'My reply was cut off twice before I could act '
               'on this step — please ask again in smaller parts.';
           replyBrain = retryReply.brain;
+          replyReplacedByNet = true;
         }
       }
       var call = _parseToolCall(replyText);
@@ -1387,11 +1413,14 @@ class AgentService extends GetxService {
         } else if (retryCall == null &&
             !_looksLikeToolCall(retryReply.text)) {
           // Coherent retry (plain text) — use it as this round's
-          // reply instead of the discarded call.
+          // reply instead of the discarded call. This net has spoken
+          // for the round: the text-claim net below does not fire on
+          // a substituted reply.
           replyText = retryReply.text;
           replyBrain = retryReply.brain;
           call = null;
           missing = null;
+          replyReplacedByNet = true;
         }
         // Otherwise the retry is still invalid (or cut off): the
         // failed-result path below reports it without executing.
@@ -1441,11 +1470,100 @@ class AgentService extends GetxService {
               'not come out right — please ask again in smaller parts.';
           break;
         }
-        // A think-only reply strips to nothing: end with an honest
-        // note instead of an empty message (same principle as the
-        // cut-off nets).
-        finalText = honestFinalText(replyText);
-        break;
+        // A plain-text claim that a step is done, while a plan is
+        // still running, is never a final answer (live proof
+        // 2026-12-07 00:32: the model answered 'Step 1 done: Set
+        // screen brightness to 50' with no `Tool call:` line, the
+        // brightness stayed 53, and the run ended as if done). A step
+        // is only marked done when a tool executes and verifies (see
+        // the plan-mode block below) — a text claim must not end the
+        // run. One reminder per run, slim packet like the cut-off
+        // nets: if the retry carries a valid tool call the loop
+        // continues with it; if it is text again, the run ends with
+        // an honest note naming the open step, never the model's
+        // false claim. Chat mode (plan == null) is untouched: a
+        // plain-text reply there stays the final answer. The net
+        // fires only on a claim ([claimsStepDone]): a generic final
+        // answer ('Done.') names no step and is accepted as before.
+        // It fires only on the round's own first reply: text another
+        // net already substituted (cut-off / invalid-args coherent
+        // retry) is that net's verdict and is accepted as before —
+        // that is why a malformed call's retry 'Done.' still ends
+        // the run instead of earning a reminder. It also fires only
+        // for a step never attempted (status pending): a retry
+        // round's text answers a step whose one corrective retry is
+        // already spent, so reminding again would be a second retry
+        // of the same step. And never on askModel's own local retry
+        // (effectiveReply.retriedLocally): the first reply of that
+        // round was a malformed tool call, askModel already retried
+        // it once inside askModel, and the text that came back is
+        // that retry's verdict — accepted as before.
+        final openStep = plan?.current;
+        if (plan != null &&
+            !plan.isComplete &&
+            openStep != null &&
+            openStep.status == AgentPlanStepStatus.pending &&
+            !textClaimReminded &&
+            !replyReplacedByNet &&
+            !effectiveReply.retriedLocally &&
+            !_looksLikeToolCall(replyText) &&
+            claimsStepDone(replyText, plan)) {
+          textClaimReminded = true;
+          final openIndex = plan.currentIndex;
+          _recordAgentEvent(AgentEvent(
+            kind: AgentEventKind.error,
+            text: 'Model claimed step ${openIndex + 1} done without a '
+                'tool call',
+            details: _head(replyText, rawReplyLogMaxChars),
+            round: round,
+          ));
+          _logToolFailure(
+              'Model claimed a step done without a tool call',
+              details: _head(replyText, rawReplyLogMaxChars));
+          final reminderReply = await askModel(
+            prompt: '$prompt\n\nStep ${openIndex + 1} '
+                '"${openStep.text}" is still open — no tool was '
+                'executed for it. Execute the tool call for this step '
+                'now; a text claim does not complete a step.',
+            systemPrompt: agentPrompt,
+            history: messages,
+            maxTokens: stepReplyMaxTokens,
+            allowCloud: cloudAllowed,
+            // Slim packet (see askModel): the reminder only needs
+            // the last turn and the last tool result to re-emit the
+            // step's call.
+            recentTurns: AppConstants.contextRetryRecentTurns,
+            maxToolResultChars:
+                AppConstants.contextRetryMaxToolResultChars,
+          );
+          final reminderCall = _parseToolCall(reminderReply.text);
+          if (reminderCall != null) {
+            fillMissingPathFromEditTarget(reminderCall, editTarget);
+          }
+          if (reminderCall != null &&
+              missingToolArgs(reminderCall, exampleFile: editTarget) ==
+                  null) {
+            // A valid call for the open step: continue the loop
+            // with it — fall through to execution below.
+            replyText = reminderReply.text;
+            replyBrain = reminderReply.brain;
+            call = reminderCall;
+          } else {
+            // Text again (or an invalid / cut-off call): end with
+            // an honest note naming the open step. The model's false
+            // claim never reaches the user.
+            finalText = 'Step ${openIndex + 1} "${openStep.text}" is '
+                'still open — I did not run a tool for it, so it is '
+                'not done. Please ask again in smaller parts.';
+            break;
+          }
+        } else {
+          // A think-only reply strips to nothing: end with an honest
+          // note instead of an empty message (same principle as the
+          // cut-off nets).
+          finalText = honestFinalText(replyText);
+          break;
+        }
       }
       // Execution-time edit enforcement (see rewriteWriteCallPath):
       // the plan-text rewrite only steers the plan, and a cloud step
@@ -2320,7 +2438,12 @@ class AgentService extends GetxService {
           budgetedHistory,
           imagePath: localShotPath,
         );
-        if (_parseToolCall(retry) != null) return _BrainReply('local', retry);
+        if (_parseToolCall(retry) != null) {
+          // A valid call from askModel's own local retry: the loop
+          // executes it, and the text-claim net never sees it — but
+          // mark it retried so the flag tells the truth.
+          return _BrainReply('local', retry, false, true);
+        }
         _logUnparseableLocalReply(retry, attempt: 'local retry');
         // Phase 6: broken JSON twice — the policy's jsonFailure
         // decision. With no provider saved the policy stays local
@@ -2335,7 +2458,12 @@ class AgentService extends GetxService {
           estimatedTokens: packet.estimatedTokens,
           localContextSize: _localContextSize,
         );
-        if (!jsonDecision.escalate) return _BrainReply('local', retry);
+        if (!jsonDecision.escalate) {
+          // The local retry's text is askModel's verdict for this
+          // round: flag it so the loop's text-claim net does not
+          // stack a reminder on a reply that already had its retry.
+          return _BrainReply('local', retry, false, true);
+        }
         final cloud = await _askCloud(prompt, budgetedSystem, budgetedHistory,
             maxTokens: maxTokens, imageBase64: cloudShotBase64);
         return _BrainReply('cloud', cloud, true);
@@ -3181,6 +3309,28 @@ class AgentService extends GetxService {
       reply.contains('<|"|>') ||
       _angleCallTail(reply) != null ||
       _delimitedToolName(reply) != null;
+
+  /// True when the reply claims a step of [plan] is done without
+  /// calling a tool: it says 'done' and names the step — the plan's
+  /// own done-line shape ('Step 1 done: ...', 'Step 2 is done') or
+  /// the open step's text. A generic final answer ('Done.') names
+  /// no step and is not a claim: the loop accepts it as the final
+  /// answer, as before. Think tags are stripped first, so a
+  /// <think> musing about a step is not a claim. Pure, so tests can
+  /// assert the detection.
+  ///
+  /// Live proof 2026-12-07 00:32: 'Step 1 done: Set screen
+  /// brightness to 50' with no `Tool call:` line, brightness stayed
+  /// 53, and the run ended as if done.
+  static bool claimsStepDone(String reply, AgentPlan plan) {
+    final answer = splitThoughtTags(reply).answer;
+    if (!answer.toLowerCase().contains('done')) return false;
+    if (RegExp(r'step\s*\d+', caseSensitive: false).hasMatch(answer)) {
+      return true;
+    }
+    final open = plan.current;
+    return open != null && answer.contains(open.text);
+  }
 
   /// Extracts the first tool call from the model reply, or null when
   /// there is none. JSON first (the documented format); when that

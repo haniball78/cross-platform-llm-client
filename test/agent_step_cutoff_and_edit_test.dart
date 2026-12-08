@@ -409,5 +409,122 @@ void main() {
       expect(retryChars, lessThan(firstChars));
       expect(retryChars, lessThan(500));
     });
+
+  group('text claim is not a done step', () {
+    // Live proof 2026-12-07 00:32: in a running plan (step 1 =
+    // brightness 50) the model answered 'Step 1 done: Set screen
+    // brightness to 50' with no `Tool call:` line, the brightness
+    // stayed 53, and the run ended as if done. A text claim must
+    // never end a running plan: one reminder, then an honest note
+    // naming the open step.
+    const claim = '✓ Step 1 done: Read notes.docx';
+
+    test('a text claim gets one reminder, then an honest note',
+        () async {
+      final (:result, :prompts, histories: _) = await runLoop([
+        planJson,
+        claim,
+        'I already read it, it is done.',
+      ], request: request);
+      expect(result.hitLimit, isFalse);
+      // The final answer names the open step — never the claim.
+      expect(result.finalText, contains('still open'));
+      expect(result.finalText, contains('Read notes.docx'));
+      expect(result.finalText, isNot(contains('✓ Step 1 done')));
+      // The step never ran: no done line, no tool at all.
+      expect(result.toolUses.join('\n'), isNot(contains('Step 1 done:')));
+      expect(result.toolUses.join('\n'), isNot(contains('guestRead')));
+      // Probe, claim round, one reminder — and only one.
+      expect(prompts.length, 3);
+      expect(
+        prompts.where((p) => p.contains('still open')).length,
+        1,
+      );
+      expect(
+        prompts.any((p) => p.contains('a text claim does not complete')),
+        isTrue,
+      );
+    });
+
+    test('a valid tool call after the reminder runs the step',
+        () async {
+      final (:result, :prompts, histories: _) = await runLoop([
+        planJson,
+        claim,
+        '{"tool":"guestRead","path":"notes.docx"}',
+        validWrite,
+        '{"tool":"guestShare","path":"notes.docx"}',
+        'Done.',
+      ], request: request);
+      expect(result.hitLimit, isFalse);
+      expect(result.finalText, contains('Done'));
+      // The reminder ran, then the whole plan executed.
+      expect(prompts.any((p) => p.contains('still open')), isTrue);
+      expect(result.toolUses.join('\n'), contains('guestRead'));
+      expect(result.toolUses.join('\n'), contains('guestWriteDocx'));
+      expect(result.toolUses.join('\n'), contains('guestShare'));
+      expect(result.toolUses.join('\n'), contains('Step 1 done:'));
+      // Probe, claim round, reminder, step 2, step 3, plan-done.
+      expect(prompts.length, 6);
+    });
+
+    test('chat mode: plain text stays the final answer', () async {
+      final (:result, :prompts, histories: _) = await runLoop(
+        ['It is 10:30, no plan needed.'],
+        request: 'What time is it?',
+      );
+      expect(result.hitLimit, isFalse);
+      expect(result.finalText, 'It is 10:30, no plan needed.');
+      // No plan, no reminder: one prompt, the answer itself.
+      expect(prompts.length, 1);
+      expect(prompts.any((p) => p.contains('still open')), isFalse);
+    });
+  });
+
+  group('AgentService.claimsStepDone', () {
+    AgentPlan twoStepPlan() => AgentPlan([
+          AgentPlanStep('Read notes.docx'),
+          AgentPlanStep('Write the report back to notes.docx'),
+        ]);
+
+    test('the live claim shape is a claim', () {
+      expect(
+        AgentService.claimsStepDone(
+            '✓ Step 1 done: Read notes.docx', twoStepPlan()),
+        isTrue,
+      );
+      expect(
+        AgentService.claimsStepDone(
+            'Step 2 is done now', twoStepPlan()),
+        isTrue,
+      );
+    });
+
+    test('a generic final answer is not a claim', () {
+      expect(AgentService.claimsStepDone('Done.', twoStepPlan()), isFalse);
+      expect(
+        AgentService.claimsStepDone(
+            'I set the brightness', twoStepPlan()),
+        isFalse,
+      );
+    });
+
+    test('naming the open step text with done is a claim', () {
+      expect(
+        AgentService.claimsStepDone(
+            'Done — Read notes.docx is finished', twoStepPlan()),
+        isTrue,
+      );
+    });
+
+    test('a think tag musing about a step is not a claim', () {
+      expect(
+        AgentService.claimsStepDone(
+            '<think>Step 1 done? I should check.</think>Working on it.',
+            twoStepPlan()),
+        isFalse,
+      );
+    });
+  });
   });
 }
