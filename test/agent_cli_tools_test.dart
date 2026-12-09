@@ -60,12 +60,37 @@ void main() {
           command,
           contains(
               "GROQ_API_KEY='gsk_testkey123' opencode run "));
-      expect(command, endsWith('--format json'));
+      expect(command, contains('--format json'));
+      // The model is named explicitly (t28: opencode's default
+      // resolution hangs with a valid Groq key and picks
+      // whisper-large-v3-turbo when it does proceed).
+      expect(command, endsWith("--model 'groq/openai/gpt-oss-120b'"));
       // The task's quote is escaped, never left to break out of
       // the quoting; the key is a per-command prefix, never
       // exported into the session.
       expect(command, contains('\'"\'"\''));
       expect(command, isNot(contains('export ')));
+    });
+
+    test('opencode command uses the configured Groq model', () {
+      final command = CliTools.buildOpencodeCommand('hi', 'gsk_testkey123',
+          model: 'openai/gpt-oss-20b');
+      expect(command, endsWith("--model 'groq/openai/gpt-oss-20b'"));
+    });
+
+    test('opencode command falls back to the default model when '
+        'the setting is blank', () {
+      final command = CliTools.buildOpencodeCommand('hi', 'gsk_testkey123',
+          model: '   ');
+      expect(command, endsWith("--model 'groq/openai/gpt-oss-120b'"));
+      expect(command, isNot(contains('--model groq/')));
+    });
+
+    test('opencode command does not double the groq/ prefix', () {
+      final command = CliTools.buildOpencodeCommand('hi', 'gsk_testkey123',
+          model: 'groq/openai/gpt-oss-20b');
+      expect(command, contains("--model 'groq/openai/gpt-oss-20b'"));
+      expect(command, isNot(contains('groq/groq/')));
     });
 
     test('claude command probes the binary, then runs with the '

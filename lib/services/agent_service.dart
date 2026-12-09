@@ -4282,6 +4282,17 @@ class AgentService extends GetxService {
               'Background tasks.';
         case 'opencodeRun':
           final extraEnv = _opencodeExtraEnv();
+          // The model opencode runs with: the user's configured
+          // Groq model, so the CLI never has to resolve a default
+          // (that resolution hangs with a valid key — t28, 4/4
+          // agent runs stuck after opencode's `init` line).
+          final groqModel = Get.isRegistered<HiveService>()
+              ? Get.find<HiveService>().getSetting<String>(
+                    AppConstants.keyGroqModel,
+                    defaultValue: CliTools.defaultGroqModel,
+                  ) ??
+                  CliTools.defaultGroqModel
+              : CliTools.defaultGroqModel;
           return await _runCliTool(
             tool: 'opencodeRun',
             binary: CliTools.opencodeBinary,
@@ -4291,7 +4302,7 @@ class AgentService extends GetxService {
             task: '${call['task'] ?? ''}',
             timeout: (call['timeout'] as num?)?.toInt(),
             buildCommand: (task, key) => CliTools.buildOpencodeCommand(
-                task, key, extraEnv: extraEnv),
+                task, key, extraEnv: extraEnv, model: groqModel),
           );
         case 'claudeRun':
           return await _runCliTool(

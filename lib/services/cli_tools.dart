@@ -271,18 +271,45 @@ class CliTools {
         'echo \$? > $agyInstallDonePath',
       ];
 
+  /// The Groq model opencode runs with when the user has not picked
+  /// one in Settings → Models (matches SettingsController.groqModel).
+  static const String defaultGroqModel = 'openai/gpt-oss-120b';
+
+  /// The opencode model id for [model]: `groq/<model>`, unless the
+  /// setting already carries the provider prefix. A blank setting
+  /// (a cleared text field) falls back to the default instead of
+  /// producing `--model groq/`.
+  static String _opencodeModelId(String model) {
+    final trimmed = model.trim();
+    final base = trimmed.isEmpty ? defaultGroqModel : trimmed;
+    return base.startsWith('groq/') ? base : 'groq/$base';
+  }
+
   /// Builds the guest bash command for `opencode run <task>
-  /// --format json` with [key] as an env var for this command only.
-  /// The probe first: when the binary is absent the command prints
-  /// the marker and exits 127 instead of failing with a bare
-  /// "command not found".
+  /// --format json --model groq/<model>` with [key] as an env var
+  /// for this command only. The probe first: when the binary is
+  /// absent the command prints the marker and exits 127 instead of
+  /// failing with a bare "command not found".
+  ///
+  /// The model is named explicitly, never left to opencode's
+  /// default resolution: device-proven 2026-12-09 (t28) that with
+  /// a valid Groq key and no --model, opencode hangs in startup
+  /// right after its `init` log line — 4/4 agent runs (Gemma F2
+  /// twice, Q4 F2 twice), 120s timeout, never creating a session —
+  /// while the same binary with no key (big-pickle) or a bad key
+  /// (fast 401) proceeds in under a second; and when the default
+  /// resolution does proceed it picks whisper-large-v3-turbo, an
+  /// audio model, for a coding task. Naming the model removes
+  /// that whole step.
   static String buildOpencodeCommand(String task, String key,
-          {Map<String, String> extraEnv = const {}}) =>
+          {Map<String, String> extraEnv = const {},
+          String model = defaultGroqModel}) =>
       _buildCommand(
         binary: opencodeBinary,
         envVar: groqEnvVar,
         key: key,
-        args: 'run ${shellQuote(task)} --format json',
+        args: 'run ${shellQuote(task)} --format json '
+            '--model ${shellQuote(_opencodeModelId(model))}',
         extraEnv: extraEnv,
       );
 
