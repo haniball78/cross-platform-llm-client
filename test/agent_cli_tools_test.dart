@@ -64,7 +64,10 @@ void main() {
       // The model is named explicitly (t28: opencode's default
       // resolution hangs with a valid Groq key and picks
       // whisper-large-v3-turbo when it does proceed).
-      expect(command, endsWith("--model 'groq/openai/gpt-oss-120b'"));
+      expect(command, contains("--model 'groq/openai/gpt-oss-120b'"));
+      // Stdin is closed (t28b: opencode blocks reading stdin on
+      // the agent's never-closing pipe; closed stdin unblocks it).
+      expect(command, endsWith(' < /dev/null'));
       // The task's quote is escaped, never left to break out of
       // the quoting; the key is a per-command prefix, never
       // exported into the session.
@@ -75,14 +78,16 @@ void main() {
     test('opencode command uses the configured Groq model', () {
       final command = CliTools.buildOpencodeCommand('hi', 'gsk_testkey123',
           model: 'openai/gpt-oss-20b');
-      expect(command, endsWith("--model 'groq/openai/gpt-oss-20b'"));
+      expect(command, contains("--model 'groq/openai/gpt-oss-20b'"));
+      expect(command, endsWith(' < /dev/null'));
     });
 
     test('opencode command falls back to the default model when '
         'the setting is blank', () {
       final command = CliTools.buildOpencodeCommand('hi', 'gsk_testkey123',
           model: '   ');
-      expect(command, endsWith("--model 'groq/openai/gpt-oss-120b'"));
+      expect(command, contains("--model 'groq/openai/gpt-oss-120b'"));
+      expect(command, endsWith(' < /dev/null'));
       expect(command, isNot(contains('--model groq/')));
     });
 
@@ -103,8 +108,23 @@ void main() {
           command,
           contains(
               "ANTHROPIC_API_KEY='sk-ant-test123' claude -p "));
-      expect(command, endsWith('--output-format json'));
+      expect(command, contains('--output-format json'));
+      expect(command, endsWith(' < /dev/null'));
       expect(command, isNot(contains('export ')));
+    });
+
+    test('both CLI commands close stdin — the agent bash pipe '
+        'never closes, and a CLI left reading it hangs (t28b)', () {
+      final opencode =
+          CliTools.buildOpencodeCommand('hi', 'gsk_testkey123');
+      final claude =
+          CliTools.buildClaudeCommand('hi', 'sk-ant-test123');
+      expect(opencode, endsWith(' < /dev/null'));
+      expect(claude, endsWith(' < /dev/null'));
+      // The redirect is the command's own stdin, after its args —
+      // never inside the quoted task, never on the probe.
+      expect(opencode, contains("--model 'groq/openai/gpt-oss-120b' < /dev/null"));
+      expect(claude, contains('--output-format json < /dev/null'));
     });
   });
 

@@ -338,9 +338,18 @@ class CliTools {
       '$envVar=${shellQuote(key)}',
       for (final e in extraEnv.entries) '${e.key}=${shellQuote(e.value)}',
     ].join(' ');
+    // Close stdin: the command runs in the agent's persistent
+    // guest bash, whose stdin is a pipe that never closes — and
+    // opencode blocks reading stdin on that pipe (device-proven
+    // 2026-12-09/10, t28b: the exact agent command hung after
+    // opencode's `init` for 150 s with stdin open, and proceeded
+    // to create a session and stream the moment stdin was closed).
+    // The CLIs take the task as an argument and never need stdin,
+    // so closing it cannot change a result — it only removes the
+    // wait. Applies to both CLI wrappers built here.
     return 'command -v $binary >/dev/null 2>&1 || '
         '{ echo $notInstalledMarker; exit 127; }; '
-        '$envPrefix $binary $args';
+        '$envPrefix $binary $args < /dev/null';
   }
 
   /// Splits a guest-shell result ("exit=<code>\n<body>") into its
