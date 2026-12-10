@@ -61,6 +61,14 @@ class AppConstants {
   static const String keyDeepSeekKey = 'deepseek_api_key';
   static const String keyGroqKey = 'groq_api_key';
   static const String keyGroqKeyBackups = 'groq_api_key_backups';
+  // t28g — opencode's OWN API key (opencode.ai/zen, e.g. opencode/
+  // big-pickle): NOT the Groq key. The value that used to sit in
+  // the Groq slot was the opencode key all along (the 401 in t28f
+  // was the app sending it to api.groq.com); the one-time
+  // migration in SettingsController moves it here and clears the
+  // Groq slot. keyOpencodeKeyMigrated records that the move ran.
+  static const String keyOpencodeKey = 'opencode_api_key';
+  static const String keyOpencodeKeyMigrated = 'opencode_key_migrated';
   static const String keyOpencodeExtraProviders =
       'opencode_extra_providers';
   static const String keyCerebrasKey = 'cerebras_api_key';

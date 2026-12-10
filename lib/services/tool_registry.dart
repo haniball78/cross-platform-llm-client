@@ -430,9 +430,10 @@ class ToolRegistry {
     ToolDefinition(
       name: 'opencodeRun',
       description: 'runs a coding task with opencode in the Linux guest '
-          '(headless, uses the Groq API key saved in Settings → CLI '
-          'tools); one instruction per call — pass "timeout" in seconds '
-          '(max 120) for a long task',
+          '(headless, uses the opencode API key saved in Settings → CLI '
+          'tools; a Groq model runs only when one is picked and a Groq '
+          'key is saved); one instruction per call — pass "timeout" in '
+          'seconds (max 120) for a long task',
       example: '{"tool":"opencodeRun","task":"..."}',
       requiredArgs: ['task'],
       keywords: ['opencode', 'code', 'coding', 'cli'],

@@ -195,7 +195,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(find.text('opencode — Groq API key'), findsOneWidget);
+    expect(find.text('opencode — opencode API key (الأصلي)'),
+        findsOneWidget);
+    expect(find.text('opencode — Groq API key (optional)'),
+        findsOneWidget);
   });
 
   testWidgets('tapping Unload asks first; cancelling keeps the model '

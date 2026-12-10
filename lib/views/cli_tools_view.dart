@@ -13,7 +13,7 @@ import '../services/cli_tools.dart';
 String cliToolsSummary() {
   final settings = Get.find<SettingsController>();
   final set = [
-    settings.groqKey.value,
+    settings.opencodeKey.value,
     settings.anthropicKey.value,
     settings.googleKey.value,
   ].where((k) => k.trim().isNotEmpty).length;
@@ -22,12 +22,13 @@ String cliToolsSummary() {
 
 /// The CLI tools page, reached from Models → CLI tools (moved out
 /// of Settings 2026-12-06): one obscured key field per tool, plus
-/// the opencode installer for the Linux guest. The fields reuse the
-/// cloud-provider keys already stored in settings (Groq, Anthropic,
-/// Google) — no second copy of any key. Keys are typed here by the
-/// user, stored in Hive settings, and passed to the guest as
-/// environment variables only when a task runs — never written to a
-/// file, never sent to the agent in chat.
+/// the opencode installer for the Linux guest. The opencode key is
+/// opencode's own (opencode.ai/zen) — its own Hive slot; the other
+/// fields reuse the cloud-provider keys already stored in settings
+/// (Groq, Anthropic, Google) — no second copy of any key. Keys are
+/// typed here by the user, stored in Hive settings, and passed to
+/// the guest as environment variables only when a task runs — never
+/// written to a file, never sent to the agent in chat.
 ///
 /// The page reads no observables outside the install card (its
 /// fields use plain TextEditingControllers), so it must not be
@@ -73,11 +74,26 @@ class _CliToolsPageState extends State<CliToolsPage> {
         children: [
           const SizedBox(height: 8),
           _CliKeyField(
-            label: 'opencode — Groq API key',
+            label: 'opencode — opencode API key (الأصلي)',
+            hint: 'Paste opencode key',
+            textController: settings.opencodeKeyController,
+            note: 'opencode\u2019s own key (opencode.ai/zen) — for '
+                'opencode/big-pickle and other opencode models. This '
+                'is the key opencode runs with by default.',
+            onSave: (value) async {
+              await settings.setApiKey('opencode', value);
+              if (context.mounted) {
+                _confirmSaved(context, 'opencode API key saved');
+              }
+            },
+          ),
+          _CliKeyField(
+            label: 'opencode — Groq API key (optional)',
             hint: 'Paste Groq key (gsk_…)',
             textController: settings.groqKeyController,
-            note: 'opencode runs in the Linux guest with this key — the '
-                'same key as the Groq cloud provider.',
+            note: 'Optional — only used when a Groq model is picked '
+                'in Settings → Models. Never the opencode key above: '
+                'that one is for opencode\u2019s own models.',
             onSave: (value) async {
               await settings.setApiKey('groq', value);
               if (context.mounted) {
@@ -437,7 +453,7 @@ class _BackupKeysSectionState extends State<_BackupKeysSection> {
 }
 
 /// Other providers for opencode ONLY: opencode is a multi-provider
-/// client, so besides its own Groq key it can also use keys from
+/// client, so besides its own key it can also use keys from
 /// other providers (Google, Mistral, ...). Each row here is one
 /// provider's key, passed to opencode as an env var on every run,
 /// so opencode sees that provider too. Adding a provider fills
@@ -553,7 +569,7 @@ class _ExtraProvidersSectionState extends State<_ExtraProvidersSection> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: Text(
               'opencode sees these keys too — add a provider it can '
-              'use besides Groq. The key fills in from the one already '
+              'use besides its own models. The key fills in from the one already '
               'saved for that provider; change it here if needed.',
               style: t.small,
             ),

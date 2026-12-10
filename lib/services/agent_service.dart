@@ -4281,28 +4281,65 @@ class AgentService extends GetxService {
               'while the app is in the background; see Settings → '
               'Background tasks.';
         case 'opencodeRun':
-          final extraEnv = _opencodeExtraEnv();
-          // The model opencode runs with: the user's configured
-          // Groq model, so the CLI never has to resolve a default
-          // (that resolution hangs with a valid key — t28, 4/4
-          // agent runs stuck after opencode's `init` line).
-          final groqModel = Get.isRegistered<HiveService>()
-              ? Get.find<HiveService>().getSetting<String>(
-                    AppConstants.keyGroqModel,
-                    defaultValue: CliTools.defaultGroqModel,
-                  ) ??
-                  CliTools.defaultGroqModel
-              : CliTools.defaultGroqModel;
+          // t28g — which provider opencode runs with, from what is
+          // actually saved. The RAW stored groq_model value (null
+          // when the user never picked one: the code default is NOT
+          // an explicit configuration) plus the saved Groq key
+          // decide it — see CliTools.resolveOpencodeRun. Default is
+          // opencode's own model with the opencode key; a Groq run
+          // needs an explicitly configured Groq model AND a Groq
+          // key, so the opencode key is never sent to Groq (the
+          // t28f 401). The model is always named explicitly: with
+          // no --model, opencode hangs in startup after its `init`
+          // line (t28, 4/4 agent runs stuck, 120s timeout).
+          final hive = Get.isRegistered<HiveService>()
+              ? Get.find<HiveService>()
+              : null;
+          final storedGroqModel =
+              hive?.getSetting<String>(AppConstants.keyGroqModel);
+          final groqKey =
+              hive?.getSetting<String>(AppConstants.keyGroqKey) ?? '';
+          final target = CliTools.resolveOpencodeRun(
+            groqModel: storedGroqModel,
+            hasGroqKey: groqKey.trim().isNotEmpty,
+          );
+          // Extra providers' keys, plus the Groq key on an opencode
+          // run so opencode still sees Groq too (on a Groq run it
+          // is the primary key instead — never passed twice).
+          final extraEnv = Map<String, String>.of(_opencodeExtraEnv());
+          if (target.envVar != CliTools.groqEnvVar &&
+              groqKey.trim().isNotEmpty) {
+            extraEnv[CliTools.groqEnvVar] = groqKey.trim();
+          }
+          if (target.envVar == CliTools.groqEnvVar) {
+            return await _runCliTool(
+              tool: 'opencodeRun',
+              binary: CliTools.opencodeBinary,
+              hiveKey: AppConstants.keyGroqKey,
+              backupHiveKey: AppConstants.keyGroqKeyBackups,
+              keyLabel: 'Groq API key',
+              task: '${call['task'] ?? ''}',
+              timeout: (call['timeout'] as num?)?.toInt(),
+              buildCommand: (task, key) =>
+                  CliTools.buildOpencodeCommand(task, key,
+                      extraEnv: extraEnv,
+                      envVar: CliTools.groqEnvVar,
+                      model: target.model),
+            );
+          }
           return await _runCliTool(
             tool: 'opencodeRun',
             binary: CliTools.opencodeBinary,
-            hiveKey: AppConstants.keyGroqKey,
-            backupHiveKey: AppConstants.keyGroqKeyBackups,
-            keyLabel: 'Groq API key',
+            hiveKey: AppConstants.keyOpencodeKey,
+            backupHiveKey: null,
+            keyLabel: 'opencode API key',
             task: '${call['task'] ?? ''}',
             timeout: (call['timeout'] as num?)?.toInt(),
-            buildCommand: (task, key) => CliTools.buildOpencodeCommand(
-                task, key, extraEnv: extraEnv, model: groqModel),
+            buildCommand: (task, key) =>
+                CliTools.buildOpencodeCommand(task, key,
+                    extraEnv: extraEnv,
+                    envVar: CliTools.opencodeEnvVar,
+                    model: target.model),
           );
         case 'claudeRun':
           return await _runCliTool(
@@ -4728,8 +4765,11 @@ class AgentService extends GetxService {
   /// Env vars for the extra providers the user added for opencode
   /// (Google, Mistral, ...): passed on every opencode run, on
   /// every key attempt, so opencode sees those providers too,
-  /// alongside its Groq key. Empty when nothing was added — the
-  /// command is then exactly the old one.
+  /// alongside the run's primary key. Empty when nothing was
+  /// added. The Groq key is NOT part of this map (Groq has its
+  /// own slot): the opencodeRun call site adds it to the extras
+  /// on an opencode run, or passes it as the primary key on a
+  /// Groq run — never both.
   Map<String, String> _opencodeExtraEnv() {
     if (!Get.isRegistered<SettingsController>()) return const {};
     final extras =

@@ -9,6 +9,7 @@ import '../core/constants.dart';
 import '../core/haptics.dart';
 import '../core/ui.dart';
 import '../services/hive_service.dart';
+import '../services/cli_tools.dart';
 import '../services/app_log_service.dart';
 import '../services/local_image_service.dart';
 import '../ffi/sd_ffi_bindings.dart';
@@ -33,6 +34,9 @@ class SettingsController extends GetxController {
   final openRouterKey = ''.obs;
   final deepSeekKey = ''.obs;
   final groqKey = ''.obs;
+  // t28g — opencode's OWN API key (opencode.ai/zen): the value
+  // that used to sit in the Groq slot was this key all along.
+  final opencodeKey = ''.obs;
   final cerebrasKey = ''.obs;
   final mistralKey = ''.obs;
   final customCloudName = 'Custom API'.obs;
@@ -80,6 +84,7 @@ class SettingsController extends GetxController {
   final openRouterKeyController = TextEditingController();
   final deepSeekKeyController = TextEditingController();
   final groqKeyController = TextEditingController();
+  final opencodeKeyController = TextEditingController();
   final cerebrasKeyController = TextEditingController();
   final mistralKeyController = TextEditingController();
   final customCloudNameController = TextEditingController();
@@ -134,6 +139,7 @@ class SettingsController extends GetxController {
     openRouterKeyController.dispose();
     deepSeekKeyController.dispose();
     groqKeyController.dispose();
+    opencodeKeyController.dispose();
     cerebrasKeyController.dispose();
     mistralKeyController.dispose();
     customCloudNameController.dispose();
@@ -181,6 +187,8 @@ class SettingsController extends GetxController {
     openRouterKey.value = _hive.getSetting(AppConstants.keyOpenRouterKey) ?? '';
     deepSeekKey.value = _hive.getSetting(AppConstants.keyDeepSeekKey) ?? '';
     groqKey.value = _hive.getSetting(AppConstants.keyGroqKey) ?? '';
+    opencodeKey.value =
+        _hive.getSetting(AppConstants.keyOpencodeKey) ?? '';
     cerebrasKey.value = _hive.getSetting(AppConstants.keyCerebrasKey) ?? '';
     mistralKey.value = _hive.getSetting(AppConstants.keyMistralKey) ?? '';
     customCloudName.value = _hive.getSetting(AppConstants.keyCustomCloudName,
@@ -288,6 +296,7 @@ class SettingsController extends GetxController {
     openRouterKeyController.text = openRouterKey.value;
     deepSeekKeyController.text = deepSeekKey.value;
     groqKeyController.text = groqKey.value;
+    opencodeKeyController.text = opencodeKey.value;
     cerebrasKeyController.text = cerebrasKey.value;
     mistralKeyController.text = mistralKey.value;
     customCloudNameController.text = customCloudName.value;
@@ -313,6 +322,40 @@ class SettingsController extends GetxController {
     cerebrasModelController.text = cerebrasModel.value;
     mistralModelController.text = mistralModel.value;
     customCloudModelController.text = customCloudModel.value;
+    // t28g migration (one-time, unawaited): the key in the Groq
+    // slot was opencode's own key — move it to the opencode slot.
+    unawaited(_migrateOpencodeKey());
+  }
+
+  /// One-time migration (t28g): the key saved in the Groq slot was
+  /// actually opencode's own key (the user confirmed 2026-12-10).
+  /// When the opencode slot is empty and the Groq slot holds a
+  /// value, the value moves to the opencode slot and the Groq slot
+  /// is cleared; the migrated flag is set either way so it never
+  /// runs twice. The value is only ever moved in memory and Hive —
+  /// never printed, never logged, never sent anywhere here.
+  Future<void> _migrateOpencodeKey() async {
+    final migrated = _hive.getSetting<bool>(
+          AppConstants.keyOpencodeKeyMigrated,
+          defaultValue: false,
+        ) ??
+        false;
+    if (migrated) return;
+    final moved = CliTools.migrateOpencodeKey(
+      opencodeKey: opencodeKey.value,
+      groqKey: groqKey.value,
+    );
+    if (moved.opencodeKey != opencodeKey.value ||
+        moved.groqKey != groqKey.value) {
+      await _hive.setSetting(
+          AppConstants.keyOpencodeKey, moved.opencodeKey);
+      await _hive.setSetting(AppConstants.keyGroqKey, moved.groqKey);
+      opencodeKey.value = moved.opencodeKey;
+      opencodeKeyController.text = moved.opencodeKey;
+      groqKey.value = moved.groqKey;
+      groqKeyController.text = moved.groqKey;
+    }
+    await _hive.setSetting(AppConstants.keyOpencodeKeyMigrated, true);
   }
 
   TextEditingController apiKeyControllerFor(String provider) {
@@ -461,6 +504,14 @@ class SettingsController extends GetxController {
         groqKeyController.text = trimmed;
         await _hive.setSetting(AppConstants.keyGroqKey, trimmed);
         break;
+      case 'opencode':
+        // t28g — opencode's OWN key (opencode.ai/zen), saved from
+        // the CLI tools page. It is opencode's primary key; the
+        // Groq key stays a separate, optional slot.
+        opencodeKey.value = trimmed;
+        opencodeKeyController.text = trimmed;
+        await _hive.setSetting(AppConstants.keyOpencodeKey, trimmed);
+        break;
       case 'cerebras':
         cerebrasKey.value = trimmed;
         cerebrasKeyController.text = trimmed;
@@ -540,7 +591,7 @@ class SettingsController extends GetxController {
         _ => '',
       };
 
-  /// Extra providers opencode may use besides Groq: each entry is
+  /// Extra providers opencode may use besides its own key: each entry is
   /// a provider id plus the key opencode sees for it (as an env
   /// var on every opencode run). Stored as a Hive list of maps
   /// under [AppConstants.keyOpencodeExtraProviders] — one row per

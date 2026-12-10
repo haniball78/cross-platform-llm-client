@@ -66,6 +66,11 @@ void main() {
     service = AgentService();
     Get.put<AgentService>(service);
     service.guestSetupState.value = 'ready';
+    // t28g: opencodeRun takes the Groq branch only when a Groq
+    // model is explicitly configured AND a Groq key is saved — the
+    // rotation tests exercise that branch, so configure the model
+    // here (the opencode branch has no backups to rotate).
+    await settings.setCloudModel('groq', 'openai/gpt-oss-120b');
     // Let onInit's unawaited guest refresh settle before scripting
     // outputs, so it cannot consume a queued response.
     await Future<void>.delayed(const Duration(milliseconds: 100));

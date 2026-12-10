@@ -83,12 +83,22 @@ class CliTools {
   static const String groqEnvVar = 'GROQ_API_KEY';
   static const String anthropicEnvVar = 'ANTHROPIC_API_KEY';
 
-  /// Providers opencode can use besides Groq, in the order the
-  /// picker offers them. Each maps to the env var opencode reads
-  /// for that provider — passing the key as an env var is how
-  /// opencode "sees" the provider. Groq itself is not listed: it
-  /// is opencode's primary key, and its backups live in the
-  /// backup-keys list instead.
+  /// The env var opencode reads for its OWN API key (opencode.ai/
+  /// zen, e.g. opencode/big-pickle) — verified against opencode's
+  /// docs (aisdk.rs, Mastra, Docker Agent): the provider reads
+  /// OPENCODE_API_KEY with base URL https://opencode.ai/zen/v1.
+  /// This is the primary key opencode runs with; the Groq key is
+  /// only ever sent when a Groq model is explicitly chosen (t28g —
+  /// sending this key to api.groq.com was the t28f 401).
+  static const String opencodeEnvVar = 'OPENCODE_API_KEY';
+
+  /// Providers opencode can use besides its own key, in the order
+  /// the picker offers them. Each maps to the env var opencode
+  /// reads for that provider — passing the key as an env var is
+  /// how opencode "sees" the provider. Groq itself is not listed:
+  /// it has its own (optional) key slot, and its key is passed as
+  /// the primary env var only on a Groq run, or as an extra env var
+  /// on an opencode run so opencode still sees Groq too.
   static const List<String> opencodeExtraProviderIds = [
     'google',
     'mistral',
@@ -271,25 +281,71 @@ class CliTools {
         'echo \$? > $agyInstallDonePath',
       ];
 
-  /// The Groq model opencode runs with when the user has not picked
-  /// one in Settings → Models (matches SettingsController.groqModel).
+  /// The Groq model opencode runs with when the user has picked one
+  /// in Settings → Models (matches SettingsController.groqModel).
+  /// It is only a fallback inside a Groq run — never the default
+  /// for opencode itself (t28g).
   static const String defaultGroqModel = 'openai/gpt-oss-120b';
 
-  /// The opencode model id for [model]: `groq/<model>`, unless the
-  /// setting already carries the provider prefix. A blank setting
-  /// (a cleared text field) falls back to the default instead of
-  /// producing `--model groq/`.
+  /// The model opencode runs with by default: its own hosted model
+  /// (the user's standing rule — opencode/big-pickle ALWAYS for
+  /// opencode's own runs).
+  static const String defaultOpencodeModel = 'opencode/big-pickle';
+
+  /// The opencode model id for a Groq [model]: `groq/<model>`,
+  /// unless the setting already carries the provider prefix. A
+  /// blank setting falls back to the default instead of producing
+  /// `--model groq/`.
   static String _opencodeModelId(String model) {
     final trimmed = model.trim();
     final base = trimmed.isEmpty ? defaultGroqModel : trimmed;
     return base.startsWith('groq/') ? base : 'groq/$base';
   }
 
+  /// Which provider opencode runs with, from what is actually
+  /// saved — pure, no Hive, no logging. [groqModel] is the RAW
+  /// stored `groq_model` value (null when the user never picked
+  /// one: the code default is NOT an explicit configuration).
+  /// A Groq run needs BOTH: an explicitly configured Groq model
+  /// AND a saved Groq key. Anything else runs opencode's own
+  /// model with the opencode key — so the opencode key is never
+  /// sent to api.groq.com (the t28f 401).
+  static ({String envVar, String model}) resolveOpencodeRun({
+    required String? groqModel,
+    required bool hasGroqKey,
+  }) {
+    final configured = groqModel?.trim() ?? '';
+    if (hasGroqKey && configured.isNotEmpty) {
+      return (envVar: groqEnvVar, model: _opencodeModelId(configured));
+    }
+    return (envVar: opencodeEnvVar, model: defaultOpencodeModel);
+  }
+
+  /// One-time migration (t28g): the key saved in the Groq slot was
+  /// actually opencode's own key (the user confirmed 2026-12-10).
+  /// When the opencode slot is still empty and the Groq slot holds
+  /// a value, the value moves to the opencode slot and the Groq
+  /// slot is cleared. Pure: no Hive, no logging — the caller
+  /// applies the returned pair and sets the migrated flag. A user
+  /// who already has both keys saved is untouched.
+  static ({String opencodeKey, String groqKey}) migrateOpencodeKey({
+    required String opencodeKey,
+    required String groqKey,
+  }) {
+    if (opencodeKey.trim().isEmpty && groqKey.trim().isNotEmpty) {
+      return (opencodeKey: groqKey.trim(), groqKey: '');
+    }
+    return (opencodeKey: opencodeKey, groqKey: groqKey);
+  }
+
   /// Builds the guest bash command for `opencode run <task>
-  /// --format json --model groq/<model>` with [key] as an env var
-  /// for this command only. The probe first: when the binary is
-  /// absent the command prints the marker and exits 127 instead of
-  /// failing with a bare "command not found".
+  /// --format json --model <model>` with [key] as an env var for
+  /// this command only ([envVar] names the var: OPENCODE_API_KEY
+  /// for opencode's own runs, GROQ_API_KEY for a Groq run — the
+  /// caller resolves both with [resolveOpencodeRun]). The probe
+  /// first: when the binary is absent the command prints the marker
+  /// and exits 127 instead of failing with a bare "command not
+  /// found".
   ///
   /// The model is named explicitly, never left to opencode's
   /// default resolution: device-proven 2026-12-09 (t28) that with
@@ -303,13 +359,14 @@ class CliTools {
   /// that whole step.
   static String buildOpencodeCommand(String task, String key,
           {Map<String, String> extraEnv = const {},
-          String model = defaultGroqModel}) =>
+          String envVar = opencodeEnvVar,
+          String model = defaultOpencodeModel}) =>
       _buildCommand(
         binary: opencodeBinary,
-        envVar: groqEnvVar,
+        envVar: envVar,
         key: key,
         args: 'run ${shellQuote(task)} --format json '
-            '--model ${shellQuote(_opencodeModelId(model))}',
+            '--model ${shellQuote(model)}',
         extraEnv: extraEnv,
       );
 

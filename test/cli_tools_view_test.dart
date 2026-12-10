@@ -16,7 +16,7 @@ import 'package:privatelm/views/cli_tools_view.dart';
 import 'package:privatelm/views/settings_view.dart';
 
 /// The CLI tools page, now reached from Models → CLI tools: opening
-/// it renders the three key fields and the opencode installer, and
+/// it renders the four key fields and the opencode installer, and
 /// the installer drives a mocked guest shell from "not installed"
 /// to a probed install.
 ///
@@ -163,7 +163,12 @@ void main() {
   });
 
   Future<void> pumpCliTools(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1440, 4800);
+    // Tall enough for the whole page to build: a ListView only
+    // builds children within the viewport plus its cache extent,
+    // so a short surface silently drops the lowest rows (the agy
+    // backup section and install card fell off when the opencode
+    // key field joined the page, t28g).
+    tester.view.physicalSize = const Size(1440, 7200);
     tester.view.devicePixelRatio = 3.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -180,15 +185,18 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('CLI tools page renders the three key fields and the '
+  testWidgets('CLI tools page renders the four key fields and the '
       'install button', (tester) async {
     await pumpCliTools(tester);
     expect(tester.takeException(), isNull);
 
-    expect(find.text('opencode — Groq API key'), findsOneWidget);
+    expect(find.text('opencode — opencode API key (الأصلي)'),
+        findsOneWidget);
+    expect(find.text('opencode — Groq API key (optional)'),
+        findsOneWidget);
     expect(find.text('Claude Code — Anthropic API key'), findsOneWidget);
     expect(find.text('agy — Gemini API key'), findsOneWidget);
-    expect(find.byType(TextField), findsNWidgets(3));
+    expect(find.byType(TextField), findsNWidgets(4));
     expect(find.text('opencode not installed'), findsOneWidget);
     expect(find.text('Install opencode'), findsOneWidget);
     // The backup keys are collapsed by default: one row per
@@ -214,11 +222,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('opencode — backup key 1'), findsOneWidget);
 
-    // The new field is the second TextField on the page (after the
-    // opencode primary), and its Save is the second Save button.
+    // The new field is the third TextField on the page (after the
+    // opencode key and the Groq key), and its Save is the third
+    // Save button.
     await tester.enterText(
-        find.byType(TextField).at(1), 'gsk-test-backup-1');
-    await tester.tap(find.widgetWithText(PillButton, 'Save').at(1));
+        find.byType(TextField).at(2), 'gsk-test-backup-1');
+    await tester.tap(find.widgetWithText(PillButton, 'Save').at(2));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(Get.find<SettingsController>().backupKeysFor('groq'),
@@ -258,8 +267,10 @@ void main() {
     await tester.tap(find.text('Add Google'));
     await tester.pumpAndSettle();
     expect(find.text('opencode — Google key'), findsOneWidget);
-    // Prefilled from the Google key already saved (for agy).
-    final field = tester.widget<TextField>(find.byType(TextField).at(1));
+    // Prefilled from the Google key already saved (for agy). The
+    // field is the third TextField (after the opencode and Groq
+    // key fields).
+    final field = tester.widget<TextField>(find.byType(TextField).at(2));
     expect(field.controller?.text, 'AIza-test-google-1');
 
     // Collapse again: the row names the provider. The save path

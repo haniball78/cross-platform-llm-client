@@ -51,20 +51,24 @@ void main() {
 
   group('CliTools command building', () {
     test('opencode command probes the binary, then runs with the '
-        'Groq key as a one-command env var', () {
+        'opencode key as a one-command env var (t28g default)', () {
       final command =
-          CliTools.buildOpencodeCommand("say 'hi'", 'gsk_testkey123');
+          CliTools.buildOpencodeCommand("say 'hi'", 'opencode-testkey123');
       expect(command, startsWith('command -v opencode'));
       expect(command, contains(CliTools.notInstalledMarker));
       expect(
           command,
           contains(
-              "GROQ_API_KEY='gsk_testkey123' opencode run "));
+              "OPENCODE_API_KEY='opencode-testkey123' opencode run "));
       expect(command, contains('--format json'));
       // The model is named explicitly (t28: opencode's default
       // resolution hangs with a valid Groq key and picks
-      // whisper-large-v3-turbo when it does proceed).
-      expect(command, contains("--model 'groq/openai/gpt-oss-120b'"));
+      // whisper-large-v3-turbo when it does proceed), and the
+      // default is opencode's own model (t28g: the key that used
+      // to be sent to Groq was the opencode key — the t28f 401).
+      expect(command, contains("--model 'opencode/big-pickle'"));
+      // The opencode key is never sent to Groq.
+      expect(command, isNot(contains('GROQ_API_KEY')));
       // Stdin is closed (t28b: opencode blocks reading stdin on
       // the agent's never-closing pipe; closed stdin unblocks it).
       expect(command, endsWith(' < /dev/null'));
@@ -75,24 +79,21 @@ void main() {
       expect(command, isNot(contains('export ')));
     });
 
-    test('opencode command uses the configured Groq model', () {
+    test('opencode command uses the configured Groq model on a '
+        'Groq run (explicit env var + model)', () {
       final command = CliTools.buildOpencodeCommand('hi', 'gsk_testkey123',
-          model: 'openai/gpt-oss-20b');
+          envVar: CliTools.groqEnvVar,
+          model: 'groq/openai/gpt-oss-20b');
+      expect(command, contains("GROQ_API_KEY='gsk_testkey123'"));
       expect(command, contains("--model 'groq/openai/gpt-oss-20b'"));
+      expect(command, isNot(contains('OPENCODE_API_KEY')));
       expect(command, endsWith(' < /dev/null'));
     });
 
-    test('opencode command falls back to the default model when '
-        'the setting is blank', () {
+    test('opencode command does not double the groq/ prefix on a '
+        'Groq run', () {
       final command = CliTools.buildOpencodeCommand('hi', 'gsk_testkey123',
-          model: '   ');
-      expect(command, contains("--model 'groq/openai/gpt-oss-120b'"));
-      expect(command, endsWith(' < /dev/null'));
-      expect(command, isNot(contains('--model groq/')));
-    });
-
-    test('opencode command does not double the groq/ prefix', () {
-      final command = CliTools.buildOpencodeCommand('hi', 'gsk_testkey123',
+          envVar: CliTools.groqEnvVar,
           model: 'groq/openai/gpt-oss-20b');
       expect(command, contains("--model 'groq/openai/gpt-oss-20b'"));
       expect(command, isNot(contains('groq/groq/')));
@@ -116,14 +117,14 @@ void main() {
     test('both CLI commands close stdin — the agent bash pipe '
         'never closes, and a CLI left reading it hangs (t28b)', () {
       final opencode =
-          CliTools.buildOpencodeCommand('hi', 'gsk_testkey123');
+          CliTools.buildOpencodeCommand('hi', 'opencode-testkey123');
       final claude =
           CliTools.buildClaudeCommand('hi', 'sk-ant-test123');
       expect(opencode, endsWith(' < /dev/null'));
       expect(claude, endsWith(' < /dev/null'));
       // The redirect is the command's own stdin, after its args —
       // never inside the quoted task, never on the probe.
-      expect(opencode, contains("--model 'groq/openai/gpt-oss-120b' < /dev/null"));
+      expect(opencode, contains("--model 'opencode/big-pickle' < /dev/null"));
       expect(claude, contains('--output-format json < /dev/null'));
     });
   });
@@ -329,13 +330,13 @@ void main() {
     test('extra provider keys ride along as env vars', () {
       final command = CliTools.buildOpencodeCommand(
         'hi',
-        'gsk-test-primary',
+        'opencode-test-primary',
         extraEnv: {
           'GOOGLE_GENERATIVE_AI_API_KEY': 'AIza-test-google',
           'MISTRAL_API_KEY': 'mistral-test-key',
         },
       );
-      expect(command, contains("GROQ_API_KEY='gsk-test-primary'"));
+      expect(command, contains("OPENCODE_API_KEY='opencode-test-primary'"));
       expect(command,
           contains("GOOGLE_GENERATIVE_AI_API_KEY='AIza-test-google'"));
       expect(command, contains("MISTRAL_API_KEY='mistral-test-key'"));
@@ -343,9 +344,10 @@ void main() {
     });
 
     test('no extras leaves the command unchanged', () {
-      final command = CliTools.buildOpencodeCommand('hi', 'gsk-test-primary');
+      final command =
+          CliTools.buildOpencodeCommand('hi', 'opencode-test-primary');
       expect(command,
-          contains("GROQ_API_KEY='gsk-test-primary' opencode run 'hi'"));
+          contains("OPENCODE_API_KEY='opencode-test-primary' opencode run 'hi'"));
       expect(command, isNot(contains('GOOGLE_GENERATIVE_AI_API_KEY')));
       expect(command, isNot(contains('MISTRAL_API_KEY')));
     });
@@ -359,6 +361,111 @@ void main() {
       expect(CliTools.opencodeProviderEnvVar('nope'), isNull);
       expect(CliTools.opencodeProviderName('google'), 'Google');
       expect(CliTools.opencodeProviderName('mistral'), 'Mistral');
+    });
+  });
+
+  group('CliTools.resolveOpencodeRun (t28g)', () {
+    test('default is opencode/big-pickle with the opencode key', () {
+      final target = CliTools.resolveOpencodeRun(
+          groqModel: null, hasGroqKey: false);
+      expect(target.envVar, CliTools.opencodeEnvVar);
+      expect(target.model, 'opencode/big-pickle');
+    });
+
+    test('a Groq run needs an explicit Groq model AND a Groq key',
+        () {
+      final target = CliTools.resolveOpencodeRun(
+          groqModel: 'openai/gpt-oss-20b', hasGroqKey: true);
+      expect(target.envVar, CliTools.groqEnvVar);
+      expect(target.model, 'groq/openai/gpt-oss-20b');
+    });
+
+    test('a configured Groq model without a Groq key still runs '
+        'opencode/big-pickle', () {
+      final target = CliTools.resolveOpencodeRun(
+          groqModel: 'openai/gpt-oss-20b', hasGroqKey: false);
+      expect(target.envVar, CliTools.opencodeEnvVar);
+      expect(target.model, 'opencode/big-pickle');
+    });
+
+    test('a Groq key without a configured Groq model still runs '
+        'opencode/big-pickle', () {
+      final target = CliTools.resolveOpencodeRun(
+          groqModel: null, hasGroqKey: true);
+      expect(target.envVar, CliTools.opencodeEnvVar);
+      expect(target.model, 'opencode/big-pickle');
+    });
+
+    test('a blank Groq model is not a configuration', () {
+      final target = CliTools.resolveOpencodeRun(
+          groqModel: '   ', hasGroqKey: true);
+      expect(target.envVar, CliTools.opencodeEnvVar);
+      expect(target.model, 'opencode/big-pickle');
+    });
+
+    test('an already-prefixed Groq model is not doubled', () {
+      final target = CliTools.resolveOpencodeRun(
+          groqModel: 'groq/openai/gpt-oss-20b', hasGroqKey: true);
+      expect(target.model, 'groq/openai/gpt-oss-20b');
+      expect(target.model, isNot(contains('groq/groq/')));
+    });
+
+    test('the opencode key never reaches a Groq command', () {
+      final target = CliTools.resolveOpencodeRun(
+          groqModel: null, hasGroqKey: false);
+      final command = CliTools.buildOpencodeCommand(
+          'hi', 'opencode-test-key',
+          envVar: target.envVar, model: target.model);
+      expect(command, contains("OPENCODE_API_KEY='opencode-test-key'"));
+      expect(command, isNot(contains('GROQ_API_KEY')));
+    });
+
+    test('a Groq command never carries the opencode key', () {
+      final target = CliTools.resolveOpencodeRun(
+          groqModel: 'openai/gpt-oss-20b', hasGroqKey: true);
+      final command = CliTools.buildOpencodeCommand(
+          'hi', 'gsk-test-key',
+          envVar: target.envVar, model: target.model);
+      expect(command, contains("GROQ_API_KEY='gsk-test-key'"));
+      expect(command, isNot(contains('OPENCODE_API_KEY')));
+    });
+  });
+
+  group('CliTools.migrateOpencodeKey (t28g)', () {
+    test('moves the Groq-slot value to the opencode slot when the '
+        'opencode slot is empty', () {
+      final moved = CliTools.migrateOpencodeKey(
+          opencodeKey: '', groqKey: 'opencode-test-key');
+      expect(moved.opencodeKey, 'opencode-test-key');
+      expect(moved.groqKey, '');
+    });
+
+    test('a value with surrounding whitespace moves trimmed', () {
+      final moved = CliTools.migrateOpencodeKey(
+          opencodeKey: '   ', groqKey: '  opencode-test-key  ');
+      expect(moved.opencodeKey, 'opencode-test-key');
+      expect(moved.groqKey, '');
+    });
+
+    test('both keys already saved are untouched', () {
+      final moved = CliTools.migrateOpencodeKey(
+          opencodeKey: 'opencode-test-key', groqKey: 'gsk-test-key');
+      expect(moved.opencodeKey, 'opencode-test-key');
+      expect(moved.groqKey, 'gsk-test-key');
+    });
+
+    test('both slots empty stay empty', () {
+      final moved =
+          CliTools.migrateOpencodeKey(opencodeKey: '', groqKey: '');
+      expect(moved.opencodeKey, '');
+      expect(moved.groqKey, '');
+    });
+
+    test('an opencode key with an empty Groq slot is untouched', () {
+      final moved = CliTools.migrateOpencodeKey(
+          opencodeKey: 'opencode-test-key', groqKey: '');
+      expect(moved.opencodeKey, 'opencode-test-key');
+      expect(moved.groqKey, '');
     });
   });
 }
