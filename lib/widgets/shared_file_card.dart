@@ -28,7 +28,7 @@ class SharedFileCard extends StatelessWidget {
       margin: const EdgeInsets.only(top: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF141416) : const Color(0xFFF5F5F7),
+        color: isDark ? const Color(0xFF1B211D) : const Color(0xFFFFFFFF),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
             color: isDark

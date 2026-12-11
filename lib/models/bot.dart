@@ -18,10 +18,11 @@
 /// direct answers only), and an explicit list means exactly those
 /// tools (Phone Bot).
 ///
-/// `skillIds` follows the same null-means-all rule: null loads every
-/// skill (General Bot), an empty list loads none (Chat Bot), and an
-/// explicit list loads exactly those skills (Phone Bot). A stored row
-/// written before skills existed has no `skillIds` key at all, which
+/// `toolBundleIds` (stored under the `skillIds` map key) follows the
+/// same null-means-all rule: null loads every
+/// tool bundle (General Bot), an empty list loads none (Chat Bot), and an
+/// explicit list loads exactly those tool bundles (Phone Bot). A stored row
+/// written before tool bundles existed has no `skillIds` key at all, which
 /// reads as null — the built-ins keep today's behaviour through the
 /// defaults on [Bot.builtIns], applied by the store, not by a Hive
 /// migration.
@@ -31,7 +32,7 @@
 /// (HiveService), hence [Bot.toMap]/[fromMap].
 library;
 
-import 'skill.dart';
+import 'tool_bundle.dart';
 
 /// Which built-in bot this is. `id` stays the stable key.
 enum BotKind { general, chat, phone }
@@ -156,12 +157,12 @@ class Bot {
   /// point to the catalog.
   final List<String>? allowedTools;
 
-  /// The skills this bot loads, by skill id. Null means every
-  /// skill; an empty list means no skills at all. Assignment and
-  /// enabled are separate: a skill assigned here but switched off
-  /// in Skills stays off until it is re-enabled — the engine (a
-  /// later slice) loads only assigned AND enabled skills.
-  final List<String>? skillIds;
+  /// The tool bundles this bot loads, by tool bundle id. Null means every
+  /// tool bundle; an empty list means no tool bundles at all. Assignment and
+  /// enabled are separate: a tool bundle assigned here but switched off
+  /// in Tools stays off until it is re-enabled — the engine (a
+  /// later slice) loads only assigned AND enabled tool bundles.
+  final List<String>? toolBundleIds;
 
   final BotMemoryPolicy memory;
 
@@ -184,7 +185,7 @@ class Bot {
     required this.icon,
     required this.systemCard,
     required this.allowedTools,
-    this.skillIds,
+    this.toolBundleIds,
     this.memory = const BotMemoryPolicy(),
     this.cloud = BotCloudPolicy.allowed,
     this.preferredBrain = 'local',
@@ -215,39 +216,39 @@ class Bot {
       ? 'Tools: all'
       : 'Tools: ${allowedTools!.join(', ')}';
 
-  /// True when [skillId] is assigned to this bot. A null list
+  /// True when [toolBundleId] is assigned to this bot. A null list
   /// assigns everything; an empty list assigns nothing.
-  bool allowsSkill(String skillId) =>
-      skillIds == null || skillIds!.contains(skillId);
+  bool allowsToolBundle(String toolBundleId) =>
+      toolBundleIds == null || toolBundleIds!.contains(toolBundleId);
 
-  /// The subset of [available] skill ids this bot assigns, in this
+  /// The subset of [available] tool bundle ids this bot assigns, in this
   /// bot's order. A null list assigns everything available, in the
   /// available order.
-  List<String> skillsFrom(Iterable<String> available) {
-    if (skillIds == null) return available.toList();
+  List<String> toolBundlesFrom(Iterable<String> available) {
+    if (toolBundleIds == null) return available.toList();
     final set = available.toSet();
     return [
-      for (final s in skillIds!)
+      for (final s in toolBundleIds!)
         if (set.contains(s)) s
     ];
   }
 
-  /// One line naming the assigned skills, for the Inspector and tests.
-  String get skillPolicyLine => skillIds == null
-      ? 'Skills: all'
-      : 'Skills: ${skillIds!.join(', ')}';
+  /// One line naming the assigned tool bundles, for the Inspector and tests.
+  String get toolBundlePolicyLine => toolBundleIds == null
+      ? 'Tools: all'
+      : 'Tools: ${toolBundleIds!.join(', ')}';
 
-  /// Short skill labels for chips and summary lines, resolved
-  /// against [skills]. Null means every skill ("All skills"), an
-  /// empty list means none ("No skills"). At most three names, then
-  /// "+N" for the rest. Unknown ids (a deleted custom skill) are
+  /// Short tool bundle labels for chips and summary lines, resolved
+  /// against [tool bundles]. Null means every tool bundle ("All tool bundles"), an
+  /// empty list means none ("No tool bundles"). At most three names, then
+  /// "+N" for the rest. Unknown ids (a deleted custom tool bundle) are
   /// skipped, never shown.
-  List<String> skillLabels(List<Skill> skills) {
-    if (skillIds == null) return const ['All skills'];
-    if (skillIds!.isEmpty) return const ['No skills'];
-    final byId = {for (final s in skills) s.id: s.name};
+  List<String> toolBundleLabels(List<ToolBundle> toolBundles) {
+    if (toolBundleIds == null) return const ['All tool bundles'];
+    if (toolBundleIds!.isEmpty) return const ['No tool bundles'];
+    final byId = {for (final s in toolBundles) s.id: s.name};
     final names = [
-      for (final id in skillIds!)
+      for (final id in toolBundleIds!)
         if (byId.containsKey(id)) byId[id]!
     ];
     if (names.length <= 3) return names;
@@ -268,7 +269,7 @@ class Bot {
     String? description,
     String? systemCard,
     List<String>? allowedTools,
-    List<String>? skillIds,
+    List<String>? toolBundleIds,
     BotMemoryPolicy? memory,
     BotCloudPolicy? cloud,
     String? preferredBrain,
@@ -281,7 +282,7 @@ class Bot {
         icon: icon,
         systemCard: systemCard ?? this.systemCard,
         allowedTools: allowedTools ?? this.allowedTools,
-        skillIds: skillIds ?? this.skillIds,
+        toolBundleIds: toolBundleIds ?? this.toolBundleIds,
         memory: memory ?? this.memory,
         cloud: cloud ?? this.cloud,
         preferredBrain: preferredBrain ?? this.preferredBrain,
@@ -296,7 +297,9 @@ class Bot {
         'icon': icon,
         'systemCard': systemCard,
         'allowedTools': allowedTools,
-        'skillIds': skillIds,
+        // Stored-data compatibility: the map key stays 'skillIds' —
+        // stored rows use it, so the rename must not change it.
+        'skillIds': toolBundleIds,
         'memory': memory.toMap(),
         'cloud': cloud.name,
         'preferredBrain': preferredBrain,
@@ -305,7 +308,8 @@ class Bot {
 
   factory Bot.fromMap(Map<dynamic, dynamic> map) {
     final rawTools = map['allowedTools'];
-    final rawSkills = map['skillIds'];
+    // Stored-data compatibility: stored rows keep the 'skillIds' key.
+    final rawToolBundles = map['skillIds'];
     return Bot(
       id: '${map['id'] ?? ''}',
       name: '${map['name'] ?? ''}',
@@ -319,12 +323,12 @@ class Bot {
               .map((t) => '$t')
               .where((t) => t.isNotEmpty)
               .toList(),
-      // A row written before skills existed has no key at all: it
-      // reads as null (all skills). The store applies the built-in
+      // A row written before tool bundles existed has no key at all: it
+      // reads as null (all tool bundles). The store applies the built-in
       // defaults for Chat and Phone on read — fromMap stays pure.
-      skillIds: rawSkills == null
+      toolBundleIds: rawToolBundles == null
           ? null
-          : (rawSkills as List)
+          : (rawToolBundles as List)
               .map((s) => '$s')
               .where((s) => s.isNotEmpty)
               .toList(),
@@ -342,9 +346,9 @@ class Bot {
 
   /// The three built-in bots. Each list is explicit, except General
   /// Bot's null list: a general bot must never fall behind the
-  /// registry when a new tool is added. Skills follow the same rule:
-  /// General loads every skill (null), Chat loads none ([]) — it
-  /// answers directly — and Phone loads only the phone skill.
+  /// registry when a new tool is added. Tool bundles follow the same rule:
+  /// General loads every tool bundle (null), Chat loads none ([]) — it
+  /// answers directly — and Phone loads only the phone tool bundle.
   static const List<Bot> builtIns = [
     // General Bot — everything: every tool, plan-first loop, local
     // Gemma by default, cloud when the run needs it. The default bot.
@@ -380,7 +384,7 @@ class Bot {
           'directly from what you know and from memory. You have no '
           'tools: never call one, never plan — just talk.',
       allowedTools: [],
-      skillIds: [],
+      toolBundleIds: [],
       memory: BotMemoryPolicy(
         scope: BotMemoryScope.bot,
         longTerm: true,
@@ -417,7 +421,7 @@ class Bot {
         'wirelessStatus',
         'wirelessShell',
       ],
-      skillIds: [Skill.phoneSkillId],
+      toolBundleIds: [ToolBundle.phoneToolBundleId],
       memory: BotMemoryPolicy(
         scope: BotMemoryScope.bot,
         longTerm: true,

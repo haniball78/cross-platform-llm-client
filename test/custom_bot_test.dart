@@ -173,6 +173,7 @@ void main() {
     ];
     const reconciledTools = [
       'listTools',
+      'now',
       'tap',
       'clickText',
       'swipe',
@@ -193,7 +194,7 @@ void main() {
 
     final phone = hive.getBot(Bot.phoneBotId)!;
     expect(phone.allowedTools, reconciledTools);
-    expect(phone.skillIds, ['skill_phone']);
+    expect(phone.toolBundleIds, ['skill_phone']);
     expect(
       hive
           .getBots()

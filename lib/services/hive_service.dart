@@ -2,9 +2,11 @@ import 'package:get/get.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../core/constants.dart';
+import '../models/agent_skill.dart';
 import '../models/bot.dart';
-import '../models/skill.dart';
+import '../models/tool_bundle.dart';
 import '../models/space.dart';
+import 'skill_loader.dart';
 import 'tool_registry.dart';
 
 class HiveService extends GetxService {
@@ -37,7 +39,8 @@ class HiveService extends GetxService {
     await _settingsBox.deleteAll(obsoleteServerKeys);
     await _seedSpaces();
     await _seedBots();
-    await _seedSkills();
+    await _seedToolBundles();
+    await loadBuiltInAgentSkills();
     return this;
   }
 
@@ -334,12 +337,12 @@ class HiveService extends GetxService {
   /// built-in. Unknown ids fall back to General Bot — a deleted
   /// custom bot never leaves a session without a bot.
   ///
-  /// A stored row written before skills existed has no `skillIds`
+  /// A stored row written before tool bundles existed has no `skillIds`
   /// key: the built-in defaults are applied on read (Chat: no
-  /// skills, Phone: the phone skill), so a user who never touched
-  /// skills sees exactly today's behaviour. General's default is
+  /// tool bundles, Phone: the phone tool bundle), so a user who never touched
+  /// tool bundles sees exactly today's behaviour. General's default is
   /// null, which [Bot.fromMap] already gives, and a custom bot
-  /// keeps null (all skills). The same read-time rule reconciles
+  /// keeps null (all tool bundles). The same read-time rule reconciles
   /// a built-in's `allowedTools` with its seed (Phone's old
   /// 19-entry list, browser tools + remember, is replaced by the
   /// seed's 10): the seed is the source of truth, users cannot
@@ -350,8 +353,8 @@ class HiveService extends GetxService {
       var bot = Bot.fromMap(value);
       for (final builtIn in Bot.builtIns) {
         if (builtIn.id != id) continue;
-        if (!value.containsKey('skillIds') && builtIn.skillIds != null) {
-          bot = bot.copyWith(skillIds: builtIn.skillIds);
+        if (!value.containsKey('skillIds') && builtIn.toolBundleIds != null) {
+          bot = bot.copyWith(toolBundleIds: builtIn.toolBundleIds);
         }
         if (builtIn.allowedTools != null &&
             !_sameTools(bot.allowedTools, builtIn.allowedTools)) {
@@ -475,77 +478,78 @@ class HiveService extends GetxService {
     return id;
   }
 
-  // ─── Skills ────────────────────────────────────────────────
+  // ─── Tool bundles ────────────────────────────────────────────────
   // Stored in the settings box as plain maps, keyed `skill_<id>` —
   // the same shape as bots, but a separate prefix and a separate
-  // entity: skills are never bots. A stored edit survives reseeding:
-  // only missing built-ins are filled.
-  static const String _skillPrefix = 'skill_';
+  // entity: tool bundles are never bots. A stored edit survives reseeding:
+  // only missing built-ins are filled. Stored-data compatibility: the
+  // 'skill_' prefix value is kept intentionally — stored keys use it.
+  static const String _toolBundlePrefix = 'skill_';
 
-  /// Seeds the built-in skills once. Idempotent: an existing row is
+  /// Seeds the built-in tool bundles once. Idempotent: an existing row is
   /// never overwritten.
-  Future<void> _seedSkills() async {
-    for (final skill in Skill.builtIns) {
-      final key = '$_skillPrefix${skill.id}';
+  Future<void> _seedToolBundles() async {
+    for (final toolBundle in ToolBundle.builtIns) {
+      final key = '$_toolBundlePrefix${toolBundle.id}';
       if (!_settingsBox.containsKey(key)) {
-        await _settingsBox.put(key, skill.toMap());
+        await _settingsBox.put(key, toolBundle.toMap());
       }
     }
   }
 
-  /// One skill by id: the stored version when present, otherwise the
-  /// built-in. Unknown ids return null — a deleted custom skill
-  /// never leaves a caller with a stale skill.
-  Skill? getSkill(String id) {
-    final value = _settingsBox.get('$_skillPrefix$id');
-    if (value is Map) return Skill.fromMap(value);
-    for (final skill in Skill.builtIns) {
-      if (skill.id == id) return skill;
+  /// One tool bundle by id: the stored version when present, otherwise the
+  /// built-in. Unknown ids return null — a deleted custom tool bundle
+  /// never leaves a caller with a stale tool bundle.
+  ToolBundle? getToolBundle(String id) {
+    final value = _settingsBox.get('$_toolBundlePrefix$id');
+    if (value is Map) return ToolBundle.fromMap(value);
+    for (final toolBundle in ToolBundle.builtIns) {
+      if (toolBundle.id == id) return toolBundle;
     }
     return null;
   }
 
-  /// Every skill: the built-ins in their catalog order (with stored
-  /// overrides applied), then any custom skill stored under the
-  /// prefix, sorted by name. Custom skills created by [createSkill]
+  /// Every tool bundle: the built-ins in their catalog order (with stored
+  /// overrides applied), then any custom tool bundle stored under the
+  /// prefix, sorted by name. Custom tool bundles created by [createToolBundle]
   /// are listed here after the built-ins.
-  List<Skill> getSkills() {
-    final result = <Skill>[];
-    for (final builtIn in Skill.builtIns) {
-      result.add(getSkill(builtIn.id) ?? builtIn);
+  List<ToolBundle> getToolBundles() {
+    final result = <ToolBundle>[];
+    for (final builtIn in ToolBundle.builtIns) {
+      result.add(getToolBundle(builtIn.id) ?? builtIn);
     }
-    final custom = <Skill>[];
+    final custom = <ToolBundle>[];
     for (final key in _settingsBox.keys) {
-      if (key is! String || !key.startsWith(_skillPrefix)) continue;
-      final id = key.substring(_skillPrefix.length);
-      if (Skill.builtIns.any((s) => s.id == id)) continue;
+      if (key is! String || !key.startsWith(_toolBundlePrefix)) continue;
+      final id = key.substring(_toolBundlePrefix.length);
+      if (ToolBundle.builtIns.any((s) => s.id == id)) continue;
       final value = _settingsBox.get(key);
-      if (value is Map) custom.add(Skill.fromMap(value));
+      if (value is Map) custom.add(ToolBundle.fromMap(value));
     }
     custom.sort((a, b) => a.name.compareTo(b.name));
     result.addAll(custom);
     return result;
   }
 
-  /// Bumped on every skill save/delete so a future Skills list (an
+  /// Bumped on every tool bundle save/delete so a future Tools list (an
   /// Obx on this value) rebuilds without a navigation round-trip.
-  final skillsVersion = 0.obs;
+  final toolBundlesVersion = 0.obs;
 
-  /// Stores a skill (a built-in edit, or a custom skill).
-  Future<void> saveSkill(Skill skill) async {
-    await _settingsBox.put('$_skillPrefix${skill.id}', skill.toMap());
-    skillsVersion.value++;
+  /// Stores a tool bundle (a built-in edit, or a custom tool bundle).
+  Future<void> saveToolBundle(ToolBundle toolBundle) async {
+    await _settingsBox.put('$_toolBundlePrefix${toolBundle.id}', toolBundle.toMap());
+    toolBundlesVersion.value++;
   }
 
-  /// Creates and stores a custom skill, then returns it. The row is
-  /// written immediately so the skill is usable right away. A custom
-  /// skill names its own tools: only real registry tools survive —
-  /// a typo must never ship a skill that promises a tool that does
+  /// Creates and stores a custom tool bundle, then returns it. The row is
+  /// written immediately so the tool bundle is usable right away. A custom
+  /// tool bundle names its own tools: only real registry tools survive —
+  /// a typo must never ship a tool bundle that promises a tool that does
   /// not exist. The id is stable and never reused — a deleted custom
-  /// skill's id is gone for good.
-  Future<Skill> createSkill({
+  /// tool bundle's id is gone for good.
+  Future<ToolBundle> createToolBundle({
     required String name,
-    required SkillCategory category,
+    required ToolCategory category,
     String instructions = '',
     List<String> toolNames = const [],
   }) async {
@@ -559,46 +563,251 @@ class HiveService extends GetxService {
       if (ToolRegistry.byName(tool) == null) continue;
       knownTools.add(tool);
     }
-    final skill = Skill(
-      id: _newCustomSkillId(),
+    final toolBundle = ToolBundle(
+      id: _newCustomToolBundleId(),
       name: trimmedName,
       description: firstLine.isEmpty
-          ? 'Custom skill'
+          ? 'Custom tool bundle'
           : firstLine.length > 80
               ? '${firstLine.substring(0, 80)}…'
               : firstLine,
       category: category,
       systemCard: trimmedInstructions.isEmpty
-          ? 'Use this skill\'s tools when the task needs them.'
+          ? 'Use this tool bundle\'s tools when the task needs them.'
           : trimmedInstructions,
       toolNames: knownTools,
       isBuiltIn: false,
     );
-    await saveSkill(skill);
-    return skill;
+    await saveToolBundle(toolBundle);
+    return toolBundle;
   }
 
-  /// Removes a custom skill. Built-in ids are refused: they ship in
+  /// Removes a custom tool bundle. Built-in ids are refused: they ship in
   /// code and every catalog entry may point at one. Returns true
   /// only when a stored row was actually removed.
-  Future<bool> deleteSkill(String id) async {
+  Future<bool> deleteToolBundle(String id) async {
     if (id.isEmpty) return false;
-    if (Skill.builtIns.any((s) => s.id == id)) return false;
-    final key = '$_skillPrefix$id';
+    if (ToolBundle.builtIns.any((s) => s.id == id)) return false;
+    final key = '$_toolBundlePrefix$id';
     if (!_settingsBox.containsKey(key)) return false;
     await _settingsBox.delete(key);
-    skillsVersion.value++;
+    toolBundlesVersion.value++;
     return true;
   }
 
-  /// A fresh id that no stored or built-in skill uses. Eight hex
+  /// A fresh id that no stored or built-in tool bundle uses. Eight hex
   /// chars of a uuid v4 — short enough to read, unique enough that
-  /// the loop below is a formality.
-  String _newCustomSkillId() {
+  /// the loop below is a formality. Stored-data compatibility: custom
+  /// ids keep the 'skill_custom_<8 hex>' format — stored rows use it.
+  String _newCustomToolBundleId() {
     const uuid = Uuid();
     String freshId() =>
         'skill_custom_${uuid.v4().replaceAll('-', '').substring(0, 8)}';
-    final taken = {for (final s in getSkills()) s.id};
+    final taken = {for (final s in getToolBundles()) s.id};
+    var id = freshId();
+    while (taken.contains(id)) {
+      id = freshId();
+    }
+    return id;
+  }
+
+  // ─── Agent skills (Part B) ─────────────────────────────────────
+  // Stored in the settings box as plain maps, keyed
+  // `agent_skill_<id>` — a NEW prefix, never the `skill_` tool-bundle
+  // prefix: the two entities share nothing but a word in their old
+  // name. A stored edit survives reseeding: only missing built-ins
+  // are filled, and a stored override (enabled off, reordered) wins
+  // over the asset file.
+  //
+  // Startup-load design: [getAgentSkills] is sync but rootBundle is
+  // async, so the built-ins are loaded ONCE at startup — [init]
+  // awaits [loadBuiltInAgentSkills], which parses the bundled
+  // SKILL.md files and caches them in [_builtInAgentSkills] — and
+  // the sync getter reads the cache plus Hive. A stored override
+  // for a built-in (toggled off, reordered) is applied on top of
+  // the cached asset version, exactly like the tool-bundle store.
+  // If the asset load fails (no bundle, bad file), the cache is
+  // empty and the page shows only customs — the loader prints the
+  // failure, and init still succeeds.
+  static const String _agentSkillPrefix = 'agent_skill_';
+
+  /// The built-ins parsed from the bundled SKILL.md files at
+  /// startup, in catalog order. Empty until [loadBuiltInAgentSkills]
+  /// runs (or a test seeds it with [seedBuiltInAgentSkills]).
+  List<AgentSkill> _builtInAgentSkills = const [];
+
+  /// True once the startup skill load has run (even when it found
+  /// nothing): the skills page shows a loader until this flips.
+  final agentSkillsReady = false.obs;
+
+  /// Loads the built-in skills from the bundled SKILL.md files and
+  /// caches them. Idempotent: a second call replaces the cache with
+  /// a fresh parse. Never throws — the loader skips bad files with
+  /// a printed warning and returns what parsed.
+  Future<void> loadBuiltInAgentSkills({
+    Future<String> Function(String path)? readAsset,
+    Future<List<String>> Function()? listSkillAssets,
+  }) async {
+    _builtInAgentSkills = await loadBuiltInAgentSkillsFromAssets(
+      readAsset: readAsset,
+      listSkillAssets: listSkillAssets,
+    );
+    agentSkillsReady.value = true;
+    agentSkillsVersion.value++;
+  }
+
+  /// Test seam: seeds the built-in cache directly, without assets.
+  /// Also flips [agentSkillsReady] so a widget test never waits on
+  /// the bundle.
+  void seedBuiltInAgentSkills(List<AgentSkill> skills) {
+    _builtInAgentSkills = List.of(skills);
+    agentSkillsReady.value = true;
+    agentSkillsVersion.value++;
+  }
+
+  /// The built-ins from the startup cache, with stored overrides
+  /// applied. An override is a Hive row under the same id: a
+  /// built-in the user disabled or reordered in the UI.
+  List<AgentSkill> get _storedBuiltInAgentSkills => [
+        for (final builtIn in _builtInAgentSkills)
+          getAgentSkill(builtIn.id) ?? builtIn,
+      ];
+
+  /// One agent skill by id: the stored version when present,
+  /// otherwise the built-in from the startup cache. Unknown ids
+  /// return null — a deleted custom skill never leaves a caller
+  /// with a stale skill.
+  AgentSkill? getAgentSkill(String id) {
+    final value = _settingsBox.get('$_agentSkillPrefix$id');
+    if (value is Map) {
+      try {
+        return AgentSkill.fromMap(value);
+      } catch (_) {
+        return null;
+      }
+    }
+    for (final skill in _builtInAgentSkills) {
+      if (skill.id == id) return skill;
+    }
+    return null;
+  }
+
+  /// Every agent skill: the built-ins in catalog order (with stored
+  /// overrides applied), then any custom skill stored under the
+  /// prefix — the whole list sorted by sortOrder, then name, so a
+  /// reorder in the UI is exactly what the engine sees.
+  List<AgentSkill> getAgentSkills() {
+    final result = <AgentSkill>[..._storedBuiltInAgentSkills];
+    for (final key in _settingsBox.keys) {
+      if (key is! String || !key.startsWith(_agentSkillPrefix)) continue;
+      final id = key.substring(_agentSkillPrefix.length);
+      if (AgentSkill.builtInIds.contains(id)) continue;
+      final value = _settingsBox.get(key);
+      if (value is Map) {
+        try {
+          result.add(AgentSkill.fromMap(value));
+        } catch (_) {
+          // A corrupt stored row is skipped, never fatal to the list.
+        }
+      }
+    }
+    result.sort((a, b) {
+      final order = a.sortOrder.compareTo(b.sortOrder);
+      return order != 0 ? order : a.name.compareTo(b.name);
+    });
+    return result;
+  }
+
+  /// Bumped on every agent skill load/save/delete so the skills list
+  /// (an Obx on this value) rebuilds without a navigation round-trip.
+  final agentSkillsVersion = 0.obs;
+
+  /// Stores an agent skill (a built-in override, or a custom skill).
+  Future<void> saveAgentSkill(AgentSkill skill) async {
+    await _settingsBox.put('$_agentSkillPrefix${skill.id}', skill.toMap());
+    agentSkillsVersion.value++;
+  }
+
+  /// Creates and stores a custom agent skill, then returns it. The
+  /// row is written immediately so the skill is usable right away.
+  /// Only real registry tools survive in [allowedTools] — a typo
+  /// must never ship a skill that promises a tool that does not
+  /// exist. The id is stable and never reused.
+  Future<AgentSkill> createAgentSkill({
+    required String name,
+    String description = '',
+    AgentSkillCategory category = AgentSkillCategory.phone,
+    List<String> triggers = const [],
+    String instructions = '',
+    List<String> allowedTools = const [],
+    List<String> guestTools = const [],
+  }) async {
+    final trimmedName = name.trim();
+    final trimmedInstructions = instructions.trim();
+    final firstLine = trimmedInstructions.split('\n').first.trim();
+    final knownTools = <String>[];
+    for (final raw in allowedTools) {
+      final tool = raw.trim();
+      if (tool.isEmpty || knownTools.contains(tool)) continue;
+      if (ToolRegistry.byName(tool) == null) continue;
+      knownTools.add(tool);
+    }
+    final existing = getAgentSkills();
+    final maxOrder = existing.isEmpty
+        ? -1
+        : existing.map((s) => s.sortOrder).reduce((a, b) => a > b ? a : b);
+    final skill = AgentSkill(
+      id: _newCustomAgentSkillId(),
+      name: trimmedName,
+      description: description.trim().isEmpty
+          ? (firstLine.isEmpty
+              ? 'Custom skill'
+              : firstLine.length > 80
+                  ? '${firstLine.substring(0, 80)}…'
+                  : firstLine)
+          : description.trim(),
+      category: category,
+      triggers: [
+        for (final t in triggers)
+          if (t.trim().isNotEmpty) t.trim(),
+      ],
+      instructions: trimmedInstructions.isEmpty
+          ? 'Use this skill when the task needs it.'
+          : trimmedInstructions,
+      allowedTools: knownTools,
+      // Guest programs are free-form names (python3, curl, ...):
+      // trimmed, empties dropped, duplicates collapsed, order kept.
+      guestTools: {
+        for (final t in guestTools)
+          if (t.trim().isNotEmpty) t.trim(),
+      }.toList(),
+      isBuiltIn: false,
+      sortOrder: maxOrder + 1,
+    );
+    await saveAgentSkill(skill);
+    return skill;
+  }
+
+  /// Removes a custom agent skill. Built-in ids are refused: they
+  /// ship in the app bundle. Returns true only when a stored row
+  /// was actually removed.
+  Future<bool> deleteAgentSkill(String id) async {
+    if (id.isEmpty) return false;
+    if (AgentSkill.builtInIds.contains(id)) return false;
+    final key = '$_agentSkillPrefix$id';
+    if (!_settingsBox.containsKey(key)) return false;
+    await _settingsBox.delete(key);
+    agentSkillsVersion.value++;
+    return true;
+  }
+
+  /// A fresh id that no stored or built-in agent skill uses. Eight
+  /// hex chars of a uuid v4.
+  String _newCustomAgentSkillId() {
+    const uuid = Uuid();
+    String freshId() =>
+        'agent_skill_custom_${uuid.v4().replaceAll('-', '').substring(0, 8)}';
+    final taken = {for (final s in getAgentSkills()) s.id};
     var id = freshId();
     while (taken.contains(id)) {
       id = freshId();

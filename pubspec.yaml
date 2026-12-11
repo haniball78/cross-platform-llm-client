@@ -89,3 +89,15 @@ flutter:
     - assets/webgpu_engine.html
     - assets/icons/
     - THIRD-PARTY-NOTICES.md
+    # Built-in agent skills (Part B): the `assets/` entry above does
+    # NOT recurse into subdirectories — verified with
+    # `flutter build bundle`, which omitted assets/skills/ — so each
+    # SKILL.md is listed explicitly. A new skill needs one line here
+    # plus its file; the loader still discovers files from the asset
+    # manifest, so no Dart change is needed.
+    - assets/skills/diagnose-and-fix/SKILL.md
+    - assets/skills/research-and-answer/SKILL.md
+    - assets/skills/phone-task/SKILL.md
+    - assets/skills/plan-and-execute/SKILL.md
+    - assets/skills/create-image/SKILL.md
+    - assets/skills/remember-and-recall/SKILL.md

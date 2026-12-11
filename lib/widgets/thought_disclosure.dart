@@ -117,7 +117,7 @@ class _ThoughtDisclosureState extends State<ThoughtDisclosure>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final muted = Theme.of(context).hintColor;
     final accentColor =
-        isDark ? const Color(0xFF0A84FF) : const Color(0xFF007AFF);
+        isDark ? const Color(0xFF3FA37A) : const Color(0xFF1D5C43);
 
     // Inline disclosure: a quiet "Thought for 6s ›" line; expanded reasoning
     // sits behind a thin left rule, like a quote.
@@ -186,8 +186,7 @@ class _ThoughtDisclosureState extends State<ThoughtDisclosure>
                   ),
                   if (!_expanded && _snippet.isNotEmpty)
                     Padding(
-                      padding:
-                          const EdgeInsets.only(top: 2, left: 20),
+                      padding: const EdgeInsets.only(top: 2, left: 20),
                       child: Text(
                         _snippet,
                         maxLines: 1,

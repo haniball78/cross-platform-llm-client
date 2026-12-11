@@ -23,9 +23,10 @@ import '../services/cluster_service.dart';
 import '../services/overlay_service.dart';
 import 'package:llama_flutter_android/llama_flutter_android.dart';
 import 'cluster_view.dart';
+import 'agent_skills_view.dart';
 import 'log_view.dart';
 import 'spaces_view.dart';
-import 'skills_view.dart';
+import 'tools_view.dart';
 import 'create_bot_sheet.dart';
 import 'bot_skills_sheet.dart';
 import '../core/haptics.dart';
@@ -194,17 +195,17 @@ class SettingsView extends GetView<SettingsController> {
             // Bots are on by default: the list is always shown.
             // Custom bots can be created here and deleted from
             // their row; built-ins have no delete action. Tapping a
-            // row opens that bot's skill assignment: the summary
-            // line under each name names the skills it loads.
+            // row opens that bot's tool bundle assignment: the summary
+            // line under each name names the tool bundles it loads.
             if (Get.isRegistered<HiveService>())
               Obx(() {
                 final hive = Get.find<HiveService>();
                 // Read so the list rebuilds on every bot save/delete.
                 hive.botsVersion.value;
-                // And on every skill save/delete: a renamed skill
+                // And on every tool bundle save/delete: a renamed tool bundle
                 // changes the summary line under a bot's name.
-                hive.skillsVersion.value;
-                final skills = hive.getSkills();
+                hive.toolBundlesVersion.value;
+                final toolBundles = hive.getToolBundles();
                 return AppGroup(dividerIndent: 60, children: [
                   for (final bot in hive.getBots())
                     AppRow(
@@ -214,7 +215,7 @@ class SettingsView extends GetView<SettingsController> {
                           : _BotLetterAvatar(bot.name),
                       title: bot.name,
                       subtitle:
-                          '${bot.description}\nSkills: ${bot.skillLabels(skills).join(', ')}',
+                          '${bot.description}\nTools: ${bot.toolBundleLabels(toolBundles).join(', ')}',
                       trailing: bot.isBuiltIn
                           ? null
                           : IconButton(
@@ -224,7 +225,7 @@ class SettingsView extends GetView<SettingsController> {
                               onPressed: () =>
                                   _deleteBot(context, bot.id, bot.name),
                             ),
-                      onTap: () => showBotSkillsSheet(context, bot),
+                      onTap: () => showBotToolsSheet(context, bot),
                     ),
                   AppRow(
                     icon: Icons.add_rounded,
@@ -235,23 +236,33 @@ class SettingsView extends GetView<SettingsController> {
                   ),
                 ]);
               }),
-            const SectionHeader('Skills'),
-            // The count rebuilds on every skill save/delete, like the
-            // Bots list above it. The page itself manages the skills;
+            const SectionHeader('Tool bundles'),
+            // The count rebuilds on every tool bundle save/delete, like the
+            // Bots list above it. The page itself manages the tool bundles;
             // Settings only navigates to it.
             if (Get.isRegistered<HiveService>())
               Obx(() {
                 final hive = Get.find<HiveService>();
-                hive.skillsVersion.value;
+                hive.toolBundlesVersion.value;
+                hive.agentSkillsVersion.value;
                 return AppGroup(dividerIndent: 60, children: [
                   AppRow(
                     icon: Icons.extension_rounded,
-                    title: 'Skills',
+                    title: 'Tools',
                     subtitle: 'Organised tool bundles for the agent',
-                    trailing: Text('${hive.getSkills().length} skills',
+                    trailing: Text('${hive.getToolBundles().length} tools',
                         style: t.caption.copyWith(fontSize: 14)),
                     chevron: true,
-                    onTap: () => Get.to(() => const SkillsPage()),
+                    onTap: () => Get.to(() => const ToolsPage()),
+                  ),
+                  AppRow(
+                    icon: Icons.auto_awesome_rounded,
+                    title: 'Skills',
+                    subtitle: 'Instruction packs the agent loads per task',
+                    trailing: Text('${hive.getAgentSkills().length} skills',
+                        style: t.caption.copyWith(fontSize: 14)),
+                    chevron: true,
+                    onTap: () => Get.to(() => const AgentSkillsPage()),
                   ),
                 ]);
               }),

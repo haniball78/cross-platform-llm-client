@@ -21,7 +21,7 @@ void showAgentInspector(BuildContext context) {
   showModalBottomSheet(
     context: context,
     isScrollControlled: true,
-    backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+    backgroundColor: isDark ? const Color(0xFF1B211D) : Colors.white,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
@@ -35,9 +35,8 @@ class AgentInspectorSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final agent = Get.isRegistered<AgentService>()
-        ? Get.find<AgentService>()
-        : null;
+    final agent =
+        Get.isRegistered<AgentService>() ? Get.find<AgentService>() : null;
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
@@ -111,16 +110,14 @@ class AgentInspectorSheet extends StatelessWidget {
                           itemCount: events.length,
                           itemBuilder: (_, i) {
                             // Newest first: the list is oldest-first.
-                            final event =
-                                events[events.length - 1 - i];
+                            final event = events[events.length - 1 - i];
                             final row = _eventRow(context, event, isDark);
                             // Phase 5: a verification outcome belongs
                             // to its tool call — indent it under the
                             // tool row so the outcome reads per step.
                             if (event.kind == AgentEventKind.verify) {
                               return Padding(
-                                padding:
-                                    const EdgeInsets.only(left: 24),
+                                padding: const EdgeInsets.only(left: 24),
                                 child: row,
                               );
                             }
@@ -211,7 +208,7 @@ class AgentInspectorSheet extends StatelessWidget {
         ),
       AgentPlanStepStatus.doing => (
           Icons.refresh_rounded,
-          const Color(0xFF0A84FF),
+          const Color(0xFF3FA37A),
         ),
       AgentPlanStepStatus.failed => (
           Icons.cancel_rounded,
@@ -225,9 +222,8 @@ class AgentInspectorSheet extends StatelessWidget {
     // The verification reason for this step, from its latest verify
     // event; the step's own result summary is the fallback.
     final verify = AgentEventLog.latestVerifyFor(events, index + 1);
-    final reason = verify?.details?.isNotEmpty == true
-        ? verify!.details
-        : step.summary;
+    final reason =
+        verify?.details?.isNotEmpty == true ? verify!.details : step.summary;
     return Padding(
       padding: const EdgeInsets.only(left: 24, top: 2),
       child: Column(
@@ -334,9 +330,7 @@ class AgentInspectorSheet extends StatelessWidget {
   Widget _cloudCheckSection(BuildContext context, AgentService agent) {
     return Obx(() {
       final finalText = agent.lastRunFinalText.value;
-      if (!agent.hasCloudProvider ||
-          finalText == null ||
-          finalText.isEmpty) {
+      if (!agent.hasCloudProvider || finalText == null || finalText.isEmpty) {
         return const SizedBox.shrink();
       }
       final busy = agent.cloudCheckBusy.value;
@@ -347,15 +341,13 @@ class AgentInspectorSheet extends StatelessWidget {
           const SizedBox(height: 10),
           Row(children: [
             TextButton.icon(
-              onPressed:
-                  busy ? null : () => agent.runCloudCheck('verify'),
+              onPressed: busy ? null : () => agent.runCloudCheck('verify'),
               icon: const Icon(Icons.verified_outlined, size: 16),
               label: const Text('Verify with cloud'),
             ),
             const SizedBox(width: 8),
             TextButton.icon(
-              onPressed:
-                  busy ? null : () => agent.runCloudCheck('summarise'),
+              onPressed: busy ? null : () => agent.runCloudCheck('summarise'),
               icon: const Icon(Icons.summarize_outlined, size: 16),
               label: const Text('Summarise'),
             ),
@@ -398,7 +390,7 @@ class AgentInspectorSheet extends StatelessWidget {
         TaskRunStatus.done => const Color(0xFF34C759),
         TaskRunStatus.failed => const Color(0xFFFF3B30),
         TaskRunStatus.stopped => Theme.of(context).hintColor,
-        TaskRunStatus.running => const Color(0xFF0A84FF),
+        TaskRunStatus.running => const Color(0xFF3FA37A),
       };
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -573,7 +565,7 @@ class AgentInspectorSheet extends StatelessWidget {
       case AgentEventKind.tool:
         return event.failed == false
             ? const Color(0xFF34C759)
-            : const Color(0xFF0A84FF);
+            : const Color(0xFF3FA37A);
       case AgentEventKind.verify:
         return const Color(0xFF34C759);
       case AgentEventKind.error:

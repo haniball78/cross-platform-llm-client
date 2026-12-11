@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:privatelm/models/bot.dart';
-import 'package:privatelm/models/skill.dart';
+import 'package:privatelm/models/tool_bundle.dart';
 import 'package:privatelm/services/clock_tools.dart';
 import 'package:privatelm/services/tool_availability.dart';
 import 'package:privatelm/services/tool_registry.dart';
@@ -12,7 +12,7 @@ import 'package:privatelm/services/tool_registry.dart';
 /// (10, 0) and answered "10:30.0" — wrong, and no clock was ever read.
 /// A read-only clock tool exists now, wired into the registry, the
 /// availability list, both bots that act on the phone, and the Phone
-/// Control skill.
+/// Control tool bundle.
 void main() {
   // Monday 7 December 2026, 01:35:12 local time.
   final fixed = DateTime(2026, 12, 7, 1, 35, 12);
@@ -82,11 +82,11 @@ void main() {
       expect(Bot.byId(Bot.phoneBotId).allowsTool('now'), isTrue);
     });
 
-    test('Phone Control skill carries now', () {
-      final skill = Skill.builtIns.firstWhere(
+    test('Phone Control tool bundle carries now', () {
+      final toolBundle = ToolBundle.builtIns.firstWhere(
         (s) => s.name == 'Phone Control',
       );
-      expect(skill.allowsTool('now'), isTrue);
+      expect(toolBundle.allowsTool('now'), isTrue);
     });
   });
 }

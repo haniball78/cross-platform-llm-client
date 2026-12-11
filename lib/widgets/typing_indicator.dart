@@ -40,7 +40,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF1C1C1E) : const Color(0xFFF2F2F7),
+          color: isDark ? const Color(0xFF1B211D) : const Color(0xFFFFFFFF),
           borderRadius: const BorderRadius.only(
             topLeft: Radius.circular(20),
             topRight: Radius.circular(20),
@@ -58,8 +58,10 @@ class _TypingIndicatorState extends State<TypingIndicator>
                   mainAxisSize: MainAxisSize.min,
                   children: List.generate(3, (index) {
                     final delay = index * 0.2;
-                    final t = ((_controller.value - delay) % 1.0).clamp(0.0, 1.0);
-                    final pulse = (math.sin(t * math.pi) * 0.75).clamp(0.0, 1.0);
+                    final t =
+                        ((_controller.value - delay) % 1.0).clamp(0.0, 1.0);
+                    final pulse =
+                        (math.sin(t * math.pi) * 0.75).clamp(0.0, 1.0);
 
                     return Container(
                       margin: EdgeInsets.only(right: index < 2 ? 5 : 0),

@@ -2,56 +2,56 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../core/ui.dart';
-import '../models/skill.dart';
+import '../models/tool_bundle.dart';
 import '../services/hive_service.dart';
 import '../services/tool_registry.dart';
 
-/// Creates or edits a custom skill: name, category, instructions,
+/// Creates or edits a custom tool bundle: name, category, instructions,
 /// and the tools it provides.
 ///
-/// Opens as an app sheet from the Skills page. Returns the skill's
+/// Opens as an app sheet from the Tools page. Returns the tool bundle's
 /// id, or null when the sheet is dismissed without saving. The
 /// caller switches nothing — the list rebuilds through
-/// [HiveService.skillsVersion], so the new or edited skill just
+/// [HiveService.toolBundlesVersion], so the new or edited tool bundle just
 /// shows up. Built-ins are never edited here: the page offers no
 /// edit action for them, and [_save] refuses one defensively.
 ///
-/// A skill's tools are picked from every [ToolRegistry.all] tool
+/// A tool bundle's tools are picked from every [ToolRegistry.all] tool
 /// except `listTools`, grouped by the same five categories as the
-/// catalog — a tool already in another built-in skill is still
-/// pickable; skills may overlap, and the engine loads the union.
-/// At least one tool is required: a skill with no tools promises
+/// catalog — a tool already in another built-in tool bundle is still
+/// pickable; tool bundles may overlap, and the engine loads the union.
+/// At least one tool is required: a tool bundle with no tools promises
 /// nothing and only costs the model a prompt line.
-Future<String?> showCreateSkillSheet(
+Future<String?> showCreateToolSheet(
   BuildContext context, {
-  Skill? skill,
-  SkillCategory initialCategory = SkillCategory.phone,
+  ToolBundle? toolBundle,
+  ToolCategory initialCategory = ToolCategory.phone,
 }) {
   return showAppSheet<String>(
     context,
-    title: skill == null ? 'Create skill' : 'Edit ${skill.name}',
-    subtitle: 'Name, category, instructions and tools for a skill',
-    builder: (ctx) => _CreateSkillForm(
-      skill: skill,
-      initialCategory: skill?.category ?? initialCategory,
+    title: toolBundle == null ? 'Create tool bundle' : 'Edit ${toolBundle.name}',
+    subtitle: 'Name, category, instructions and tools for a tool bundle',
+    builder: (ctx) => _CreateToolForm(
+      toolBundle: toolBundle,
+      initialCategory: toolBundle?.category ?? initialCategory,
     ),
   );
 }
 
 /// The registry tools grouped by the catalog category that provides
 /// them, in the catalog's order within each category. `listTools`
-/// belongs to no skill and is never listed. A tool the catalog does
+/// belongs to no tool bundle and is never listed. A tool the catalog does
 /// not cover (a registry addition the catalog has not caught up
-/// with) is dropped here — [skill_test] asserts the catalog covers
+/// with) is dropped here — [tool_bundle_test] asserts the catalog covers
 /// every registry tool exactly once, so that case cannot happen
 /// without a failing test.
-Map<SkillCategory, List<ToolDefinition>> toolsByCategory() {
-  final grouped = <SkillCategory, List<ToolDefinition>>{
-    for (final c in SkillCategory.values) c: [],
+Map<ToolCategory, List<ToolDefinition>> toolsByCategory() {
+  final grouped = <ToolCategory, List<ToolDefinition>>{
+    for (final c in ToolCategory.values) c: [],
   };
-  for (final category in SkillCategory.values) {
+  for (final category in ToolCategory.values) {
     final builtIn =
-        Skill.builtIns.firstWhere((s) => s.category == category);
+        ToolBundle.builtIns.firstWhere((s) => s.category == category);
     for (final name in builtIn.toolNames) {
       final tool = ToolRegistry.byName(name);
       if (tool != null) grouped[category]!.add(tool);
@@ -60,20 +60,20 @@ Map<SkillCategory, List<ToolDefinition>> toolsByCategory() {
   return grouped;
 }
 
-class _CreateSkillForm extends StatefulWidget {
-  const _CreateSkillForm({required this.skill, required this.initialCategory});
+class _CreateToolForm extends StatefulWidget {
+  const _CreateToolForm({required this.toolBundle, required this.initialCategory});
 
-  final Skill? skill;
-  final SkillCategory initialCategory;
+  final ToolBundle? toolBundle;
+  final ToolCategory initialCategory;
 
   @override
-  State<_CreateSkillForm> createState() => _CreateSkillFormState();
+  State<_CreateToolForm> createState() => _CreateToolFormState();
 }
 
-class _CreateSkillFormState extends State<_CreateSkillForm> {
+class _CreateToolFormState extends State<_CreateToolForm> {
   late final TextEditingController _name;
   late final TextEditingController _instructions;
-  late SkillCategory _category;
+  late ToolCategory _category;
   late final Set<String> _selected;
   String? _nameError;
   String? _toolsError;
@@ -81,11 +81,11 @@ class _CreateSkillFormState extends State<_CreateSkillForm> {
   @override
   void initState() {
     super.initState();
-    final skill = widget.skill;
-    _name = TextEditingController(text: skill?.name ?? '');
-    _instructions = TextEditingController(text: skill?.systemCard ?? '');
+    final toolBundle = widget.toolBundle;
+    _name = TextEditingController(text: toolBundle?.name ?? '');
+    _instructions = TextEditingController(text: toolBundle?.systemCard ?? '');
     _category = widget.initialCategory;
-    _selected = {...?skill?.toolNames};
+    _selected = {...?toolBundle?.toolNames};
   }
 
   @override
@@ -95,21 +95,21 @@ class _CreateSkillFormState extends State<_CreateSkillForm> {
     super.dispose();
   }
 
-  /// The one-line description for a skill, derived from its
-  /// instructions exactly like [HiveService.createSkill] derives
-  /// it: the first line, or 'Custom skill' when there are none.
+  /// The one-line description for a tool bundle, derived from its
+  /// instructions exactly like [HiveService.createToolBundle] derives
+  /// it: the first line, or 'Custom tool bundle' when there are none.
   static String _descriptionFor(String instructions) {
     final first = instructions.trim().split('\n').first.trim();
-    if (first.isEmpty) return 'Custom skill';
+    if (first.isEmpty) return 'Custom tool bundle';
     return first.length > 80 ? '${first.substring(0, 80)}…' : first;
   }
 
-  /// The instructions card, exactly like [HiveService.createSkill]:
+  /// The instructions card, exactly like [HiveService.createToolBundle]:
   /// the typed instructions, or the default card when empty.
   static String _systemCardFor(String instructions) {
     final trimmed = instructions.trim();
     return trimmed.isEmpty
-        ? 'Use this skill\'s tools when the task needs them.'
+        ? 'Use this tool bundle\'s tools when the task needs them.'
         : trimmed;
   }
 
@@ -117,7 +117,7 @@ class _CreateSkillFormState extends State<_CreateSkillForm> {
     final name = _name.text.trim();
     var valid = true;
     if (name.isEmpty) {
-      setState(() => _nameError = 'Enter a name for your skill.');
+      setState(() => _nameError = 'Enter a name for your tool bundle.');
       valid = false;
     }
     if (_selected.isEmpty) {
@@ -125,17 +125,17 @@ class _CreateSkillFormState extends State<_CreateSkillForm> {
       valid = false;
     }
     if (!valid) return;
-    // In catalog order, so a saved skill lists its tools the same
+    // In catalog order, so a saved tool bundle lists its tools the same
     // way its category's built-in does.
     final tools = [
-      for (final category in SkillCategory.values)
+      for (final category in ToolCategory.values)
         for (final tool in toolsByCategory()[category]!)
           if (_selected.contains(tool.name)) tool.name,
     ];
     final hive = Get.find<HiveService>();
-    final existing = widget.skill;
+    final existing = widget.toolBundle;
     if (existing == null) {
-      final created = await hive.createSkill(
+      final created = await hive.createToolBundle(
         name: name,
         category: _category,
         instructions: _instructions.text,
@@ -155,7 +155,7 @@ class _CreateSkillFormState extends State<_CreateSkillForm> {
       toolNames: tools,
       category: _category,
     );
-    await hive.saveSkill(updated);
+    await hive.saveToolBundle(updated);
     if (!mounted) return;
     Navigator.of(context).pop(updated.id);
   }
@@ -171,11 +171,11 @@ class _CreateSkillFormState extends State<_CreateSkillForm> {
         AppField(
           label: 'Name',
           child: TextField(
-            key: const Key('skill_name_field'),
+            key: const Key('tool_name_field'),
             controller: _name,
             textCapitalization: TextCapitalization.words,
             style: t.body,
-            decoration: appInputDecoration(context, hint: 'Skill name'),
+            decoration: appInputDecoration(context, hint: 'Tool bundle name'),
             onChanged: (_) {
               if (_nameError != null) setState(() => _nameError = null);
             },
@@ -189,15 +189,15 @@ class _CreateSkillFormState extends State<_CreateSkillForm> {
         const SizedBox(height: 12),
         AppField(
           label: 'Category',
-          helper: 'Groups the skill in the list. A skill can still pick '
+          helper: 'Groups the tool bundle in the list. A tool bundle can still pick '
               'tools from any category below.',
           child: Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
-              for (final category in SkillCategory.values)
+              for (final category in ToolCategory.values)
                 ChoiceChip(
-                  key: Key('skill_category_${category.name}'),
+                  key: Key('tool_category_${category.name}'),
                   label: Text(category.labelAr),
                   selected: _category == category,
                   onSelected: (_) => setState(() => _category = category),
@@ -208,17 +208,17 @@ class _CreateSkillFormState extends State<_CreateSkillForm> {
         const SizedBox(height: 12),
         AppField(
           label: 'Instructions',
-          helper: 'What this skill is for and how the agent should use '
-              'its tools. Prepended to the prompt when the skill loads — '
+          helper: 'What this tool bundle is for and how the agent should use '
+              'its tools. Prepended to the prompt when the tool bundle loads — '
               'keep it short, small local models pay for every token.',
           child: TextField(
-            key: const Key('skill_instructions_field'),
+            key: const Key('tool_instructions_field'),
             controller: _instructions,
             minLines: 3,
             maxLines: 8,
             style: t.body,
             decoration: appInputDecoration(
-                context, hint: 'How should the agent use this skill?'),
+                context, hint: 'How should the agent use this tool bundle?'),
           ),
         ),
         const SizedBox(height: 12),
@@ -227,13 +227,13 @@ class _CreateSkillFormState extends State<_CreateSkillForm> {
         Padding(
           padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
           child: Text(
-            'Only the checked tools exist for the agent when this skill '
+            'Only the checked tools exist for the agent when this tool bundle '
             'loads. listTools is always on — it is how the model finds '
             'the rest.',
             style: t.small,
           ),
         ),
-        for (final category in SkillCategory.values)
+        for (final category in ToolCategory.values)
           if (grouped[category]!.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(6, 8, 6, 4),
@@ -248,7 +248,7 @@ class _CreateSkillFormState extends State<_CreateSkillForm> {
                   title: tool.name,
                   subtitle: _toolSubtitle(tool),
                   trailing: Checkbox(
-                    key: Key('skill_tool_${tool.name}'),
+                    key: Key('tool_bundle_tool_${tool.name}'),
                     value: _selected.contains(tool.name),
                     onChanged: (v) => setState(() {
                       if (v == true) {
@@ -277,8 +277,8 @@ class _CreateSkillFormState extends State<_CreateSkillForm> {
           ),
         const SizedBox(height: 16),
         PrimaryButton(
-          key: const Key('save_skill_submit'),
-          label: widget.skill == null ? 'Create skill' : 'Save',
+          key: const Key('save_tool_submit'),
+          label: widget.toolBundle == null ? 'Create tool bundle' : 'Save',
           onPressed: _save,
         ),
       ],

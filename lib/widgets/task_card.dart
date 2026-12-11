@@ -75,7 +75,7 @@ class TaskRunCard extends StatelessWidget {
   Widget _expanded(BuildContext context, bool isDark) {
     final total = steps.length;
     final done = steps.where((s) => s.status == StepTraceStatus.done).length;
-    const statusColor = Color(0xFF0A84FF);
+    const statusColor = Color(0xFF3FA37A);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
       child: Container(
@@ -101,7 +101,7 @@ class TaskRunCard extends StatelessWidget {
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
                     valueColor:
-                        AlwaysStoppedAnimation<Color>(Color(0xFF0A84FF)),
+                        AlwaysStoppedAnimation<Color>(Color(0xFF3FA37A)),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -149,7 +149,7 @@ class TaskRunCard extends StatelessWidget {
         ),
       StepTraceStatus.doing => (
           Icons.radio_button_checked_rounded,
-          const Color(0xFF0A84FF),
+          const Color(0xFF3FA37A),
         ),
       StepTraceStatus.failed => (
           Icons.error_rounded,
@@ -214,7 +214,7 @@ class TaskRunCard extends StatelessWidget {
         ),
       TaskRunStatus.running => (
           Icons.radio_button_checked_rounded,
-          const Color(0xFF0A84FF),
+          const Color(0xFF3FA37A),
           'Running',
         ),
     };

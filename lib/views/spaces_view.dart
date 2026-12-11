@@ -100,7 +100,7 @@ class _SpacesViewState extends State<SpacesView> {
     return showModalBottomSheet<SpaceKind>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: t.isDark ? const Color(0xFF1C1C1E) : Colors.white,
+      backgroundColor: t.isDark ? const Color(0xFF1B211D) : Colors.white,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(
@@ -235,16 +235,14 @@ class _SpaceEditViewState extends State<SpaceEditView> {
   /// catalog, and a space without it would leave the agent blind.
   List<String> _savedTools() => [
         for (final tool in ToolRegistry.all)
-          if (tool.name == 'listTools' || _tools.contains(tool.name))
-            tool.name,
+          if (tool.name == 'listTools' || _tools.contains(tool.name)) tool.name,
       ];
 
   Future<void> _save() async {
     if (_saving) return;
     final name = _name.text.trim();
     if (name.isEmpty) {
-      showToast('Name required',
-          'Give the space a name before saving.',
+      showToast('Name required', 'Give the space a name before saving.',
           tone: ToastTone.warning);
       return;
     }
@@ -337,8 +335,7 @@ class _SpaceEditViewState extends State<SpaceEditView> {
               controller: _name,
               textCapitalization: TextCapitalization.words,
               style: t.body,
-              decoration:
-                  appInputDecoration(context, hint: 'Space name'),
+              decoration: appInputDecoration(context, hint: 'Space name'),
             ),
           ),
           const SizedBox(height: 12),
@@ -362,8 +359,8 @@ class _SpaceEditViewState extends State<SpaceEditView> {
               minLines: 3,
               maxLines: 8,
               style: t.body,
-              decoration: appInputDecoration(
-                  context, hint: 'How should the agent work here?'),
+              decoration: appInputDecoration(context,
+                  hint: 'How should the agent work here?'),
             ),
           ),
           const SectionHeader('Cloud'),
@@ -377,9 +374,8 @@ class _SpaceEditViewState extends State<SpaceEditView> {
                   : 'The cloud may be used under the normal privacy policy.',
               trailing: Switch(
                 value: _cloud == SpaceCloudPolicy.localOnly,
-                onChanged: (v) => setState(() => _cloud = v
-                    ? SpaceCloudPolicy.localOnly
-                    : SpaceCloudPolicy.allowed),
+                onChanged: (v) => setState(() => _cloud =
+                    v ? SpaceCloudPolicy.localOnly : SpaceCloudPolicy.allowed),
               ),
               onTap: () => setState(() => _cloud =
                   _cloud == SpaceCloudPolicy.localOnly
@@ -452,9 +448,8 @@ class _SpaceEditViewState extends State<SpaceEditView> {
                   : 'Off while long-term memory is off.',
               trailing: Switch(
                 value: _longTerm && _readGlobal,
-                onChanged: _longTerm
-                    ? (v) => setState(() => _readGlobal = v)
-                    : null,
+                onChanged:
+                    _longTerm ? (v) => setState(() => _readGlobal = v) : null,
               ),
               onTap: _longTerm
                   ? () => setState(() => _readGlobal = !_readGlobal)

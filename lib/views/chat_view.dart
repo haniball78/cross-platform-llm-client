@@ -12,7 +12,7 @@ import '../controllers/settings_controller.dart';
 import '../controllers/model_controller.dart';
 import '../controllers/home_controller.dart';
 import '../models/space.dart';
-import '../models/skill.dart';
+import '../models/tool_bundle.dart';
 import '../services/agent_service.dart';
 import '../services/cluster_service.dart';
 import '../services/hive_service.dart';
@@ -33,18 +33,12 @@ import '../core/ui.dart';
 import '../widgets/thought_disclosure.dart';
 import '../core/haptics.dart';
 
-// ── Apple-style color helpers ──
-Color _appleBlue(BuildContext c) => Theme.of(c).brightness == Brightness.dark
-    ? const Color(0xFF0A84FF)
-    : const Color(0xFF007AFF);
+// ── Soft Calm color helpers (bone + deep green) ──
+Color _accent(BuildContext c) => AppTokens.of(c).accent;
 
-Color _aiBubble(BuildContext c) => Theme.of(c).brightness == Brightness.dark
-    ? const Color(0xFF1C1C1E)
-    : const Color(0xFFF2F2F7);
+Color _aiBubble(BuildContext c) => AppTokens.of(c).surface;
 
-Color _sep(BuildContext c) => Theme.of(c).brightness == Brightness.dark
-    ? Colors.white.withValues(alpha: 0.08)
-    : Colors.black.withValues(alpha: 0.08);
+Color _sep(BuildContext c) => AppTokens.of(c).hairline;
 
 String _prettyModelName(String n) => n.replaceAll(
     RegExp(r'\.(gguf|litertlm|task|bin)$', caseSensitive: false), '');
@@ -76,7 +70,7 @@ class _BotLetterAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final letter =
         name.trim().isEmpty ? '?' : name.trim()[0].toUpperCase();
-    final color = active ? _appleBlue(context) : Theme.of(context).hintColor;
+    final color = active ? _accent(context) : Theme.of(context).hintColor;
     return CircleAvatar(
       radius: 10,
       backgroundColor: color.withValues(alpha: 0.18),
@@ -107,11 +101,11 @@ class _CustomBadge extends StatelessWidget {
   }
 }
 
-/// One skill chip in the bot picker row: a skill name, "All skills"
-/// when the bot loads everything, "No skills" when it loads none.
+/// One tool bundle chip in the bot picker row: a tool bundle name, "All tool bundles"
+/// when the bot loads everything, "No tool bundles" when it loads none.
 /// Same shape as [_CustomBadge], one size smaller than the row text.
-class _SkillChip extends StatelessWidget {
-  const _SkillChip(this.label);
+class _ToolBundleChip extends StatelessWidget {
+  const _ToolBundleChip(this.label);
 
   final String label;
 
@@ -138,7 +132,7 @@ class ChatView extends GetView<ChatController> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     Widget scaffold = Scaffold(
-      backgroundColor: isDark ? Colors.black : Colors.white,
+      backgroundColor: AppTokens.of(context).bg,
       appBar: _appBar(context, isDark),
       body: Column(
         children: [
@@ -194,7 +188,7 @@ class ChatView extends GetView<ChatController> {
   // ── AppBar ──
   PreferredSizeWidget _appBar(BuildContext context, bool isDark) {
     return AppBar(
-      backgroundColor: isDark ? Colors.black : Colors.white,
+      backgroundColor: AppTokens.of(context).bg,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       bottom: PreferredSize(
@@ -213,7 +207,7 @@ class ChatView extends GetView<ChatController> {
           FocusManager.instance.primaryFocus?.unfocus();
           Get.find<HomeController>().openSidebar();
         },
-        icon: SidebarGlyph(color: isDark ? Colors.white : Colors.black),
+        icon: SidebarGlyph(color: AppTokens.of(context).text),
       ),
       title: Obx(() {
         final text = isDark ? Colors.white : Colors.black;
@@ -283,7 +277,7 @@ class ChatView extends GetView<ChatController> {
           return IconButton(
             tooltip: 'Agent activity',
             icon: Icon(Icons.smart_toy_outlined,
-                size: 20, color: isDark ? Colors.white : Colors.black),
+                size: 20, color: AppTokens.of(context).text),
             onPressed: () => showAgentInspector(context),
           );
         }),
@@ -296,7 +290,7 @@ class ChatView extends GetView<ChatController> {
         IconButton(
           tooltip: 'Files',
           icon: Icon(Icons.folder_outlined,
-              size: 20, color: isDark ? Colors.white : Colors.black),
+              size: 20, color: AppTokens.of(context).text),
           onPressed: () => _showFilesSheet(context),
         ),
         Obx(() {
@@ -329,7 +323,7 @@ class ChatView extends GetView<ChatController> {
           return IconButton(
               tooltip: 'New chat',
               icon: Icon(Icons.edit_square,
-                  size: 20, color: isDark ? Colors.white : Colors.black),
+                  size: 20, color: AppTokens.of(context).text),
               onPressed: () {
                 Haptics.selectionClick();
                 controller.createNewChat();
@@ -354,7 +348,7 @@ class ChatView extends GetView<ChatController> {
       return (
         name: m.isEmpty ? 'No model selected' : m,
         meta: 'Cloud · ${providerLabel(settings)}',
-        dot: _appleBlue(context),
+        dot: _accent(context),
         canUnload: false,
       );
     }
@@ -430,7 +424,7 @@ class ChatView extends GetView<ChatController> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+      backgroundColor: isDark ? const Color(0xFF1B211D) : Colors.white,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(
@@ -529,7 +523,7 @@ class ChatView extends GetView<ChatController> {
                         backgroundColor: isDark
                             ? Colors.white.withValues(alpha: 0.08)
                             : Colors.black.withValues(alpha: 0.06),
-                        color: warn ? const Color(0xFFFF9500) : _appleBlue(ctx),
+                        color: warn ? const Color(0xFFFF9500) : _accent(ctx),
                       ),
                     ),
                     if (warn) ...[
@@ -611,12 +605,12 @@ class ChatView extends GetView<ChatController> {
                                     height: 16,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2,
-                                      color: _appleBlue(ctx),
+                                      color: _accent(ctx),
                                     ),
                                   )
                                 else if (isCurrent)
                                   Icon(Icons.check_rounded,
-                                      size: 18, color: _appleBlue(ctx)),
+                                      size: 18, color: _accent(ctx)),
                               ]),
                             ),
                           );
@@ -922,7 +916,7 @@ class ChatView extends GetView<ChatController> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+      backgroundColor: isDark ? const Color(0xFF1B211D) : Colors.white,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(
@@ -932,7 +926,7 @@ class ChatView extends GetView<ChatController> {
             final activeId = controller.activeSpaceId.value;
             final spaces = controller.spaces;
             final text = isDark ? Colors.white : const Color(0xFF0B0B0C);
-            final blue = _appleBlue(ctx);
+            final blue = _accent(ctx);
             final hint = Theme.of(ctx).hintColor;
             return SingleChildScrollView(
               child: Column(
@@ -1036,7 +1030,7 @@ class ChatView extends GetView<ChatController> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+      backgroundColor: isDark ? const Color(0xFF1B211D) : Colors.white,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(
@@ -1045,14 +1039,14 @@ class ChatView extends GetView<ChatController> {
           child: Obx(() {
             final activeId = controller.activeBotId.value;
             final bots = controller.bots;
-            // The skills behind each bot's chips. Guarded: the picker
+            // The tool bundles behind each bot's chips. Guarded: the picker
             // never runs without HiveService in the app, but a test
             // pumping ChatView alone must not crash on the lookup.
-            final skills = Get.isRegistered<HiveService>()
-                ? Get.find<HiveService>().getSkills()
-                : const <Skill>[];
+            final toolBundles = Get.isRegistered<HiveService>()
+                ? Get.find<HiveService>().getToolBundles()
+                : const <ToolBundle>[];
             final text = isDark ? Colors.white : const Color(0xFF0B0B0C);
-            final blue = _appleBlue(ctx);
+            final blue = _accent(ctx);
             final hint = Theme.of(ctx).hintColor;
             return SingleChildScrollView(
               child: Column(
@@ -1128,8 +1122,8 @@ class ChatView extends GetView<ChatController> {
                                     runSpacing: 4,
                                     children: [
                                       for (final label
-                                          in bot.skillLabels(skills))
-                                        _SkillChip(label),
+                                          in bot.toolBundleLabels(toolBundles))
+                                        _ToolBundleChip(label),
                                     ],
                                   ),
                                 ]),
@@ -1198,7 +1192,7 @@ class ChatView extends GetView<ChatController> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+      backgroundColor: isDark ? const Color(0xFF1B211D) : Colors.white,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(
@@ -1283,7 +1277,7 @@ class ChatView extends GetView<ChatController> {
             ),
           ),
           if (isCurrent)
-            Icon(Icons.check_rounded, size: 18, color: _appleBlue(ctx)),
+            Icon(Icons.check_rounded, size: 18, color: _accent(ctx)),
         ]),
       ),
     );
@@ -1335,11 +1329,11 @@ class ChatView extends GetView<ChatController> {
               height: 16,
               child: CircularProgressIndicator(
                 strokeWidth: 2,
-                color: _appleBlue(ctx),
+                color: _accent(ctx),
               ),
             )
           else if (isCurrent)
-            Icon(Icons.check_rounded, size: 18, color: _appleBlue(ctx)),
+            Icon(Icons.check_rounded, size: 18, color: _accent(ctx)),
         ]),
       ),
     );
@@ -1375,7 +1369,7 @@ class ChatView extends GetView<ChatController> {
               child: LinearProgressIndicator(
                   value: inf.modelLoadProgress.value,
                   backgroundColor: _sep(context),
-                  color: _appleBlue(context),
+                  color: _accent(context),
                   minHeight: 3)),
         ]),
       );
@@ -1526,7 +1520,7 @@ class ChatView extends GetView<ChatController> {
   Widget _inputBar(BuildContext context, bool isDark) {
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-      color: isDark ? Colors.black : Colors.white,
+      color: AppTokens.of(context).bg,
       child: SafeArea(
           top: false,
           child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1539,7 +1533,7 @@ class ChatView extends GetView<ChatController> {
             // all, exactly as before spaces — the bot chip stays.
             Obx(() {
               final bot = controller.activeBot;
-              final accent = _appleBlue(context);
+              final accent = _accent(context);
               return Padding(
                 padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
                 child: Row(children: [
@@ -1742,7 +1736,7 @@ class ChatView extends GetView<ChatController> {
                         style: GoogleFonts.inter(
                             fontWeight: FontWeight.w600,
                             fontSize: 13,
-                            color: isDark ? Colors.white : Colors.black),
+                            color: AppTokens.of(context).text),
                       ),
                     ),
                     TextButton(
@@ -1778,15 +1772,15 @@ class ChatView extends GetView<ChatController> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
-                  color: _appleBlue(context).withValues(alpha: 0.1),
+                  color: _accent(context).withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
-                      color: _appleBlue(context).withValues(alpha: 0.3)),
+                      color: _accent(context).withValues(alpha: 0.3)),
                 ),
                 child: Row(
                   children: [
                     Icon(Icons.layers_rounded,
-                        size: 18, color: _appleBlue(context)),
+                        size: 18, color: _accent(context)),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -1794,7 +1788,7 @@ class ChatView extends GetView<ChatController> {
                         style: GoogleFonts.inter(
                             fontWeight: FontWeight.w600,
                             fontSize: 13,
-                            color: isDark ? Colors.white : Colors.black),
+                            color: AppTokens.of(context).text),
                       ),
                     ),
                     TextButton(
@@ -1802,7 +1796,7 @@ class ChatView extends GetView<ChatController> {
                       style: TextButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         minimumSize: const Size(0, 32),
-                        foregroundColor: Colors.redAccent,
+                        foregroundColor: AppTokens.of(context).red,
                       ),
                       child: const Text('Clear'),
                     ),
@@ -1812,7 +1806,7 @@ class ChatView extends GetView<ChatController> {
                           ? null
                           : () => controller.generateBatch(),
                       style: FilledButton.styleFrom(
-                        backgroundColor: _appleBlue(context),
+                        backgroundColor: _accent(context),
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         minimumSize: const Size(0, 32),
                       ),
@@ -1824,17 +1818,20 @@ class ChatView extends GetView<ChatController> {
             }),
             // Composer: one rounded surface holding the field and its actions.
             Container(
-                padding: const EdgeInsets.all(5),
+                padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF141416)
-                      : const Color(0xFFF5F5F7),
-                  borderRadius: BorderRadius.circular(24),
+                  color: AppTokens.of(context).surface,
+                  borderRadius: BorderRadius.circular(28),
                   border: Border.all(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.09)
-                          : Colors.black.withValues(alpha: 0.07),
-                      width: 0.5),
+                      color: AppTokens.of(context).hairline, width: 0.5),
+                  boxShadow: isDark
+                      ? null
+                      : [
+                          BoxShadow(
+                              color: AppTokens.of(context).shadow,
+                              blurRadius: 20,
+                              offset: const Offset(0, 8)),
+                        ],
                 ),
                 child:
                     Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -1899,7 +1896,7 @@ class ChatView extends GetView<ChatController> {
                             minLines: 1,
                             style: GoogleFonts.inter(
                                 fontSize: 15,
-                                color: isDark ? Colors.white : Colors.black),
+                                color: AppTokens.of(context).text),
                             decoration: InputDecoration(
                               hintText: !noModel
                                   ? 'Ask anything'
@@ -1991,11 +1988,11 @@ class ChatView extends GetView<ChatController> {
                             height: 34,
                             decoration: BoxDecoration(
                               color:
-                                  _appleBlue(context).withValues(alpha: 0.15),
+                                  _accent(context).withValues(alpha: 0.15),
                               shape: BoxShape.circle,
                             ),
                             child: Icon(Icons.add_rounded,
-                                size: 22, color: _appleBlue(context)),
+                                size: 22, color: _accent(context)),
                           ),
                         ),
                       );
@@ -2018,7 +2015,7 @@ class ChatView extends GetView<ChatController> {
 
                     if (loading) {
                       // AI generating → solid neutral stop
-                      bgColor = isDark ? Colors.white : Colors.black;
+                      bgColor = AppTokens.of(context).text;
                       iconData = Icons.stop_rounded;
                       onTap = controller.stopGenerating;
                     } else if (listening) {
@@ -2032,8 +2029,8 @@ class ChatView extends GetView<ChatController> {
                       iconData = Icons.mic_none_rounded;
                       onTap = null;
                     } else if (hasContent) {
-                      // Has text or attachment → blue send
-                      bgColor = _appleBlue(context);
+                      // Has text or attachment → green send
+                      bgColor = _accent(context);
                       iconData = Icons.arrow_upward_rounded;
                       onTap = controller.sendMessage;
                     } else {
@@ -2060,7 +2057,7 @@ class ChatView extends GetView<ChatController> {
                           child: Icon(iconData,
                               key: ValueKey(iconData),
                               color: loading
-                                  ? (isDark ? Colors.black : Colors.white)
+                                  ? AppTokens.of(context).bg
                                   : (listening || (hasContent && !noModel))
                                       ? Colors.white
                                       : Theme.of(context)
@@ -2092,7 +2089,7 @@ class ChatView extends GetView<ChatController> {
   MarkdownStyleSheet _thoughtMd(BuildContext c, bool isDark) {
     final muted = Theme.of(c).hintColor;
     final base = GoogleFonts.inter(fontSize: 13, color: muted, height: 1.4);
-    final codeBg = isDark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA);
+    final codeBg = AppTokens.of(c).fill;
     return MarkdownStyleSheet.fromTheme(Theme.of(c)).copyWith(
         p: base,
         strong: base.copyWith(fontWeight: FontWeight.w600),
@@ -2370,7 +2367,7 @@ class _StepButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = enabled
-        ? _appleBlue(context)
+        ? _accent(context)
         : Theme.of(context).hintColor.withValues(alpha: 0.35);
     return GestureDetector(
       onTap: enabled ? onTap : null,
@@ -2536,7 +2533,7 @@ class _ImageGenIndicatorState extends State<_ImageGenIndicator>
                     widthFactor: isDone ? 1.0 : pct,
                     child: Container(
                       decoration: BoxDecoration(
-                        color: _appleBlue(context),
+                        color: _accent(context),
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),

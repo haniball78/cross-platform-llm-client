@@ -11,6 +11,7 @@ import 'server_view.dart';
 import 'settings_view.dart';
 import 'terminal_view.dart';
 import '../core/haptics.dart';
+import '../core/ui.dart';
 
 class HomeView extends GetView<HomeController> {
   const HomeView({super.key});
@@ -50,7 +51,7 @@ class HomeView extends GetView<HomeController> {
       final showFirstRun = Get.find<AgentService>().showFirstRun;
       return Scaffold(
           key: controller.scaffoldKey,
-          backgroundColor: isDark ? Colors.black : Colors.white,
+          backgroundColor: AppTokens.of(context).bg,
           drawer: const ChatDrawer(),
           drawerScrimColor: Colors.black.withValues(alpha: isDark ? 0.6 : 0.32),
           // Edge-swipe only where the sidebar makes sense.
@@ -91,24 +92,27 @@ class HomeView extends GetView<HomeController> {
   }
 
   Widget _buildBottomNav(BuildContext context, bool isDark) {
-    final accent = isDark ? const Color(0xFF0A84FF) : const Color(0xFF007AFF);
-    final muted = isDark ? const Color(0xFF7C7C80) : const Color(0xFF8E8E93);
+    final t = AppTokens.of(context);
+    final accent = t.accent;
+    final muted = t.muted;
     final current = controller.currentTab.value;
     return Container(
       decoration: BoxDecoration(
-        color: isDark ? Colors.black : Colors.white,
-        border: Border(
-            top: BorderSide(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.08),
-          width: 0.5,
-        )),
+        color: t.surface,
+        border: Border(top: BorderSide(color: t.hairline, width: 0.5)),
+        boxShadow: isDark
+            ? null
+            : [
+                BoxShadow(
+                    color: t.shadow,
+                    blurRadius: 18,
+                    offset: const Offset(0, -4)),
+              ],
       ),
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 54,
+          height: 64,
           child: Row(children: [
             for (var i = 0; i < _tabs.length; i++)
               Expanded(
@@ -122,7 +126,20 @@ class HomeView extends GetView<HomeController> {
                       if (current != i) Haptics.selectionClick();
                       controller.changeTab(i);
                     },
-                    child: Column(
+                    child: Center(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: current == i
+                              ? t.accentSoft
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         AnimatedSwitcher(
@@ -144,6 +161,8 @@ class HomeView extends GetView<HomeController> {
                                     : FontWeight.w500,
                                 color: current == i ? accent : muted)),
                       ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -155,12 +174,12 @@ class HomeView extends GetView<HomeController> {
   }
 
   Widget _buildSidebar(BuildContext context, bool isDark) {
-    final accent = isDark ? const Color(0xFF0A84FF) : const Color(0xFF007AFF);
+    final accent = AppTokens.of(context).accent;
     final muted = Theme.of(context).hintColor;
 
     return Container(
       width: 76,
-      color: isDark ? Colors.black : Colors.white,
+      color: AppTokens.of(context).surface,
       child: Column(children: [
         // const SizedBox(height: 20),
         // Image.asset(
@@ -182,9 +201,9 @@ class HomeView extends GetView<HomeController> {
                 child: Material(
                   color:
                       sel ? accent.withValues(alpha: 0.12) : Colors.transparent,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(16),
                   child: InkWell(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(16),
                     onTap: () => controller.changeTab(i),
                     child: SizedBox(
                       height: 52,

@@ -24,10 +24,8 @@ class TonalButton extends StatelessWidget {
     return TonalButton(
       label: label,
       onTap: onTap,
-      color: isDark ? Colors.white : const Color(0xFF0B0B0C),
-      fill: isDark
-          ? Colors.white.withValues(alpha: 0.08)
-          : const Color(0xFFF2F2F4),
+      color: isDark ? const Color(0xFFEDEBE4) : const Color(0xFF1A1F1C),
+      fill: isDark ? const Color(0xFF232A25) : const Color(0xFFECE7DB),
     );
   }
 
@@ -38,8 +36,8 @@ class TonalButton extends StatelessWidget {
     return TonalButton(
       label: label,
       onTap: onTap,
-      color: isDark ? const Color(0xFFFF453A) : const Color(0xFFE5342B),
-      fill: (isDark ? const Color(0xFFFF453A) : const Color(0xFFFF3B30))
+      color: isDark ? const Color(0xFFF06A5E) : const Color(0xFFC93A2E),
+      fill: (isDark ? const Color(0xFFF06A5E) : const Color(0xFFC93A2E))
           .withValues(alpha: isDark ? 0.16 : 0.10),
     );
   }
@@ -48,9 +46,9 @@ class TonalButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: fill,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(16),
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(16),
         onTap: onTap,
         child: SizedBox(
           height: 48,

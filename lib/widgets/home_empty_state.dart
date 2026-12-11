@@ -100,8 +100,8 @@ class _HomeTokens {
       text: isDark ? Colors.white : const Color(0xFF0B0B0C),
       muted: isDark ? const Color(0xFF8E8E93) : const Color(0xFF6E6E73),
       faint: isDark ? const Color(0xFF5A5A5F) : const Color(0xFFAEAEB2),
-      accent: isDark ? const Color(0xFF0A84FF) : const Color(0xFF007AFF),
-      card: isDark ? const Color(0xFF141416) : const Color(0xFFF5F5F7),
+      accent: isDark ? const Color(0xFF3FA37A) : const Color(0xFF1D5C43),
+      card: isDark ? const Color(0xFF1B211D) : const Color(0xFFFFFFFF),
       cardPressed: isDark ? const Color(0xFF1E1E21) : const Color(0xFFEBEBED),
       hairline: isDark
           ? Colors.white.withValues(alpha: 0.07)
@@ -309,9 +309,9 @@ class _ModelCard extends StatelessWidget {
           meta = [
             'Ready',
             Get.isRegistered<ClusterService>()
-              ? Get.find<ClusterService>().splitSummary ??
-                  (inf.isGpuAccelerated.value ? 'GPU' : 'CPU')
-              : (inf.isGpuAccelerated.value ? 'GPU' : 'CPU'),
+                ? Get.find<ClusterService>().splitSummary ??
+                    (inf.isGpuAccelerated.value ? 'GPU' : 'CPU')
+                : (inf.isGpuAccelerated.value ? 'GPU' : 'CPU'),
             runtime,
           ].join(' · ');
           dot = t.green;

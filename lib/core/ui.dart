@@ -7,10 +7,10 @@ import 'haptics.dart';
 
 export '../widgets/tonal_button.dart';
 
-/// Shared design system — the same visual language as the home and chat
-/// screens: plain white/black pages, quiet neutral surfaces with hairline
-/// borders, sentence-case section labels, and one accent colour (blue) used
-/// sparingly for the primary action.
+/// Shared design system — Soft Calm: warm bone pages, white soft cards
+/// with tinted shadows, sentence-case section labels, and one accent
+/// colour (deep green) used sparingly for the primary action. Dark mode
+/// is the same language on a deep green-tinted ground.
 ///
 /// Prefer these widgets over hand-rolled containers so every screen matches.
 class AppTokens {
@@ -20,6 +20,9 @@ class AppTokens {
   final Color muted;
   final Color faint;
   final Color accent;
+  final Color accentSoft; // tinted accent fill: nav pill, selected chips
+  final Color onAccent;
+  final Color shadow; // card shadow, tinted to the ground hue
   final Color surface;
   final Color surfacePressed;
   final Color fill; // small neutral fills: icon circles, chips, tracks
@@ -36,6 +39,9 @@ class AppTokens {
     required this.muted,
     required this.faint,
     required this.accent,
+    required this.accentSoft,
+    required this.onAccent,
+    required this.shadow,
     required this.surface,
     required this.surfacePressed,
     required this.fill,
@@ -50,36 +56,39 @@ class AppTokens {
     final d = Theme.of(context).brightness == Brightness.dark;
     return AppTokens._(
       isDark: d,
-      bg: d ? Colors.black : Colors.white,
-      text: d ? Colors.white : const Color(0xFF0B0B0C),
-      muted: d ? const Color(0xFF8E8E93) : const Color(0xFF6E6E73),
-      faint: d ? const Color(0xFF5A5A5F) : const Color(0xFFAEAEB2),
-      accent: d ? const Color(0xFF0A84FF) : const Color(0xFF007AFF),
-      surface: d ? const Color(0xFF141416) : const Color(0xFFF5F5F7),
-      surfacePressed: d ? const Color(0xFF1E1E21) : const Color(0xFFEBEBED),
-      fill: d
-          ? Colors.white.withValues(alpha: 0.08)
-          : Colors.black.withValues(alpha: 0.05),
+      bg: d ? const Color(0xFF121613) : const Color(0xFFF4F1EA),
+      text: d ? const Color(0xFFEDEBE4) : const Color(0xFF1A1F1C),
+      muted: d ? const Color(0xFFA9B0A4) : const Color(0xFF6B7268),
+      faint: d ? const Color(0xFF6F7A70) : const Color(0xFFA8A294),
+      accent: d ? const Color(0xFF3FA37A) : const Color(0xFF1D5C43),
+      accentSoft: d ? const Color(0xFF22362B) : const Color(0xFFE0EBE2),
+      onAccent: d ? const Color(0xFF0B1710) : Colors.white,
+      shadow: d
+          ? Colors.black.withValues(alpha: 0.35)
+          : const Color(0xFF8A7F63).withValues(alpha: 0.16),
+      surface: d ? const Color(0xFF1B211D) : Colors.white,
+      surfacePressed: d ? const Color(0xFF242C26) : const Color(0xFFEDE8DD),
+      fill: d ? const Color(0xFF232A25) : const Color(0xFFECE7DB),
       outline: d
-          ? Colors.white.withValues(alpha: 0.14)
-          : Colors.black.withValues(alpha: 0.10),
+          ? const Color(0xFFEDEBE4).withValues(alpha: 0.14)
+          : const Color(0xFF1A1F1C).withValues(alpha: 0.10),
       hairline: d
-          ? Colors.white.withValues(alpha: 0.07)
-          : Colors.black.withValues(alpha: 0.06),
-      green: d ? const Color(0xFF30D158) : const Color(0xFF28A745),
-      orange: d ? const Color(0xFFFF9F0A) : const Color(0xFFE08600),
-      red: d ? const Color(0xFFFF453A) : const Color(0xFFE5342B),
+          ? const Color(0xFFEDEBE4).withValues(alpha: 0.07)
+          : const Color(0xFF1A1F1C).withValues(alpha: 0.06),
+      green: d ? const Color(0xFF4CC38A) : const Color(0xFF2F8F5B),
+      orange: d ? const Color(0xFFE8A33D) : const Color(0xFFC77400),
+      red: d ? const Color(0xFFF06A5E) : const Color(0xFFC93A2E),
     );
   }
 
   // ── Type scale ──
   TextStyle get title => GoogleFonts.inter(
-      fontSize: 17,
-      fontWeight: FontWeight.w600,
-      letterSpacing: -0.3,
+      fontSize: 18,
+      fontWeight: FontWeight.w700,
+      letterSpacing: -0.4,
       color: text);
   TextStyle get body =>
-      GoogleFonts.inter(fontSize: 15, letterSpacing: -0.15, color: text);
+      GoogleFonts.inter(fontSize: 15.5, letterSpacing: -0.15, color: text);
   TextStyle get bodyStrong => GoogleFonts.inter(
       fontSize: 15,
       fontWeight: FontWeight.w600,
@@ -116,12 +125,12 @@ PreferredSizeWidget appScreenBar(
     automaticallyImplyLeading: showBack,
     leading: leading,
     iconTheme: IconThemeData(color: t.text),
-    titleSpacing: leading == null && !showBack ? 20 : 0,
+    titleSpacing: leading == null && !showBack ? 22 : 0,
     title: Text(title,
         style: GoogleFonts.inter(
-            fontSize: 22,
+            fontSize: 27,
             fontWeight: FontWeight.w700,
-            letterSpacing: -0.6,
+            letterSpacing: -0.8,
             color: t.text)),
     actions: [...?actions, const SizedBox(width: 6)],
   );
@@ -147,7 +156,7 @@ class AppBarIcon extends StatelessWidget {
 }
 
 /// Standard horizontal page padding.
-const kPagePadding = EdgeInsets.fromLTRB(16, 4, 16, 32);
+const kPagePadding = EdgeInsets.fromLTRB(20, 6, 20, 36);
 
 // ── Sections & groups ───────────────────────────────────────────────────
 
@@ -160,7 +169,7 @@ class SectionHeader extends StatelessWidget {
   const SectionHeader(this.title,
       {super.key,
       this.trailing,
-      this.padding = const EdgeInsets.fromLTRB(4, 24, 4, 8)});
+      this.padding = const EdgeInsets.fromLTRB(4, 28, 4, 10)});
 
   @override
   Widget build(BuildContext context) {
@@ -198,7 +207,7 @@ class AppCard extends StatelessWidget {
   const AppCard({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.all(16),
+    this.padding = const EdgeInsets.all(18),
     this.onTap,
     this.outlined = false,
   });
@@ -206,20 +215,33 @@ class AppCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = AppTokens.of(context);
-    return Material(
-      color: outlined ? Colors.transparent : t.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-            color: outlined ? t.outline : t.hairline,
-            width: outlined ? 1 : 0.5),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: outlined || t.isDark
+            ? null
+            : [
+                BoxShadow(
+                    color: t.shadow,
+                    blurRadius: 18,
+                    offset: const Offset(0, 6)),
+              ],
       ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        splashFactory: NoSplash.splashFactory,
-        highlightColor: t.surfacePressed,
-        child: Padding(padding: padding, child: child),
+      child: Material(
+        color: outlined ? Colors.transparent : t.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+          side: BorderSide(
+              color: outlined ? t.outline : t.hairline,
+              width: outlined ? 1 : 0.5),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: t.surfacePressed,
+          child: Padding(padding: padding, child: child),
+        ),
       ),
     );
   }
@@ -249,8 +271,16 @@ class AppGroup extends StatelessWidget {
           ? null
           : BoxDecoration(
               color: t.surface,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(22),
               border: Border.all(color: t.hairline, width: 0.5),
+              boxShadow: t.isDark
+                  ? null
+                  : [
+                      BoxShadow(
+                          color: t.shadow,
+                          blurRadius: 18,
+                          offset: const Offset(0, 6)),
+                    ],
             ),
       clipBehavior: flat ? Clip.none : Clip.antiAlias,
       child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -304,8 +334,16 @@ class _CollapsibleCardState extends State<CollapsibleCard> {
     return Container(
       decoration: BoxDecoration(
         color: t.surface,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(22),
         border: Border.all(color: t.hairline, width: 0.5),
+        boxShadow: t.isDark
+            ? null
+            : [
+                BoxShadow(
+                    color: t.shadow,
+                    blurRadius: 18,
+                    offset: const Offset(0, 6)),
+              ],
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -406,9 +444,9 @@ class AppRow extends StatelessWidget {
       splashFactory: NoSplash.splashFactory,
       highlightColor: t.surfacePressed,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 52),
+        constraints: const BoxConstraints(minHeight: 56),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
           child: Row(children: [
             if (lead != null) ...[lead, const SizedBox(width: 12)],
             Expanded(
@@ -454,9 +492,8 @@ class IconBadge extends StatelessWidget {
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(shape: BoxShape.circle, color: t.fill),
-      child: Icon(icon,
-          size: size * 0.53, color: color ?? t.text.withValues(alpha: 0.8)),
+      decoration: BoxDecoration(shape: BoxShape.circle, color: t.accentSoft),
+      child: Icon(icon, size: size * 0.53, color: color ?? t.accent),
     );
   }
 }
@@ -487,10 +524,10 @@ class AppTag extends StatelessWidget {
     final t = AppTokens.of(context);
     final fg = color ?? t.muted;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
         color: color == null ? t.fill : color!.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(999),
       ),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         if (icon != null) ...[
@@ -549,9 +586,9 @@ class AppChips<T> extends StatelessWidget {
           Builder(builder: (_) {
             final on = value == selected;
             return Material(
-              color: on ? t.text : Colors.transparent,
+              color: on ? t.accent : Colors.transparent,
               shape: StadiumBorder(
-                  side: BorderSide(color: on ? t.text : t.outline)),
+                  side: BorderSide(color: on ? t.accent : t.outline)),
               child: InkWell(
                 customBorder: const StadiumBorder(),
                 splashFactory: NoSplash.splashFactory,
@@ -566,7 +603,9 @@ class AppChips<T> extends StatelessWidget {
                       style: GoogleFonts.inter(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w500,
-                          color: on ? t.bg : t.text.withValues(alpha: 0.85))),
+                          color: on
+                              ? t.onAccent
+                              : t.text.withValues(alpha: 0.85))),
                 ),
               ),
             );
@@ -595,11 +634,11 @@ class AppSegmented<T> extends StatelessWidget {
     final index =
         items.indexWhere((e) => e.$1 == selected).clamp(0, items.length - 1);
     return Container(
-      height: 40,
+      height: 44,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         color: t.fill,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(16),
       ),
       child: LayoutBuilder(builder: (context, box) {
         final w = box.maxWidth / items.length;
@@ -613,13 +652,13 @@ class AppSegmented<T> extends StatelessWidget {
             width: w,
             child: Container(
               decoration: BoxDecoration(
-                color: t.isDark ? const Color(0xFF2C2C2F) : Colors.white,
-                borderRadius: BorderRadius.circular(9),
+                color: t.isDark ? const Color(0xFF2C352E) : Colors.white,
+                borderRadius: BorderRadius.circular(13),
                 boxShadow: t.isDark
                     ? null
                     : [
                         BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.08),
+                            color: t.shadow,
                             blurRadius: 6,
                             offset: const Offset(0, 1)),
                       ],
@@ -677,29 +716,27 @@ class PrimaryButton extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         if (busy)
-          const SizedBox(
+          SizedBox(
               width: 16,
               height: 16,
-              child: CircularProgressIndicator(
-                  strokeWidth: 2, color: Colors.white))
+              child:
+                  CircularProgressIndicator(strokeWidth: 2, color: t.onAccent))
         else if (icon != null)
-          Icon(icon, size: 18, color: Colors.white),
+          Icon(icon, size: 18, color: t.onAccent),
         if (busy || icon != null) const SizedBox(width: 8),
         Text(label,
             style: GoogleFonts.inter(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: Colors.white)),
+                fontSize: 15, fontWeight: FontWeight.w600, color: t.onAccent)),
       ],
     );
     final button = Material(
       color: enabled ? t.accent : t.accent.withValues(alpha: 0.4),
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(16),
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(16),
         onTap: enabled ? onPressed : null,
         child: SizedBox(
-          height: 48,
+          height: 52,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 18),
             child: Center(child: child),
@@ -734,7 +771,7 @@ class PillButton extends StatelessWidget {
     final Color fg;
     if (primary) {
       bg = t.accent;
-      fg = Colors.white;
+      fg = t.onAccent;
     } else if (destructive) {
       bg = t.red.withValues(alpha: t.isDark ? 0.16 : 0.10);
       fg = t.red;
@@ -816,7 +853,7 @@ class AppNotice extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       decoration: BoxDecoration(
         color: color == null ? t.fill : c.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(16),
       ),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Icon(icon, size: 16, color: c),
@@ -838,7 +875,7 @@ InputDecoration appInputDecoration(BuildContext context,
     {String? hint, String? label, Widget? suffix, Widget? prefix}) {
   final t = AppTokens.of(context);
   OutlineInputBorder b(Color c, [double w = 0]) => OutlineInputBorder(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(16),
       borderSide: w == 0 ? BorderSide.none : BorderSide(color: c, width: w));
   return InputDecoration(
     hintText: hint,
@@ -846,10 +883,10 @@ InputDecoration appInputDecoration(BuildContext context,
     suffixIcon: suffix,
     prefixIcon: prefix,
     filled: true,
-    fillColor: t.isDark ? const Color(0xFF1C1C1F) : const Color(0xFFF0F0F2),
+    fillColor: t.isDark ? const Color(0xFF232A25) : const Color(0xFFECE7DB),
     hintStyle: GoogleFonts.inter(fontSize: 15, color: t.faint),
     labelStyle: GoogleFonts.inter(fontSize: 14, color: t.muted),
-    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
     isDense: true,
     border: b(Colors.transparent),
     enabledBorder: b(Colors.transparent),
@@ -901,10 +938,11 @@ Future<T?> showAppSheet<T>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    backgroundColor: t.isDark ? const Color(0xFF1C1C1E) : Colors.white,
+    backgroundColor:
+        t.isDark ? const Color(0xFF1B211D) : const Color(0xFFFBF9F4),
     barrierColor: Colors.black.withValues(alpha: t.isDark ? 0.6 : 0.32),
     shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
     builder: (ctx) {
       final tt = AppTokens.of(ctx);
       final content = Column(
@@ -914,9 +952,9 @@ Future<T?> showAppSheet<T>(
           if (title != null) ...[
             Text(title,
                 style: GoogleFonts.inter(
-                    fontSize: 20,
+                    fontSize: 22,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: -0.5,
+                    letterSpacing: -0.6,
                     color: tt.text)),
             if (subtitle != null) ...[
               const SizedBox(height: 4),
@@ -1000,10 +1038,10 @@ void showToast(
   Duration duration = const Duration(seconds: 3),
 }) {
   final (IconData icon, Color color) = switch (tone) {
-    ToastTone.success => (Icons.check_circle_rounded, const Color(0xFF30D158)),
-    ToastTone.warning => (Icons.warning_amber_rounded, const Color(0xFFFF9F0A)),
-    ToastTone.error => (Icons.error_rounded, const Color(0xFFFF453A)),
-    ToastTone.info => (Icons.info_rounded, const Color(0xFF8E8E93)),
+    ToastTone.success => (Icons.check_circle_rounded, const Color(0xFF4CC38A)),
+    ToastTone.warning => (Icons.warning_amber_rounded, const Color(0xFFE8A33D)),
+    ToastTone.error => (Icons.error_rounded, const Color(0xFFF06A5E)),
+    ToastTone.info => (Icons.info_rounded, const Color(0xFFA9B0A4)),
   };
   if (Get.isSnackbarOpen) {
     // A snackbar whose overlay entry was already torn down can still
@@ -1018,9 +1056,9 @@ void showToast(
     message,
     snackPosition: SnackPosition.BOTTOM,
     duration: duration,
-    backgroundColor: const Color(0xFF1C1C1E),
+    backgroundColor: const Color(0xFF1E2A22),
     colorText: Colors.white,
-    borderRadius: 16,
+    borderRadius: 20,
     margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
     padding: const EdgeInsets.fromLTRB(14, 12, 16, 12),
     icon: Icon(icon, color: color, size: 22),
@@ -1040,6 +1078,6 @@ void showToast(
             maxLines: 4,
             overflow: TextOverflow.ellipsis,
             style: GoogleFonts.inter(
-                fontSize: 13, height: 1.35, color: const Color(0xFFC7C7CC))),
+                fontSize: 13, height: 1.35, color: const Color(0xFFC9CFC2))),
   );
 }

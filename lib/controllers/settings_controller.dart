@@ -187,8 +187,7 @@ class SettingsController extends GetxController {
     openRouterKey.value = _hive.getSetting(AppConstants.keyOpenRouterKey) ?? '';
     deepSeekKey.value = _hive.getSetting(AppConstants.keyDeepSeekKey) ?? '';
     groqKey.value = _hive.getSetting(AppConstants.keyGroqKey) ?? '';
-    opencodeKey.value =
-        _hive.getSetting(AppConstants.keyOpencodeKey) ?? '';
+    opencodeKey.value = _hive.getSetting(AppConstants.keyOpencodeKey) ?? '';
     cerebrasKey.value = _hive.getSetting(AppConstants.keyCerebrasKey) ?? '';
     mistralKey.value = _hive.getSetting(AppConstants.keyMistralKey) ?? '';
     customCloudName.value = _hive.getSetting(AppConstants.keyCustomCloudName,
@@ -347,8 +346,7 @@ class SettingsController extends GetxController {
     );
     if (moved.opencodeKey != opencodeKey.value ||
         moved.groqKey != groqKey.value) {
-      await _hive.setSetting(
-          AppConstants.keyOpencodeKey, moved.opencodeKey);
+      await _hive.setSetting(AppConstants.keyOpencodeKey, moved.opencodeKey);
       await _hive.setSetting(AppConstants.keyGroqKey, moved.groqKey);
       opencodeKey.value = moved.opencodeKey;
       opencodeKeyController.text = moved.opencodeKey;
@@ -555,14 +553,10 @@ class SettingsController extends GetxController {
         .toList();
   }
 
-  Future<void> setBackupKeysFor(
-      String provider, List<String> keys) async {
+  Future<void> setBackupKeysFor(String provider, List<String> keys) async {
     final hiveKey = _backupHiveKey(provider);
     if (hiveKey == null) return;
-    final clean = keys
-        .map((k) => k.trim())
-        .where((k) => k.isNotEmpty)
-        .toList();
+    final clean = keys.map((k) => k.trim()).where((k) => k.isNotEmpty).toList();
     await _hive.setSetting(hiveKey, clean);
   }
 
@@ -597,8 +591,7 @@ class SettingsController extends GetxController {
   /// under [AppConstants.keyOpencodeExtraProviders] — one row per
   /// provider, first row wins on duplicates, empty keys dropped.
   List<({String provider, String key})> opencodeExtraProviders() {
-    final raw =
-        _hive.getSetting<List>(AppConstants.keyOpencodeExtraProviders);
+    final raw = _hive.getSetting<List>(AppConstants.keyOpencodeExtraProviders);
     if (raw == null) return const [];
     final seen = <String>{};
     final out = <({String provider, String key})>[];
@@ -624,8 +617,7 @@ class SettingsController extends GetxController {
       }
       clean.add({'provider': e.provider, 'key': key});
     }
-    await _hive.setSetting(
-        AppConstants.keyOpencodeExtraProviders, clean);
+    await _hive.setSetting(AppConstants.keyOpencodeExtraProviders, clean);
   }
 
   void cancelApiKeyDebounce() {
@@ -1055,7 +1047,7 @@ class SettingsController extends GetxController {
     SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
       statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-      systemNavigationBarColor: isDark ? Colors.black : Colors.white,
+      systemNavigationBarColor: isDark ? const Color(0xFF1B211D) : Colors.white,
       systemNavigationBarIconBrightness:
           isDark ? Brightness.light : Brightness.dark,
     ));

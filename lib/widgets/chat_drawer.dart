@@ -82,7 +82,7 @@ class _ChatDrawerState extends State<ChatDrawer> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final ok = await showModalBottomSheet<bool>(
       context: context,
-      backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+      backgroundColor: isDark ? const Color(0xFF1B211D) : Colors.white,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(
@@ -131,7 +131,7 @@ class _ChatDrawerState extends State<ChatDrawer> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final ok = await showModalBottomSheet<bool>(
       context: context,
-      backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+      backgroundColor: isDark ? const Color(0xFF1B211D) : Colors.white,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(
@@ -180,8 +180,8 @@ class _ChatDrawerState extends State<ChatDrawer> {
   List<ChatSession> _visibleSessions() {
     final current = _chat.currentSessionId.value;
     return _chat.sessions
-        .where((s) =>
-            (s.lastMessage ?? '').trim().isNotEmpty || s.id == current)
+        .where(
+            (s) => (s.lastMessage ?? '').trim().isNotEmpty || s.id == current)
         .where((s) =>
             _query.isEmpty ||
             s.title.toLowerCase().contains(_query) ||
@@ -217,7 +217,7 @@ class _ChatDrawerState extends State<ChatDrawer> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final text = isDark ? Colors.white : const Color(0xFF0B0B0C);
     final muted = isDark ? const Color(0xFF8E8E93) : const Color(0xFF6E6E73);
-    final accent = isDark ? const Color(0xFF0A84FF) : const Color(0xFF007AFF);
+    final accent = isDark ? const Color(0xFF3FA37A) : const Color(0xFF1D5C43);
     final bg = isDark ? const Color(0xFF0E0E10) : const Color(0xFFF7F7F8);
     final field = isDark
         ? Colors.white.withValues(alpha: 0.07)
@@ -399,8 +399,7 @@ class _ChatDrawerState extends State<ChatDrawer> {
                     child: TextButton(
                       key: const Key('select_all_button'),
                       style: TextButton.styleFrom(
-                          padding:
-                              const EdgeInsets.symmetric(horizontal: 8)),
+                          padding: const EdgeInsets.symmetric(horizontal: 8)),
                       onPressed: () => setState(() {
                         if (allSelected) {
                           _select.deselectAll();
@@ -482,9 +481,7 @@ class _SessionRow extends StatelessWidget {
             child: Row(children: [
               if (selecting) ...[
                 Icon(
-                  checked
-                      ? Icons.check_circle
-                      : Icons.radio_button_unchecked,
+                  checked ? Icons.check_circle : Icons.radio_button_unchecked,
                   size: 21,
                   color: checked ? accent : muted,
                 ),
@@ -497,8 +494,7 @@ class _SessionRow extends StatelessWidget {
                     style: GoogleFonts.inter(
                         fontSize: 15,
                         letterSpacing: -0.15,
-                        fontWeight:
-                            active ? FontWeight.w600 : FontWeight.w400,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
                         color: text)),
               ),
             ]),

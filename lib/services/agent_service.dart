@@ -11,8 +11,9 @@ import '../core/redact.dart';
 import '../controllers/cloud_model_controller.dart';
 import '../controllers/model_controller.dart';
 import '../controllers/settings_controller.dart';
+import '../models/agent_skill.dart';
 import '../models/bot.dart';
-import '../models/skill.dart';
+import '../models/tool_bundle.dart';
 import '../models/space.dart';
 import '../models/task_run.dart';
 import '../utils/base64_lenient.dart';
@@ -37,6 +38,7 @@ import 'guest_tools.dart';
 import 'hive_service.dart';
 import 'inference_service.dart';
 import 'phone_bot_safety.dart';
+import 'skill_selector.dart';
 import 'tool_availability.dart';
 import 'tool_registry.dart';
 
@@ -702,13 +704,24 @@ class AgentService extends GetxService {
     return '$systemPrompt\n\n${AgentMemoryStore.memorySection(facts)}';
   }
 
-  /// Skills slice 4 — the stored skills (built-ins with stored
+  /// Tools slice 4 — the stored tool bundles (built-ins with stored
   /// overrides, then customs) for this run, or the built-ins when
   /// Hive is not registered (tests, or a build without the store).
-  List<Skill> get _storedSkills =>
+  List<ToolBundle> get _storedToolBundles =>
       Get.isRegistered<HiveService>()
-          ? Get.find<HiveService>().getSkills()
-          : Skill.builtIns;
+          ? Get.find<HiveService>().getToolBundles()
+          : ToolBundle.builtIns;
+
+  /// Part B — the stored agent skills (built-ins with stored
+  /// overrides, then customs) for this run, or none when Hive is
+  /// not registered (tests, or a build without the store). The
+  /// engine only ever reads this list; selection is pure
+  /// ([selectSkillsForTask]) and the prompt blocks are appended
+  /// after the tool-bundle cards at run start.
+  List<AgentSkill> get _storedAgentSkills =>
+      Get.isRegistered<HiveService>()
+          ? Get.find<HiveService>().getAgentSkills()
+          : const [];
 
   /// Runs one user message through the model with phone tools.
   ///
@@ -873,40 +886,40 @@ class AgentService extends GetxService {
     // — a real tool the bot or the space does not allow is refused
     // exactly like a disabled one. A null bot list means every tool;
     // a null space means no space filter.
-    // Skills slice 4 — the run's tool universe narrows FIRST to the
-    // active skills' tools (listTools rides along: it belongs to no
-    // skill and is always on), so the bot and space intersections
+    // Tools slice 4 — the run's tool universe narrows FIRST to the
+    // active tool bundles' tools (listTools rides along: it belongs to no
+    // tool bundle and is always on), so the bot and space intersections
     // below can only narrow further, never widen. A null bot loads
-    // every skill — no filter, the old behaviour.
-    final storedSkills = _storedSkills;
-    final activeSkills =
-        bot == null ? const <Skill>[] : activeSkillsFor(bot, storedSkills);
-    final skillTools = skillToolNames(activeSkills);
-    final skillAvailable = bot == null
+    // every tool bundle — no filter, the old behaviour.
+    final storedToolBundles = _storedToolBundles;
+    final activeToolBundles =
+        bot == null ? const <ToolBundle>[] : activeToolBundlesFor(bot, storedToolBundles);
+    final toolBundleTools = toolBundleToolNames(activeToolBundles);
+    final toolBundleAvailable = bot == null
         ? availability.toolNames
         : [
             for (final t in availability.toolNames)
-              if (skillTools.contains(t)) t
+              if (toolBundleTools.contains(t)) t
           ];
-    final botAllowed = bot?.allowedFrom(skillAvailable);
+    final botAllowed = bot?.allowedFrom(toolBundleAvailable);
     final List<String>? allowedToolNames;
     if (space == null) {
       allowedToolNames = botAllowed;
     } else {
       final spaceAllowed =
-          space.allowedFrom(skillAvailable).toSet();
+          space.allowedFrom(toolBundleAvailable).toSet();
       allowedToolNames = [
-        for (final t in (botAllowed ?? skillAvailable))
+        for (final t in (botAllowed ?? toolBundleAvailable))
           if (spaceAllowed.contains(t)) t
       ];
     }
     // The policy-level intersection (no availability filter) for
     // executeTool: availability is re-checked live there, while the
-    // bot, space and skill policies never widen.
+    // bot, space and tool bundle policies never widen.
     final List<String>? policyAllowedTools =
-        policyToolsFor(bot, space, storedSkills);
+        policyToolsFor(bot, space, storedToolBundles);
     // Cloud-brain tool specs: the same usable set the run context
-    // exposes (availability ∩ bot/space/skill policy), so the cloud
+    // exposes (availability ∩ bot/space/tool bundle policy), so the cloud
     // model can emit native tool_calls instead of guessing.
     final cloudTools = ToolRegistry.openAIToolSpecs(
       availability,
@@ -918,16 +931,31 @@ class AgentService extends GetxService {
     // every call of the run and of every run, so the local engine's
     // conversation survives. No toggles, no availability, no memory
     // facts, no session summary ever enter it.
-    // Skills slice 4 — the active skills' cards ride the run's
-    // system prompt, one short card per active skill, after the bot
+    // Tools slice 4 — the active tool bundles' cards ride the run's
+    // system prompt, one short card per active tool bundle, after the bot
     // card (already in the base) and before the tools pointer: the
-    // model knows which skills it loaded, never the whole catalog.
+    // model knows which tool bundles it loaded, never the whole catalog.
     // The frozen part (tools pointer + plan format) is untouched.
-    final skillCards =
-        activeSkills.map((s) => s.promptCard).join('\n\n');
-    final agentPrompt = agentSystemPrompt(
-      skillCards.isEmpty ? systemPrompt : '$systemPrompt\n\n$skillCards',
-    );
+    final toolBundleCards =
+        activeToolBundles.map((s) => s.promptCard).join('\n\n');
+    // Part B — the selected skills' blocks ride the run's system
+    // prompt AFTER the tool-bundle cards: only the skills whose
+    // triggers match this task, only when enabled, in sortOrder
+    // order. A skill NEVER widens the tool universe — the cards
+    // above and the policy below are computed before this and are
+    // untouched by it; a selected skill that names a tool outside
+    // the run's available set changes nothing about that tool.
+    final selectedSkills = selectSkillsForTask(lastUserText, _storedAgentSkills);
+    final skillBlocks =
+        selectedSkills.map((s) => s.promptBlock).join('\n\n');
+    var promptWithCards = systemPrompt;
+    if (toolBundleCards.isNotEmpty) {
+      promptWithCards = '$promptWithCards\n\n$toolBundleCards';
+    }
+    if (skillBlocks.isNotEmpty) {
+      promptWithCards = '$promptWithCards\n\n$skillBlocks';
+    }
+    final agentPrompt = agentSystemPrompt(promptWithCards);
 
     // The run-context turn (see [runContextTurn]): per-run data as
     // one user turn at the end of the history, so it sits next to
@@ -3042,34 +3070,34 @@ class AgentService extends GetxService {
       'this plain format instead:\nPLAN:\n'
       '1. <first action>\n2. <second action>\n';
 
-  /// Skills slice 4 — the skills a run loads: the bot's assigned
-  /// skills that are enabled, resolved against [allSkills] (the
-  /// stored skills: built-ins with stored overrides, then customs).
-  /// Assignment and enabled are separate: a skill assigned to the
-  /// bot but switched off in Skills stays off. Null assignment
-  /// loads every enabled skill (General Bot); an empty assignment
-  /// loads none (Chat Bot). A deleted custom skill's id is dropped
-  /// by [Bot.skillsFrom], never resurrected. Pure — the caller
-  /// supplies the stored skills, so tests pass fakes without Hive.
-  static List<Skill> activeSkillsFor(Bot bot, List<Skill> allSkills) {
-    final assigned = bot.skillsFrom(allSkills.map((s) => s.id));
-    final byId = {for (final s in allSkills) s.id: s};
+  /// Tools slice 4 — the tool bundles a run loads: the bot's assigned
+  /// tool bundles that are enabled, resolved against [allToolBundles] (the
+  /// stored tool bundles: built-ins with stored overrides, then customs).
+  /// Assignment and enabled are separate: a tool bundle assigned to the
+  /// bot but switched off in Tools stays off. Null assignment
+  /// loads every enabled tool bundle (General Bot); an empty assignment
+  /// loads none (Chat Bot). A deleted custom tool bundle's id is dropped
+  /// by [Bot.toolBundlesFrom], never resurrected. Pure — the caller
+  /// supplies the stored tool bundles, so tests pass fakes without Hive.
+  static List<ToolBundle> activeToolBundlesFor(Bot bot, List<ToolBundle> allToolBundles) {
+    final assigned = bot.toolBundlesFrom(allToolBundles.map((s) => s.id));
+    final byId = {for (final s in allToolBundles) s.id: s};
     return [
       for (final id in assigned)
         if (byId[id]?.enabled ?? false) byId[id]!
     ];
   }
 
-  /// Skills slice 4 — the tool names the active [skills] provide,
-  /// in skill order, each once. `listTools` belongs to no skill and
-  /// is always on: it rides along when the skills provide at least
+  /// Tools slice 4 — the tool names the active [tool bundles] provide,
+  /// in tool bundle order, each once. `listTools` belongs to no tool bundle and
+  /// is always on: it rides along when the tool bundles provide at least
   /// one tool, so the model can still discover the catalog. Empty
-  /// when the bot loads no skills — a bot with no skills has no
+  /// when the bot loads no tool bundles — a bot with no tool bundles has no
   /// tools at all, listTools included.
-  static List<String> skillToolNames(List<Skill> skills) {
+  static List<String> toolBundleToolNames(List<ToolBundle> toolBundles) {
     final tools = <String>[];
-    for (final skill in skills) {
-      for (final tool in skill.toolNames) {
+    for (final toolBundle in toolBundles) {
+      for (final tool in toolBundle.toolNames) {
         if (!tools.contains(tool)) tools.add(tool);
       }
     }
@@ -3080,23 +3108,23 @@ class AgentService extends GetxService {
   /// True when [tools] covers the whole registry: every tool the
   /// engine knows. The catalog test guarantees the five built-ins
   /// cover every registry tool exactly once, so this is true exactly
-  /// when every skill is enabled.
+  /// when every tool bundle is enabled.
   static bool _coversRegistry(List<String> tools) {
     final set = tools.toSet();
     return ToolRegistry.all.every((d) => set.contains(d.name));
   }
 
-  /// Skills slice 4 — the policy-level tool set for a run (no
+  /// Tools slice 4 — the policy-level tool set for a run (no
   /// availability filter): the bot's allow-list intersected with the
-  /// space's, then with the active skills' tools. Null means "every
-  /// tool" — only when no bot, no space, and no skill filter narrow
+  /// space's, then with the active tool bundles' tools. Null means "every
+  /// tool" — only when no bot, no space, and no tool bundle filter narrow
   /// it, so an invented name still reaches the Unknown-tool message
   /// instead of a policy refusal. The run loop passes this to
   /// executeTool; executeTool falls back to it for direct calls, so
-  /// the two can never disagree. Pure except for the stored skills,
+  /// the two can never disagree. Pure except for the stored tool bundles,
   /// which the caller supplies.
   static List<String>? policyToolsFor(
-      Bot? bot, Space? space, List<Skill> allSkills) {
+      Bot? bot, Space? space, List<ToolBundle> allToolBundles) {
     List<String>? policy = bot == null
         ? space?.allowedTools
         : bot.allowedTools == null
@@ -3108,14 +3136,14 @@ class AgentService extends GetxService {
                       if (space.allowedTools.contains(t)) t
                   ];
     if (bot == null) return policy;
-    final skillTools = skillToolNames(activeSkillsFor(bot, allSkills));
+    final toolBundleTools = toolBundleToolNames(activeToolBundlesFor(bot, allToolBundles));
     if (policy == null) {
-      // No bot/space list narrows: the skill filter only matters
+      // No bot/space list narrows: the tool bundle filter only matters
       // when it removes something — when it covers the registry the
       // policy stays "every tool" (null).
-      return _coversRegistry(skillTools) ? null : skillTools;
+      return _coversRegistry(toolBundleTools) ? null : toolBundleTools;
     }
-    final allowed = skillTools.toSet();
+    final allowed = toolBundleTools.toSet();
     return [for (final t in policy) if (allowed.contains(t)) t];
   }
 
@@ -4038,11 +4066,11 @@ class AgentService extends GetxService {
     // hand-written JSON cannot run a tool the space forbids. Bots:
     // the bot's allow-list gates the same way — a bot can never run
     // a tool outside its own list, whatever the space allows.
-    // Skills slice 4 — the same gate, now through [policyToolsFor]:
-    // a tool outside the active skills is refused exactly like a
+    // Tools slice 4 — the same gate, now through [policyToolsFor]:
+    // a tool outside the active tool bundles is refused exactly like a
     // bot-forbidden one, with the same message, never a new one.
     final allowed = allowedTools?.toSet() ??
-        policyToolsFor(bot, space, _storedSkills)?.toSet();
+        policyToolsFor(bot, space, _storedToolBundles)?.toSet();
     if (allowed != null && !allowed.contains(name)) {
       return bot != null
           ? '$name is not available for the ${bot.name}.'

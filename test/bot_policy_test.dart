@@ -297,8 +297,8 @@ void main() {
     });
 
     test('remember saves a bot fact under the bot id', () async {
-      // Skills slice 4 — Phone Bot no longer loads the Memory skill,
-      // so it cannot remember; General Bot loads every skill and
+      // Tools slice 4 — Phone Bot no longer loads the Memory tool bundle,
+      // so it cannot remember; General Bot loads every tool bundle and
       // keeps the tool. The scoping itself is what this test proves.
       final memory = AgentMemoryService();
       Get.put(memory);

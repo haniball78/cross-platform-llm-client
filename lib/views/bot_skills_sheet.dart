@@ -3,54 +3,54 @@ import 'package:get/get.dart';
 
 import '../core/ui.dart';
 import '../models/bot.dart';
-import '../models/skill.dart';
+import '../models/tool_bundle.dart';
 import '../services/hive_service.dart';
 
-/// Per-bot skill assignment (slice 3): which skills a bot loads.
+/// Per-bot tool bundle assignment (slice 3): which tool bundles a bot loads.
 ///
 /// Opens from a bot's row in Settings → Bots. Checkboxes for every
-/// skill, grouped by category. Assignment and enabled are separate:
-/// a skill assigned here but switched off in Skills stays off until
+/// tool bundle, grouped by category. Assignment and enabled are separate:
+/// a tool bundle assigned here but switched off in Tools stays off until
 /// it is re-enabled there — the row says so, greyed, and stays
-/// checkable. Saving writes the bot's skillIds via
-/// HiveService.saveBot; built-ins are assignable too, their
+/// checkable. Saving writes the bot's toolBundleIds (stored under the
+/// 'skillIds' key) via HiveService.saveBot; built-ins are assignable too, their
 /// defaults are just defaults, not locks. When nothing changed,
-/// nothing is written, so a bot on "all skills" (null) keeps null
-/// instead of turning into an explicit list that would miss a skill
-/// added later. The engine reads skillIds in a later slice; this
+/// nothing is written, so a bot on "all tool bundles" (null) keeps null
+/// instead of turning into an explicit list that would miss a tool bundle
+/// added later. The engine reads toolBundleIds in a later slice; this
 /// sheet only stores the assignment.
-Future<void> showBotSkillsSheet(BuildContext context, Bot bot) async {
+Future<void> showBotToolsSheet(BuildContext context, Bot bot) async {
   await showAppSheet<void>(
     context,
-    title: 'Skills for ${bot.name}',
-    subtitle: 'Which skills this bot loads. A skill switched off in '
-        'Skills stays off even when assigned here.',
-    builder: (ctx) => _BotSkillsForm(bot: bot),
+    title: 'Tools for ${bot.name}',
+    subtitle: 'Which tool bundles this bot loads. A tool bundle switched off in '
+        'Tools stays off even when assigned here.',
+    builder: (ctx) => _BotToolsForm(bot: bot),
   );
 }
 
-class _BotSkillsForm extends StatefulWidget {
-  const _BotSkillsForm({required this.bot});
+class _BotToolsForm extends StatefulWidget {
+  const _BotToolsForm({required this.bot});
 
   final Bot bot;
 
   @override
-  State<_BotSkillsForm> createState() => _BotSkillsFormState();
+  State<_BotToolsForm> createState() => _BotToolsFormState();
 }
 
-class _BotSkillsFormState extends State<_BotSkillsForm> {
-  late final List<Skill> _skills;
+class _BotToolsFormState extends State<_BotToolsForm> {
+  late final List<ToolBundle> _toolBundles;
   late final Set<String> _initial;
   late Set<String> _checked;
 
   @override
   void initState() {
     super.initState();
-    _skills = Get.find<HiveService>().getSkills();
-    // Null means all skills: every box starts checked.
-    _initial = widget.bot.skillIds == null
-        ? {for (final s in _skills) s.id}
-        : {...widget.bot.skillIds!};
+    _toolBundles = Get.find<HiveService>().getToolBundles();
+    // Null means all tool bundles: every box starts checked.
+    _initial = widget.bot.toolBundleIds == null
+        ? {for (final s in _toolBundles) s.id}
+        : {...widget.bot.toolBundleIds!};
     _checked = {..._initial};
   }
 
@@ -66,11 +66,11 @@ class _BotSkillsFormState extends State<_BotSkillsForm> {
     // Catalog order, so the stored list reads in the same order
     // every time regardless of the tap order.
     final ids = [
-      for (final s in _skills)
+      for (final s in _toolBundles)
         if (_checked.contains(s.id)) s.id
     ];
     await Get.find<HiveService>()
-        .saveBot(widget.bot.copyWith(skillIds: ids));
+        .saveBot(widget.bot.copyWith(toolBundleIds: ids));
     if (!mounted) return;
     Navigator.of(context).pop();
   }
@@ -78,11 +78,11 @@ class _BotSkillsFormState extends State<_BotSkillsForm> {
   @override
   Widget build(BuildContext context) {
     final t = AppTokens.of(context);
-    final byCategory = <SkillCategory, List<Skill>>{
-      for (final c in SkillCategory.values) c: [],
+    final byCategory = <ToolCategory, List<ToolBundle>>{
+      for (final c in ToolCategory.values) c: [],
     };
-    for (final skill in _skills) {
-      byCategory[skill.category]!.add(skill);
+    for (final toolBundle in _toolBundles) {
+      byCategory[toolBundle.category]!.add(toolBundle);
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -91,13 +91,13 @@ class _BotSkillsFormState extends State<_BotSkillsForm> {
         Padding(
           padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
           child: Text(
-            'Assigned skills load when this bot runs. A skill that is '
-            'switched off in Skills stays off until you re-enable it '
+            'Assigned tool bundles load when this bot runs. A tool bundle that is '
+            'switched off in Tools stays off until you re-enable it '
             'there.',
             style: t.small,
           ),
         ),
-        for (final category in SkillCategory.values)
+        for (final category in ToolCategory.values)
           if (byCategory[category]!.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(6, 8, 6, 4),
@@ -107,32 +107,32 @@ class _BotSkillsFormState extends State<_BotSkillsForm> {
               ),
             ),
             AppGroup(dividerIndent: 60, children: [
-              for (final skill in byCategory[category]!)
+              for (final toolBundle in byCategory[category]!)
                 Opacity(
-                  // A disabled skill is greyed but still checkable:
+                  // A disabled tool bundle is greyed but still checkable:
                   // assignment and enabled are separate.
-                  opacity: skill.enabled ? 1.0 : 0.55,
+                  opacity: toolBundle.enabled ? 1.0 : 0.55,
                   child: AppRow(
-                    title: skill.name,
-                    subtitle: skill.enabled
-                        ? skill.description
-                        : '${skill.description} · Off',
+                    title: toolBundle.name,
+                    subtitle: toolBundle.enabled
+                        ? toolBundle.description
+                        : '${toolBundle.description} · Off',
                     trailing: Checkbox(
-                      key: Key('bot_skill_${skill.id}'),
-                      value: _checked.contains(skill.id),
+                      key: Key('bot_tool_${toolBundle.id}'),
+                      value: _checked.contains(toolBundle.id),
                       onChanged: (v) => setState(() {
                         if (v == true) {
-                          _checked.add(skill.id);
+                          _checked.add(toolBundle.id);
                         } else {
-                          _checked.remove(skill.id);
+                          _checked.remove(toolBundle.id);
                         }
                       }),
                     ),
                     onTap: () => setState(() {
-                      if (_checked.contains(skill.id)) {
-                        _checked.remove(skill.id);
+                      if (_checked.contains(toolBundle.id)) {
+                        _checked.remove(toolBundle.id);
                       } else {
-                        _checked.add(skill.id);
+                        _checked.add(toolBundle.id);
                       }
                     }),
                   ),
@@ -141,7 +141,7 @@ class _BotSkillsFormState extends State<_BotSkillsForm> {
           ],
         const SizedBox(height: 16),
         PrimaryButton(
-          key: const Key('save_bot_skills'),
+          key: const Key('save_bot_tools'),
           label: 'Save',
           onPressed: _save,
         ),

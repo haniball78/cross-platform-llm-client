@@ -301,8 +301,8 @@ class ChatBubble extends StatelessWidget {
                     errorBuilder: (_, __, ___) => Container(
                       height: 150,
                       color: isDark
-                          ? const Color(0xFF1C1C1E)
-                          : const Color(0xFFF2F2F7),
+                          ? const Color(0xFF1B211D)
+                          : const Color(0xFFFFFFFF),
                       child: const Center(
                           child: Icon(Icons.broken_image_rounded, size: 28)),
                     ),
@@ -378,7 +378,7 @@ class _AgentCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1C1C1E) : const Color(0xFFF6F6F8),
+        color: isDark ? const Color(0xFF1B211D) : const Color(0xFFFFFFFF),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: isDark
@@ -462,7 +462,7 @@ class _AgentCard extends StatelessWidget {
         ),
       AgentCardKind.stepRetry => (
           Icons.refresh_rounded,
-          const Color(0xFF0A84FF),
+          const Color(0xFF3FA37A),
           'Step ${data.stepIndex} failed — retrying',
         ),
       AgentCardKind.plan => (
