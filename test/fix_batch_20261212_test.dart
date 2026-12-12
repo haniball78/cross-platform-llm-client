@@ -36,6 +36,13 @@ void main() {
           isTrue);
     });
 
+    test('qwen35 architecture is CPU-only even when renamed', () {
+      expect(AppConstants.cpuOnlyArchitecture('qwen35'), isTrue);
+      expect(AppConstants.cpuOnlyArchitecture('qwen35moe'), isTrue);
+      expect(AppConstants.cpuOnlyArchitecture('qwen3'), isFalse);
+      expect(AppConstants.cpuOnlyArchitecture(null), isFalse);
+    });
+
     test('other catalog models are not CPU-only', () {
       expect(AppConstants.catalogCpuOnly('qwen3-4b-instruct-q4_k_m.gguf'),
           isFalse);

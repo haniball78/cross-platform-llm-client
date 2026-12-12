@@ -6,6 +6,7 @@ import 'context_builder.dart';
 import 'device_info_service.dart';
 import 'app_log_service.dart';
 import 'cluster_service.dart';
+import 'gguf_metadata.dart';
 import 'stop_sequence_filter.dart';
 
 // Conditionally import llama_flutter_android — only on Android
@@ -159,8 +160,14 @@ class InferenceService extends GetxService {
       // get GPU layers, for any user from the first load — the
       // crash-recovery marker below only protects the load AFTER a
       // crash, which is one crash too late.
-      final catalogCpuOnly =
+      var catalogCpuOnly =
           !isLiteRt && AppConstants.catalogCpuOnly(modelPath);
+      if (!isLiteRt && !catalogCpuOnly) {
+        // Imported/renamed GGUF: the header architecture decides.
+        final info = await readGgufInfo(modelPath);
+        catalogCpuOnly =
+            AppConstants.cpuOnlyArchitecture(info?.architecture);
+      }
       var forceLiteRtCpu = isLiteRt && cpuOnly;
       var shouldTryLiteRtGpu = isLiteRt && !cpuOnly;
       var allowGgufGpu = !isLiteRt && !cpuOnly && !catalogCpuOnly;

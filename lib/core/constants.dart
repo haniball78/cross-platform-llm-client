@@ -206,6 +206,12 @@ class AppConstants {
         (m) => m['cpuOnly'] == 'true' && m['filename']?.toLowerCase() == base);
   }
 
+  /// Architectures known to crash the Vulkan GPU path, read from
+  /// the GGUF header itself — covers imported/renamed files the
+  /// catalog filename check cannot see.
+  static bool cpuOnlyArchitecture(String? architecture) =>
+      architecture == 'qwen35' || architecture == 'qwen35moe';
+
   /// True when an image model name/path signals SDXL architecture.
   /// SDXL is far heavier than SD 1.5 on a phone (device-proven
   /// 2026-12-12: RealVisXL Lightning closed the app), so the image

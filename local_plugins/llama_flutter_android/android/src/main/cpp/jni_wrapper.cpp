@@ -1165,7 +1165,11 @@ Java_com_write4me_llama_1flutter_1android_LlamaFlutterAndroidPlugin_nativeGenera
             g_n_past = 0;
             llama_batch_free(batch);
             jclass exception = env->FindClass("java/lang/RuntimeException");
-            env->ThrowNew(exception, "Failed to decode prompt");
+            char decode_msg[128];
+            snprintf(decode_msg, sizeof(decode_msg),
+                     "Failed to decode prompt (llama_decode=%d)",
+                     decode_result);
+            env->ThrowNew(exception, decode_msg);
             return;
         }
         tokens_processed += batch_size;
