@@ -499,6 +499,36 @@ class AppConstants {
       'template': 'llama3',
     },
     {
+      'name': 'Qwen3-8B Abliterated (Q4_K_M)',
+      'filename': 'qwen3-8b-abliterated-v2-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/mradermacher/Huihui-Qwen3-8B-abliterated-v2-GGUF/resolve/main/Huihui-Qwen3-8B-abliterated-v2.Q4_K_M.gguf',
+      'size': '5.0 GB',
+      'description':
+          '🔓 Uncensored Qwen3-8B — strongest unrestricted brain here, good Arabic; moderate speed on phone, use 2K-4K context',
+      'template': 'chatml',
+    },
+    {
+      'name': 'Dolphin 3.0 Llama 3.1 8B (Q4_K_M)',
+      'filename': 'dolphin3.0-llama3.1-8b-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/dphn/Dolphin3.0-Llama3.1-8B-GGUF/resolve/main/Dolphin3.0-Llama3.1-8B-Q4_K_M.gguf',
+      'size': '4.9 GB',
+      'description':
+          '🔓 Uncensored Dolphin 3.0 — classic unrestricted chat, moderate speed on phone',
+      'template': 'llama3',
+    },
+    {
+      'name': 'Qwen3.5-4B Abliterated (Q4_K_M)',
+      'filename': 'qwen3.5-4b-abliterated-q4_k_m.gguf',
+      'url':
+          'https://huggingface.co/mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf',
+      'size': '2.7 GB',
+      'description':
+          '🔓 Uncensored and light — half the size of the 8B models, fast on phone',
+      'template': 'chatml',
+    },
+    {
       'name': 'Llama-3.2-1B Instruct (Q4_K_M)',
       'filename': 'llama-3.2-1b-instruct-q4_k_m.gguf',
       'url':
