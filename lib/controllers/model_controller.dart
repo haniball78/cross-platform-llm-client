@@ -384,8 +384,9 @@ class ModelController extends GetxController {
       fits && !isCriticallyLow;
 
   /// Downloaded text models a quick switcher may offer: GGUF and LiteRT
-  /// only. Image models (.safetensors/.coreml/…), vision projectors
-  /// (mmproj) and helper files are never loadable on their own.
+  /// only. Image models (.safetensors/.coreml/…, and SDXL image GGUFs
+  /// marked template 'sd'), vision projectors (mmproj) and helper files
+  /// are never loadable on their own.
   static List<AiModel> switchableTextModels({
     required List<AiModel> models,
     required Set<String> downloadedFiles,
@@ -400,6 +401,9 @@ class ModelController extends GetxController {
 
     return models.where((m) {
       if (!downloaded(m.filename)) return false;
+      // SDXL image models ship as .gguf too; the template/runtime marks
+      // them as image models, never text models.
+      if (m.template == 'sd' || m.runtime == AiModel.runtimeSd) return false;
       final lower = m.filename.toLowerCase();
       if (lower.endsWith('.gguf') && lower.contains('mmproj')) return false;
       return lower.endsWith('.gguf') || lower.endsWith('.litertlm');

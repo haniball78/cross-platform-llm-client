@@ -117,6 +117,25 @@ void main() {
       );
     });
 
+    test('never offers SDXL image GGUFs (template sd) as text models', () {
+      final imageGguf = AiModel(
+        name: 'RealVisXL V4.0 Lightning (SDXL GGUF)',
+        filename: 'realvisxl-v40-lightning-q8_0.gguf',
+        url: '',
+        size: '4.2 GB',
+        description: '',
+        template: 'sd',
+      );
+      final result = ModelController.switchableTextModels(
+        models: [model('qwen3-1.7b.gguf'), imageGguf],
+        downloadedFiles: {
+          'qwen3-1.7b.gguf',
+          'realvisxl-v40-lightning-q8_0.gguf',
+        },
+      );
+      expect(result.map((m) => m.filename).toList(), ['qwen3-1.7b.gguf']);
+    });
+
     test('empty when nothing downloaded', () {
       final result = ModelController.switchableTextModels(
         models: [model('qwen3-1.7b.gguf')],

@@ -574,6 +574,36 @@ class AppConstants {
       'description': 'Highly versatile Anime / Stylized image generator',
       'template': 'sd',
     },
+    {
+      'name': 'RealVisXL V4.0 Lightning (SDXL GGUF)',
+      'filename': 'realvisxl-v40-lightning-q8_0.gguf',
+      'url':
+          'https://huggingface.co/darkmaniac7/TokForge-RealVisXL-Lightning-GGUF/resolve/main/realvisxl-v40-lightning-q8_0.gguf',
+      'size': '4.2 GB',
+      'description':
+          'Photorealistic SDXL, few-step Lightning (4-8 steps, CFG 1.5, 1024px), adult-capable. SDXL GGUF loading is not yet device-tested in this app.',
+      'template': 'sd',
+    },
+    {
+      'name': 'CyberRealistic Pony V12.7 (SDXL GGUF)',
+      'filename': 'CyberRealisticPony_V12.7-vae_f16-q4_0.gguf',
+      'url':
+          'https://huggingface.co/Green-Sky/CyberRealisticPony-GGUF/resolve/main/CyberRealisticPony_V12.7-vae_f16-q4_0.gguf',
+      'size': '2.6 GB',
+      'description':
+          'Unrestricted photorealistic specialist (Pony base, use score_9, score_8_up tags). Needs ~25-30 steps, so slow on the phone. SDXL GGUF loading is not yet device-tested in this app.',
+      'template': 'sd',
+    },
+    {
+      'name': 'Realistic Vision V6.0 B1 fp16 (SD 1.5)',
+      'filename': 'Realistic_Vision_V6.0_NV_B1_fp16.safetensors',
+      'url':
+          'https://huggingface.co/SG161222/Realistic_Vision_V6.0_B1_noVAE/resolve/main/Realistic_Vision_V6.0_NV_B1_fp16.safetensors',
+      'size': '2.1 GB',
+      'description':
+          'Unrestricted photorealistic SD 1.5, same proven format as the other SD 1.5 models here',
+      'template': 'sd',
+    },
   ];
 
   // Cloud API Endpoints
