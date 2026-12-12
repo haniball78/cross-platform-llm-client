@@ -137,6 +137,18 @@ class AppConstants {
   static const String keyImageGenBackend = 'image_gen_backend';
   static const String keyImageGenGpuGuardMb = 'image_gen_gpu_guard_mb';
   static const String keyImageGenSize = 'image_gen_size';
+  static const String keyImageGenWidth = 'image_gen_width';
+  static const String keyImageGenHeight = 'image_gen_height';
+  static const String keyImageGenCfg = 'image_gen_cfg';
+  static const String keyImageNegativePrompt = 'image_negative_prompt';
+  static const String keyImageSampleMethod = 'image_sample_method';
+  static const String keyImageSchedule = 'image_schedule';
+
+  /// Identity of the image model whose recommended preset was last
+  /// applied. While it matches the loaded model, saved generation
+  /// settings are the user's post-load edits and win; a mismatch
+  /// means the loaded model's preset replaces stale settings.
+  static const String keyImageGenPresetModel = 'image_gen_preset_model';
   static const String keyImageGenQuantization = 'image_gen_quantization';
   static const String keyFontScale = 'font_scale';
   static const String keyBatchModeWarningAccepted =
@@ -147,10 +159,21 @@ class AppConstants {
   static const int defaultMaxTokens = 1024;
   static const int defaultContextSize = 2048;
   static const String defaultLiteRtPerformanceMode = 'auto_fast';
-  static const int defaultImageSteps = 1;
+
+  /// SD 1.5 photoreal defaults. The old 1-step / 384px-square
+  /// defaults deformed faces and bodies; a loaded model's preset
+  /// replaces these, and the user may edit them afterwards.
+  static const int defaultImageSteps = 25;
+  static const int maxImageSteps = 40;
+  static const int defaultImageGenWidth = 512;
+  static const int defaultImageGenHeight = 768;
+  static const double defaultImageGenCfg = 7;
+  static const String defaultImageNegativePrompt =
+      'deformed, bad anatomy, bad hands, extra fingers, missing fingers, '
+      'distorted face, asymmetrical eyes, blurry, lowres, watermark, text';
   static const bool defaultImageGenForceCpu = true;
   static const int defaultImageGenGpuGuardMb = 1843; // 1.8 GB
-  static const int defaultImageGenSize = 0; // 0 = Auto recommended
+  static const int defaultImageGenSize = 0; // legacy square-size setting
   static const double defaultFontScale =
       0.95; // 4th slider stop, "Small" default
 
@@ -611,6 +634,12 @@ class AppConstants {
       'size': '2.0 GB',
       'description': 'Extremely fast 4-step local image generation',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '6',
+      'gen_cfg': '1.5',
+      'gen_sampler': 'lcm',
+      'gen_schedule': 'lcm',
     },
     {
       'name': 'CyberRealistic V8 FP16 (SD 1.5)',
@@ -622,6 +651,12 @@ class AppConstants {
       'description':
           'Photorealistic, uncensored local image generation — FP16 for mobile',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '28',
+      'gen_cfg': '7.5',
+      'gen_sampler': 'dpmpp2m',
+      'gen_schedule': 'karras',
     },
     {
       'name': 'CyberRealistic (Apple CoreML FP16)',
@@ -632,6 +667,12 @@ class AppConstants {
       'description':
           'Optimized for Apple devices with M-series chips or 8GB+ RAM',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '28',
+      'gen_cfg': '7.5',
+      'gen_sampler': 'dpmpp2m',
+      'gen_schedule': 'karras',
     },
     {
       'name': 'CyberRealistic (Apple CoreML 6-bit)',
@@ -642,6 +683,12 @@ class AppConstants {
       'description':
           'Compressed 6-bit model optimized for Apple devices with 4GB/6GB RAM',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '28',
+      'gen_cfg': '7.5',
+      'gen_sampler': 'dpmpp2m',
+      'gen_schedule': 'karras',
     },
     {
       'name': 'Realistic Vision V5.1 fp16 (SD 1.5)',
@@ -651,6 +698,12 @@ class AppConstants {
       'size': '2.0 GB',
       'description': 'Highly popular photorealistic portrait and scene model',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '28',
+      'gen_cfg': '7',
+      'gen_sampler': 'dpmpp2m',
+      'gen_schedule': 'karras',
     },
     {
       'name': 'AbsoluteReality 1.8.1 pruned (SD 1.5)',
@@ -660,6 +713,12 @@ class AppConstants {
       'size': '2.0 GB',
       'description': 'Photorealistic general-purpose image generation',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '25',
+      'gen_cfg': '7',
+      'gen_sampler': 'dpmpp2m',
+      'gen_schedule': 'karras',
     },
     {
       'name': 'AnyLoRA (SD 1.5)',
@@ -669,6 +728,12 @@ class AppConstants {
       'size': '2.0 GB',
       'description': 'Highly versatile Anime / Stylized image generator',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '25',
+      'gen_cfg': '7',
+      'gen_sampler': 'euler_a',
+      'gen_schedule': 'discrete',
     },
     {
       'name': 'RealVisXL V4.0 Lightning (SDXL GGUF)',
@@ -679,6 +744,12 @@ class AppConstants {
       'description':
           '⚠️ Very heavy on a phone: SDXL GGUF (4.2 GB). Loads CPU-only at reduced size with its native quantized weights and a memory check that refuses the load if free RAM is too low; generation not yet proven in this app and will be slow. Photorealistic few-step Lightning (4-8 steps, CFG 1.5), adult-capable.',
       'template': 'sd',
+      'gen_width': '384',
+      'gen_height': '384',
+      'gen_steps': '6',
+      'gen_cfg': '1.5',
+      'gen_sampler': 'euler',
+      'gen_schedule': 'discrete',
     },
     {
       'name': 'CyberRealistic Pony V12.7 (SDXL GGUF)',
@@ -689,6 +760,12 @@ class AppConstants {
       'description':
           '⚠️ Very heavy on a phone: SDXL GGUF. Loads CPU-only at reduced size with its native quantized weights and a memory check that refuses the load if free RAM is too low; generation not yet proven in this app. Unrestricted photorealistic specialist (Pony base, use score_9, score_8_up tags), ~25-30 steps so slow.',
       'template': 'sd',
+      'gen_width': '384',
+      'gen_height': '384',
+      'gen_steps': '28',
+      'gen_cfg': '7',
+      'gen_sampler': 'dpmpp2m',
+      'gen_schedule': 'karras',
     },
     {
       'name': 'Realistic Vision V6.0 B1 fp16 (SD 1.5)',
@@ -699,6 +776,12 @@ class AppConstants {
       'description':
           'Unrestricted photorealistic SD 1.5, same proven format as the other SD 1.5 models here',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '28',
+      'gen_cfg': '7',
+      'gen_sampler': 'dpmpp2m',
+      'gen_schedule': 'karras',
     },
     {
       'name': 'Realism V9 LCM (SD 1.5)',
@@ -709,6 +792,12 @@ class AppConstants {
       'description':
           'Fast unrestricted photorealistic SD 1.5 LCM — about 6-10 steps at CFG 1.5 instead of 25+, so several times faster than CyberRealistic V8; not yet tested in this app',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '8',
+      'gen_cfg': '1.5',
+      'gen_sampler': 'lcm',
+      'gen_schedule': 'lcm',
     },
     {
       'name': 'CyberRealistic FINAL FP16 (SD 1.5)',
@@ -719,6 +808,12 @@ class AppConstants {
       'description':
           'Unrestricted photorealistic SD 1.5, newer and stronger than V8, same proven format and speed (25-30 steps, CFG 7-8); not yet tested in this app',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '28',
+      'gen_cfg': '7.5',
+      'gen_sampler': 'dpmpp2m',
+      'gen_schedule': 'karras',
     },
     {
       'name': 'epiCRealism Natural Sin RC1 (SD 1.5)',
@@ -729,6 +824,12 @@ class AppConstants {
       'description':
           'Unrestricted photorealistic SD 1.5 with natural skin and lighting, about 20 steps at CFG 5; not yet tested in this app',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '20',
+      'gen_cfg': '5',
+      'gen_sampler': 'dpmpp2m',
+      'gen_schedule': 'karras',
     },
     {
       'name': 'majicMIX Realistic V7 (SD 1.5)',
@@ -739,6 +840,12 @@ class AppConstants {
       'description':
           'Unrestricted photorealistic SD 1.5, East Asian portrait specialist, about 20 steps at CFG 5-7; not yet tested in this app',
       'template': 'sd',
+      'gen_width': '512',
+      'gen_height': '768',
+      'gen_steps': '20',
+      'gen_cfg': '6',
+      'gen_sampler': 'dpmpp2m',
+      'gen_schedule': 'karras',
     },
   ];
 

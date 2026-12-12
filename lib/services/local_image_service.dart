@@ -9,6 +9,7 @@ import '../core/ui.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import 'app_log_service.dart';
 import 'hive_service.dart';
+import 'image_generation_preset.dart';
 import 'model_load_gate.dart';
 import 'sd_isolate_processor.dart';
 
@@ -36,6 +37,65 @@ class LocalImageService extends GetxService {
       _hive.getSetting<String>(AppConstants.keyImageModelPath);
   String? get lastModelName =>
       _hive.getSetting<String>(AppConstants.keyImageModelName);
+
+  ImageGenerationPreset get _savedGenerationSettings => ImageGenerationPreset(
+        width: _hive.getSetting<int>(AppConstants.keyImageGenWidth,
+                defaultValue: AppConstants.defaultImageGenWidth) ??
+            AppConstants.defaultImageGenWidth,
+        height: _hive.getSetting<int>(AppConstants.keyImageGenHeight,
+                defaultValue: AppConstants.defaultImageGenHeight) ??
+            AppConstants.defaultImageGenHeight,
+        steps: _hive.getSetting<int>(AppConstants.keyImageSteps,
+                defaultValue: AppConstants.defaultImageSteps) ??
+            AppConstants.defaultImageSteps,
+        cfgScale: _hive.getSetting<double>(AppConstants.keyImageGenCfg,
+                defaultValue: AppConstants.defaultImageGenCfg) ??
+            AppConstants.defaultImageGenCfg,
+        sampleMethod: parseImageSampleMethod(
+            _hive.getSetting<String>(AppConstants.keyImageSampleMethod)),
+        schedule: parseImageSchedule(
+            _hive.getSetting<String>(AppConstants.keyImageSchedule)),
+        negativePrompt: _hive.getSetting<String>(
+                AppConstants.keyImageNegativePrompt,
+                defaultValue: AppConstants.defaultImageNegativePrompt) ??
+            AppConstants.defaultImageNegativePrompt,
+      ).normalized;
+
+  /// Settings the next generation will actually use: the loaded
+  /// model's preset, replaced by the user's edits only while those
+  /// edits belong to this same model. The SDXL size guard is applied
+  /// last and cannot be overridden by either.
+  ImageGenerationPreset effectiveGenerationSettings() {
+    return resolveImageGenerationSettings(
+      loadedModelName: loadedModelName.value,
+      presetModelName:
+          _hive.getSetting<String>(AppConstants.keyImageGenPresetModel),
+      saved: _savedGenerationSettings,
+    );
+  }
+
+  Future<void> _applyPresetForLoadedModel(String modelName) async {
+    final preset = imageGenerationPresetForModel(modelName);
+    await Future.wait([
+      _hive.setSetting(AppConstants.keyImageSteps, preset.steps),
+      _hive.setSetting(AppConstants.keyImageGenWidth, preset.width),
+      _hive.setSetting(AppConstants.keyImageGenHeight, preset.height),
+      _hive.setSetting(AppConstants.keyImageGenSize,
+          preset.width == preset.height ? preset.width : 0),
+      _hive.setSetting(AppConstants.keyImageGenCfg, preset.cfgScale),
+      _hive.setSetting(
+          AppConstants.keyImageNegativePrompt, preset.negativePrompt),
+      _hive.setSetting(AppConstants.keyImageSampleMethod,
+          imageSampleMethodKey(preset.sampleMethod)),
+      _hive.setSetting(
+          AppConstants.keyImageSchedule, imageScheduleKey(preset.schedule)),
+      _hive.setSetting(AppConstants.keyImageGenPresetModel, modelName),
+    ]);
+    print('[LocalImageService] Applied generation preset for '
+        '$modelName: ${preset.sizeLabel}, steps=${preset.steps}, '
+        'cfg=${preset.cfgScale}, sampler=${preset.sampleMethod.name}, '
+        'schedule=${preset.schedule.name}');
+  }
 
   /// Pick the best GPU backend for a detected vendor.
   /// Returns null if no GPU backend is suitable.
@@ -198,6 +258,7 @@ class LocalImageService extends GetxService {
             await _hive.setSetting(AppConstants.keyImageModelPath, modelPath);
             await _hive.setSetting(
                 AppConstants.keyImageModelName, loadedModelName.value);
+            await _applyPresetForLoadedModel(loadedModelName.value);
             return 'Image model loaded successfully.';
           } else {
             isModelLoaded.value = false;
@@ -226,6 +287,7 @@ class LocalImageService extends GetxService {
           await _hive.setSetting(AppConstants.keyImageModelPath, modelPath);
           await _hive.setSetting(
               AppConstants.keyImageModelName, loadedModelName.value);
+          await _applyPresetForLoadedModel(loadedModelName.value);
           return 'Image model loaded successfully.';
         }
       }
@@ -383,6 +445,7 @@ class LocalImageService extends GetxService {
         await _hive.setSetting(AppConstants.keyImageModelPath, modelPath);
         await _hive.setSetting(
             AppConstants.keyImageModelName, loadedModelName.value);
+        await _applyPresetForLoadedModel(loadedModelName.value);
         await _hive.setSetting(
             AppConstants.keyImageGenBackend, currentBackend.value.index);
         await _hive.setSetting(AppConstants.keyImageGenQuantization,
@@ -514,12 +577,8 @@ class LocalImageService extends GetxService {
     StreamSubscription? logSub;
 
     try {
-      final requestedSteps = _hive.getSetting<int>(AppConstants.keyImageSteps,
-              defaultValue: AppConstants.defaultImageSteps) ??
-          AppConstants.defaultImageSteps;
-      final effectiveSteps = currentBackend.value == Backend.cpu
-          ? requestedSteps.clamp(1, 20).toInt()
-          : requestedSteps.clamp(1, 50).toInt();
+      final generation = effectiveGenerationSettings();
+      final effectiveSteps = generation.steps;
 
       int availableRamMb = 0;
       if (Platform.isAndroid) {
@@ -530,25 +589,13 @@ class LocalImageService extends GetxService {
         }
       }
 
-      final selectedImageSize = _hive.getSetting<int>(
-              AppConstants.keyImageGenSize,
-              defaultValue: AppConstants.defaultImageGenSize) ??
-          AppConstants.defaultImageGenSize;
-      final autoImageSize = currentBackend.value == Backend.cpu
-          ? (availableRamMb > 0 && availableRamMb < 1800 ? 320 : 384)
-          : (availableRamMb > 0 && availableRamMb < 1800 ? 256 : 320);
-      var imageSize = selectedImageSize == 0
-          ? autoImageSize
-          : selectedImageSize.clamp(256, 512).toInt();
-      // SDXL cap: native 1024px SDXL activations are what blow up
-      // phone memory; 384px keeps the latent small enough to try.
-      if (AppConstants.isSdxlImageModel(loadedModelName.value) &&
-          imageSize > 384) {
-        imageSize = 384;
-      }
+      // The iOS plugin wrapper still hardcodes 512x512 and accepts
+      // only prompt+steps; Android receives the full preset below.
+      final imageWidth = Platform.isIOS ? 512 : generation.width;
+      final imageHeight = Platform.isIOS ? 512 : generation.height;
 
       print(
-          '[LocalImageService] generateImage start: prompt="$prompt", backend=${currentBackend.value.displayName}, size=${imageSize}x$imageSize, steps=$effectiveSteps, availableRam=${availableRamMb}MB, sizeMode=${selectedImageSize == 0 ? "auto" : "fixed"}');
+          '[LocalImageService] generateImage start: prompt="$prompt", backend=${currentBackend.value.displayName}, size=${imageWidth}x$imageHeight, steps=$effectiveSteps, cfg=${generation.cfgScale}, sampler=${generation.sampleMethod.name}, schedule=${generation.schedule.name}, negativeChars=${generation.negativePrompt.length}, availableRam=${availableRamMb}MB');
 
       GenerationResult? result;
 
@@ -578,8 +625,8 @@ class LocalImageService extends GetxService {
           } else {
             result = GenerationResult(
                 rgbBytes: null,
-                width: imageSize,
-                height: imageSize,
+                width: imageWidth,
+                height: imageHeight,
                 error: 'Failed to generate on CoreML');
           }
         } else {
@@ -591,8 +638,8 @@ class LocalImageService extends GetxService {
           );
           result = GenerationResult(
             rgbBytes: bytes,
-            width: imageSize,
-            height: imageSize,
+            width: imageWidth,
+            height: imageHeight,
             error: bytes == null ? 'Failed to generate on iOS' : null,
           );
         }
@@ -610,10 +657,13 @@ class LocalImageService extends GetxService {
 
         result = await _processor!.generate(
           prompt: prompt,
-          width: imageSize,
-          height: imageSize,
+          negativePrompt: generation.negativePrompt,
+          width: imageWidth,
+          height: imageHeight,
           steps: effectiveSteps,
-          // Future: expose width, height, seed, cfg, negativePrompt, sampleMethod from settings
+          cfgScale: generation.cfgScale,
+          sampleMethod: generation.sampleMethod,
+          schedule: generation.schedule,
         );
 
         await progressSub.cancel();

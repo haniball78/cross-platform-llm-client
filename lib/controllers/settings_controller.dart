@@ -12,6 +12,7 @@ import '../services/hive_service.dart';
 import '../services/cli_tools.dart';
 import '../services/app_log_service.dart';
 import '../services/local_image_service.dart';
+import '../services/image_generation_preset.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import 'package:sd_flutter_android/sd_flutter_android.dart';
 
@@ -64,12 +65,19 @@ class SettingsController extends GetxController {
   final contextSize = 2048.obs;
   final liteRtPerformanceMode = AppConstants.defaultLiteRtPerformanceMode.obs;
 
-  final imageSteps = 1.obs;
+  final imageSteps = AppConstants.defaultImageSteps.obs;
   final imageGenForceCpu = AppConstants.defaultImageGenForceCpu.obs;
   final imageGenBackend = Backend.cpu.obs;
   final imageGpuVendor = 'detecting'.obs;
   final imageGenGpuGuardMb = AppConstants.defaultImageGenGpuGuardMb.obs;
   final imageGenSize = AppConstants.defaultImageGenSize.obs;
+  final imageGenWidth = AppConstants.defaultImageGenWidth.obs;
+  final imageGenHeight = AppConstants.defaultImageGenHeight.obs;
+  final imageGenCfg = AppConstants.defaultImageGenCfg.obs;
+  final imageNegativePrompt = AppConstants.defaultImageNegativePrompt.obs;
+  final imageSampleMethod = SampleMethod.dpmpp2m.obs;
+  final imageSchedule = Schedule.karras.obs;
+  final imageGenPresetModel = ''.obs;
   final fontScale = AppConstants.defaultFontScale.obs;
   final hapticsEnabled = true.obs;
   final appVersion = ''.obs;
@@ -91,6 +99,7 @@ class SettingsController extends GetxController {
   final customCloudBaseUrlController = TextEditingController();
   final customCloudKeyController = TextEditingController();
   final globalSystemPromptController = TextEditingController();
+  final imageNegativePromptController = TextEditingController();
 
   /// Strings that end a local model's reply (one per line in Settings).
   final stopSequences = <String>[].obs;
@@ -146,6 +155,7 @@ class SettingsController extends GetxController {
     customCloudBaseUrlController.dispose();
     customCloudKeyController.dispose();
     globalSystemPromptController.dispose();
+    imageNegativePromptController.dispose();
     stopSequencesController.dispose();
     openaiModelController.dispose();
     anthropicModelController.dispose();
@@ -251,9 +261,11 @@ class SettingsController extends GetxController {
           defaultValue: AppConstants.defaultLiteRtPerformanceMode,
         ) ??
         AppConstants.defaultLiteRtPerformanceMode;
-    imageSteps.value = _hive.getSetting(AppConstants.keyImageSteps,
-            defaultValue: AppConstants.defaultImageSteps) ??
-        AppConstants.defaultImageSteps;
+    imageSteps.value = (_hive.getSetting(AppConstants.keyImageSteps,
+                defaultValue: AppConstants.defaultImageSteps) ??
+            AppConstants.defaultImageSteps)
+        .clamp(1, AppConstants.maxImageSteps)
+        .toInt();
     imageGenForceCpu.value = _hive.getSetting(AppConstants.keyImageGenForceCpu,
             defaultValue: AppConstants.defaultImageGenForceCpu) ??
         AppConstants.defaultImageGenForceCpu;
@@ -264,6 +276,27 @@ class SettingsController extends GetxController {
     imageGenSize.value = _hive.getSetting(AppConstants.keyImageGenSize,
             defaultValue: AppConstants.defaultImageGenSize) ??
         AppConstants.defaultImageGenSize;
+    imageGenWidth.value = _hive.getSetting(AppConstants.keyImageGenWidth,
+            defaultValue: AppConstants.defaultImageGenWidth) ??
+        AppConstants.defaultImageGenWidth;
+    imageGenHeight.value = _hive.getSetting(AppConstants.keyImageGenHeight,
+            defaultValue: AppConstants.defaultImageGenHeight) ??
+        AppConstants.defaultImageGenHeight;
+    imageGenCfg.value = (_hive.getSetting(AppConstants.keyImageGenCfg,
+                defaultValue: AppConstants.defaultImageGenCfg) ??
+            AppConstants.defaultImageGenCfg)
+        .clamp(1.0, 12.0)
+        .toDouble();
+    imageNegativePrompt.value = _hive.getSetting(
+            AppConstants.keyImageNegativePrompt,
+            defaultValue: AppConstants.defaultImageNegativePrompt) ??
+        AppConstants.defaultImageNegativePrompt;
+    imageSampleMethod.value = parseImageSampleMethod(
+        _hive.getSetting<String>(AppConstants.keyImageSampleMethod));
+    imageSchedule.value = parseImageSchedule(
+        _hive.getSetting<String>(AppConstants.keyImageSchedule));
+    imageGenPresetModel.value =
+        _hive.getSetting<String>(AppConstants.keyImageGenPresetModel) ?? '';
     final savedImageBackend = _hive.getSetting<int>(
         AppConstants.keyImageGenBackend,
         defaultValue: Backend.cpu.index);
@@ -302,6 +335,7 @@ class SettingsController extends GetxController {
     customCloudBaseUrlController.text = customCloudBaseUrl.value;
     customCloudKeyController.text = customCloudKey.value;
     globalSystemPromptController.text = globalSystemPrompt.value;
+    imageNegativePromptController.text = imageNegativePrompt.value;
     stopSequences.value = (_hive.getSetting<List>(AppConstants.keyStopSequences,
                 defaultValue: const []) ??
             const [])
@@ -939,8 +973,96 @@ class SettingsController extends GetxController {
   }
 
   Future<void> setImageSteps(int value) async {
-    imageSteps.value = value;
-    await _hive.setSetting(AppConstants.keyImageSteps, value);
+    final normalized = value.clamp(1, AppConstants.maxImageSteps).toInt();
+    imageSteps.value = normalized;
+    await _hive.setSetting(AppConstants.keyImageSteps, normalized);
+  }
+
+  ImageGenerationPreset get currentImageGenerationPreset =>
+      ImageGenerationPreset(
+        width: imageGenWidth.value,
+        height: imageGenHeight.value,
+        steps: imageSteps.value,
+        cfgScale: imageGenCfg.value,
+        sampleMethod: imageSampleMethod.value,
+        schedule: imageSchedule.value,
+        negativePrompt: imageNegativePrompt.value,
+      ).normalized;
+
+  /// Apply a loaded model's recommended preset. Edits made after
+  /// this call are saved against the same model identity and win
+  /// until another model is loaded.
+  Future<void> applyImageGenerationPreset(
+    ImageGenerationPreset preset, {
+    required String modelName,
+  }) async {
+    final normalized = preset.normalized;
+    imageSteps.value = normalized.steps;
+    imageGenWidth.value = normalized.width;
+    imageGenHeight.value = normalized.height;
+    imageGenSize.value =
+        normalized.width == normalized.height ? normalized.width : 0;
+    imageGenCfg.value = normalized.cfgScale;
+    imageNegativePrompt.value = normalized.negativePrompt;
+    imageNegativePromptController.text = normalized.negativePrompt;
+    imageSampleMethod.value = normalized.sampleMethod;
+    imageSchedule.value = normalized.schedule;
+    imageGenPresetModel.value = modelName;
+    await Future.wait([
+      _hive.setSetting(AppConstants.keyImageSteps, normalized.steps),
+      _hive.setSetting(AppConstants.keyImageGenWidth, normalized.width),
+      _hive.setSetting(AppConstants.keyImageGenHeight, normalized.height),
+      _hive.setSetting(AppConstants.keyImageGenSize, imageGenSize.value),
+      _hive.setSetting(AppConstants.keyImageGenCfg, normalized.cfgScale),
+      _hive.setSetting(
+          AppConstants.keyImageNegativePrompt, normalized.negativePrompt),
+      _hive.setSetting(AppConstants.keyImageSampleMethod,
+          imageSampleMethodKey(normalized.sampleMethod)),
+      _hive.setSetting(
+          AppConstants.keyImageSchedule, imageScheduleKey(normalized.schedule)),
+      _hive.setSetting(AppConstants.keyImageGenPresetModel, modelName),
+    ]);
+  }
+
+  Future<void> setImageGenDimensions(int width, int height) async {
+    final normalized = currentImageGenerationPreset
+        .copyWith(width: width, height: height)
+        .normalized;
+    imageGenWidth.value = normalized.width;
+    imageGenHeight.value = normalized.height;
+    imageGenSize.value =
+        normalized.width == normalized.height ? normalized.width : 0;
+    await Future.wait([
+      _hive.setSetting(AppConstants.keyImageGenWidth, normalized.width),
+      _hive.setSetting(AppConstants.keyImageGenHeight, normalized.height),
+      _hive.setSetting(AppConstants.keyImageGenSize, imageGenSize.value),
+    ]);
+  }
+
+  Future<void> setImageGenCfg(double value) async {
+    final normalized = value.clamp(1.0, 12.0).toDouble();
+    imageGenCfg.value = normalized;
+    await _hive.setSetting(AppConstants.keyImageGenCfg, normalized);
+  }
+
+  Future<void> setImageNegativePrompt(String value) async {
+    imageNegativePrompt.value = value;
+    await _hive.setSetting(AppConstants.keyImageNegativePrompt, value);
+  }
+
+  Future<void> setImageSampleMethod(SampleMethod method) async {
+    imageSampleMethod.value = method;
+    imageSchedule.value = switch (method) {
+      SampleMethod.lcm => Schedule.lcm,
+      SampleMethod.dpmpp2m => Schedule.karras,
+      _ => Schedule.discrete,
+    };
+    await Future.wait([
+      _hive.setSetting(
+          AppConstants.keyImageSampleMethod, imageSampleMethodKey(method)),
+      _hive.setSetting(
+          AppConstants.keyImageSchedule, imageScheduleKey(imageSchedule.value)),
+    ]);
   }
 
   Future<void> setImageGenForceCpu(bool value) async {
@@ -953,15 +1075,20 @@ class SettingsController extends GetxController {
     await _hive.setSetting(AppConstants.keyImageGenGpuGuardMb, value);
   }
 
+  /// Legacy square-size setter kept for older callers. Zero now
+  /// means the SD 1.5 portrait default, not a 384px square.
   Future<void> setImageGenSize(int value) async {
-    final allowed = value == 0 ||
-        value == 256 ||
-        value == 320 ||
-        value == 384 ||
-        value == 512;
-    final normalized = allowed ? value : AppConstants.defaultImageGenSize;
-    imageGenSize.value = normalized;
-    await _hive.setSetting(AppConstants.keyImageGenSize, normalized);
+    if (value == 0) {
+      await setImageGenDimensions(
+        AppConstants.defaultImageGenWidth,
+        AppConstants.defaultImageGenHeight,
+      );
+      return;
+    }
+    final allowed =
+        value == 256 || value == 320 || value == 384 || value == 512;
+    final normalized = allowed ? value : 512;
+    await setImageGenDimensions(normalized, normalized);
   }
 
   Future<void> _detectImageGpu() async {

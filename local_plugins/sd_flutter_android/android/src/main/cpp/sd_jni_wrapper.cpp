@@ -568,12 +568,9 @@ SD_FFI_API uint8_t* sd_ffi_generate(void* ctx,
         params.vae_tiling_params.tile_size_y = 64;
     }
 
-    // Distilled models need CFG=1.0
-    if (g_ffi_model_path.find("distilled") != std::string::npos ||
-        g_ffi_model_path.find("sdxs") != std::string::npos ||
-        g_ffi_model_path.find("lcm") != std::string::npos) {
-        params.sample_params.guidance.txt_cfg = 1.0f;
-    }
+    // No hidden CFG override here: the Dart preset (LCM/distilled
+    // models get low CFG there) or the user's Settings edit is the
+    // value that must reach sd.cpp.
 
     LOGI("[FFI] Generating: %s (%dx%d, steps=%d, seed=%ld, cfg=%.1f, method=%d, sched=%d)",
          params.prompt, params.width, params.height, steps, (long)seed, cfg_scale,

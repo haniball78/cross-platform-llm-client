@@ -1198,15 +1198,11 @@ class ChatController extends GetxController {
 
         if (localImage.isModelLoaded.value) {
           // Local image generation
-          final settings = Get.find<SettingsController>();
           final imageNotifications =
               Get.find<ImageGenerationNotificationService>();
-          final steps = _hive.getSetting<int>(AppConstants.keyImageSteps,
-                  defaultValue: AppConstants.defaultImageSteps) ??
-              AppConstants.defaultImageSteps;
-          final sizeSetting = settings.imageGenSize.value;
-          final sizeLabel =
-              sizeSetting == 0 ? 'Auto size' : '${sizeSetting}x$sizeSetting';
+          final generation = localImage.effectiveGenerationSettings();
+          final steps = generation.steps;
+          final sizeLabel = generation.sizeLabel;
           final backendLabel = localImage.currentBackend.value == Backend.cpu
               ? 'CPU'
               : localImage.currentBackend.value.displayName

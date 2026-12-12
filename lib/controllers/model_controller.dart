@@ -9,6 +9,7 @@ import '../services/download_service.dart';
 import '../services/gguf_metadata.dart';
 import '../services/inference_service.dart';
 import '../services/local_image_service.dart';
+import '../services/image_generation_preset.dart';
 import '../services/hive_service.dart';
 import '../services/app_log_service.dart';
 import '../services/device_info_service.dart';
@@ -987,6 +988,15 @@ class ModelController extends GetxController {
           modelName: filename, taesdPath: taesdPath);
 
       final isError = !_localImage.isModelLoaded.value;
+      if (!isError) {
+        // The service already persisted the preset; sync Settings'
+        // observables so the chat chip and Settings page show the
+        // values generation will actually use.
+        await _settings.applyImageGenerationPreset(
+          imageGenerationPresetForModel(filename),
+          modelName: filename,
+        );
+      }
       showToast(
         isError ? 'Model Not Loaded' : 'Image Model',
         result,

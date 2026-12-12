@@ -209,19 +209,24 @@ class LocalImageService extends GetxService {
     _generateCompleter = Completer<Uint8List?>();
 
     try {
-      final steps = _hive.getSetting<int>(AppConstants.keyImageSteps,
-              defaultValue: AppConstants.defaultImageSteps) ??
-          AppConstants.defaultImageSteps;
+      final steps = (_hive.getSetting<int>(AppConstants.keyImageSteps,
+                  defaultValue: AppConstants.defaultImageSteps) ??
+              AppConstants.defaultImageSteps)
+          .clamp(1, AppConstants.maxImageSteps)
+          .toInt();
+      final negativePrompt = _hive.getSetting<String>(
+              AppConstants.keyImageNegativePrompt,
+              defaultValue: AppConstants.defaultImageNegativePrompt) ??
+          AppConstants.defaultImageNegativePrompt;
 
-      _win.onWebGpuImageProgressDart =
-          ((JSAny step, JSAny total) {
+      _win.onWebGpuImageProgressDart = ((JSAny step, JSAny total) {
         final s = step.dartify() as num? ?? 0;
         final t = total.dartify() as num? ?? 1;
         onProgress?.call(s.toInt(), t.toInt());
       }).toJS;
 
-      _win.generateWebGpuImage?.callAsFunction(
-          null, prompt.toJS, ''.toJS, steps.toJS);
+      _win.generateWebGpuImage
+          ?.callAsFunction(null, prompt.toJS, negativePrompt.toJS, steps.toJS);
 
       Timer(const Duration(minutes: 5), () {
         if (isGenerating.value) {

@@ -1067,66 +1067,147 @@ class SettingsView extends GetView<SettingsController> {
   Widget _buildImageGenerationGroup(BuildContext context) {
     final t = AppTokens.of(context);
     final stepsValue = controller.imageSteps.value.toDouble();
-    const safeMax = 8.0;
+    const safeMax = 30.0;
     final isOver = stepsValue > safeMax;
     final selectedBackend = controller.imageGenBackend.value;
     final gpuBackend = controller.recommendedImageGpuBackend();
     final gpuAvailable = gpuBackend != Backend.cpu;
-    final size = controller.imageGenSize.value;
+    final width = controller.imageGenWidth.value;
+    final height = controller.imageGenHeight.value;
+    final dimensionKey = '${width}x$height';
     final guard = controller.imageGenGpuGuardMb.value;
 
     return AppGroup(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
+        child: Text(
+          'Loading an image model applies its recommended preset. '
+          'Edits below then win until another model is loaded.',
+          style: t.small,
+        ),
+      ),
+
       // Steps
       _sliderRow(
         context,
         label: 'Steps',
         valueLabel: controller.imageSteps.value.toString(),
-        value: stepsValue.clamp(1, 50),
+        value: stepsValue
+            .clamp(1, AppConstants.maxImageSteps)
+            .toDouble(),
         min: 1,
-        max: 50,
-        divisions: 49,
+        max: AppConstants.maxImageSteps.toDouble(),
+        divisions: AppConstants.maxImageSteps - 1,
         color: isOver ? t.orange : null,
-        caption: 'Recommended: 15-20 steps',
+        caption:
+            'Photoreal SD 1.5 usually needs 20-30; LCM/Lightning presets use far fewer.',
         onChanged: (v) => controller.setImageSteps(v.toInt()),
         below: [
           if (isOver)
-            AppNotice('More steps = better quality but MUCH slower!',
+            AppNotice('Above 30 steps is much slower for little gain.',
                 icon: Icons.warning_amber_rounded, color: t.orange),
         ],
       ),
 
-      // Size
+      // Dimensions. SD 1.5 people deform below its native 512px
+      // short side, so portrait 512x768 is the preset default.
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Expanded(child: Text('Image size', style: t.body)),
-            Text(size == 0 ? 'Auto' : '${size}px',
+            Text(dimensionKey,
                 style: t.body.copyWith(color: t.muted, fontFeatures: _tabular)),
           ]),
           const SizedBox(height: 12),
-          AppChips<int>(
+          AppChips<String>(
             items: const [
-              (0, 'Auto'),
-              (256, '256'),
-              (320, '320'),
-              (384, '384'),
-              (512, '512'),
+              ('512x768', 'Portrait 512×768'),
+              ('512x512', 'Square 512×512'),
+              ('768x512', 'Landscape 768×512'),
+              ('384x384', 'Small 384×384'),
             ],
-            selected: size,
-            onSelected: (v) => controller.setImageGenSize(v),
+            selected: dimensionKey,
+            onSelected: (v) {
+              final parts = v.split('x');
+              controller.setImageGenDimensions(
+                  int.parse(parts[0]), int.parse(parts[1]));
+            },
           ),
           const SizedBox(height: 10),
           Text(
-              'Auto recommended. Bigger size = better detail, but much slower and more memory use.',
+              'Portrait is recommended for people. SDXL is always capped to a 384px longest side for memory safety.',
               style: t.small),
-          if (size >= 512) ...[
+          if (width < 512 || height < 512) ...[
             const SizedBox(height: 10),
             AppNotice(
-                '512 gives more detail but can be MUCH slower, heat the phone, and may fail on some devices.',
+                'Below a 512px short side, SD 1.5 faces and bodies deform more easily.',
                 icon: Icons.warning_amber_rounded,
                 color: t.orange),
           ],
+        ]),
+      ),
+
+      // CFG
+      _sliderRow(
+        context,
+        label: 'CFG',
+        valueLabel: controller.imageGenCfg.value.toStringAsFixed(1),
+        value: controller.imageGenCfg.value.clamp(1.0, 12.0).toDouble(),
+        min: 1,
+        max: 12,
+        divisions: 22,
+        caption:
+            'Preset-controlled: about 7 for photoreal SD 1.5, 1.5 for LCM/Lightning.',
+        onChanged: controller.setImageGenCfg,
+      ),
+
+      // Sampler
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Sampler', style: t.body),
+          const SizedBox(height: 12),
+          AppChips<SampleMethod>(
+            items: const [
+              (SampleMethod.dpmpp2m, 'DPM++ 2M'),
+              (SampleMethod.eulerA, 'Euler A'),
+              (SampleMethod.lcm, 'LCM'),
+            ],
+            selected: controller.imageSampleMethod.value,
+            onSelected: controller.setImageSampleMethod,
+          ),
+        ]),
+      ),
+
+      // Negative prompt
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Negative prompt', style: t.body),
+          const SizedBox(height: 8),
+          TextField(
+            controller: controller.imageNegativePromptController,
+            minLines: 2,
+            maxLines: 4,
+            style: t.body,
+            decoration: appInputDecoration(
+              context,
+              hint: AppConstants.defaultImageNegativePrompt,
+            ),
+            onSubmitted: controller.setImageNegativePrompt,
+          ),
+          _fieldFooter(
+            context,
+            note: 'Sent to the image model to suppress deformity.',
+            onSave: () async {
+              await controller.setImageNegativePrompt(
+                  controller.imageNegativePromptController.text);
+              if (context.mounted) {
+                _confirmSaved(context, 'Negative prompt saved');
+              }
+            },
+          ),
         ]),
       ),
 

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+import '../core/constants.dart';
 import '../ffi/sd_ffi_bindings.dart';
 
 class ProgressUpdate {
@@ -197,16 +198,46 @@ class SdIsolateProcessor {
 
   Completer<GenerationResult>? _activeCompleter;
 
+  /// The exact message sent to the generation isolate. Kept as a
+  /// named builder so tests can prove the negative prompt, CFG,
+  /// sampler, schedule, dimensions, and steps all cross over.
+  static Map<String, dynamic> buildGenerateMessage({
+    required String prompt,
+    String negativePrompt = AppConstants.defaultImageNegativePrompt,
+    int width = AppConstants.defaultImageGenWidth,
+    int height = AppConstants.defaultImageGenHeight,
+    int steps = AppConstants.defaultImageSteps,
+    int seed = -1,
+    double cfgScale = AppConstants.defaultImageGenCfg,
+    SampleMethod sampleMethod = SampleMethod.dpmpp2m,
+    Schedule schedule = Schedule.karras,
+    bool vaeTiling = false,
+  }) {
+    return {
+      'command': 'generate',
+      'prompt': prompt,
+      'negativePrompt': negativePrompt,
+      'width': width,
+      'height': height,
+      'steps': steps,
+      'seed': seed,
+      'cfgScale': cfgScale,
+      'sampleMethod': sampleMethod.index,
+      'schedule': schedule.index,
+      'vaeTiling': vaeTiling,
+    };
+  }
+
   Future<GenerationResult> generate({
     required String prompt,
-    String negativePrompt = '',
-    int width = 384,
-    int height = 384,
-    int steps = 4,
+    String negativePrompt = AppConstants.defaultImageNegativePrompt,
+    int width = AppConstants.defaultImageGenWidth,
+    int height = AppConstants.defaultImageGenHeight,
+    int steps = AppConstants.defaultImageSteps,
     int seed = -1,
-    double cfgScale = 7.0,
-    SampleMethod sampleMethod = SampleMethod.eulerA,
-    Schedule schedule = Schedule.discrete,
+    double cfgScale = AppConstants.defaultImageGenCfg,
+    SampleMethod sampleMethod = SampleMethod.dpmpp2m,
+    Schedule schedule = Schedule.karras,
     bool vaeTiling = false,
   }) async {
     if (_disposed) {
@@ -225,19 +256,18 @@ class SdIsolateProcessor {
 
     _activeCompleter = Completer<GenerationResult>();
 
-    _sendPort!.send({
-      'command': 'generate',
-      'prompt': prompt,
-      'negativePrompt': negativePrompt,
-      'width': width,
-      'height': height,
-      'steps': steps,
-      'seed': seed,
-      'cfgScale': cfgScale,
-      'sampleMethod': sampleMethod.index,
-      'schedule': schedule.index,
-      'vaeTiling': vaeTiling,
-    });
+    _sendPort!.send(buildGenerateMessage(
+      prompt: prompt,
+      negativePrompt: negativePrompt,
+      width: width,
+      height: height,
+      steps: steps,
+      seed: seed,
+      cfgScale: cfgScale,
+      sampleMethod: sampleMethod,
+      schedule: schedule,
+      vaeTiling: vaeTiling,
+    ));
 
     return _activeCompleter!.future;
   }

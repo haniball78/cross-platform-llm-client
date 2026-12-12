@@ -70,15 +70,16 @@ LoadGateDecision evaluateLoadGate({
 /// more than the file size, so callers pass at most the true factor.
 ///
 /// The reserve covers compute/activation buffers and allocator slack at
-/// the app's capped generation sizes; SDXL's text encoders and UNet
-/// activations are far larger than SD 1.5's even at 384px.
+/// the app's generation sizes: SDXL at its 384px cap, SD 1.5 at the
+/// 512x768 portrait preset (2.7x the pixels of the old 384px square,
+/// so its reserve rises to match).
 int estimateImageLoadBytes({
   required int fileBytes,
   required double expansionFactor,
   required bool isSdxl,
 }) {
   final weights = (fileBytes * expansionFactor).round();
-  final reserve = isSdxl ? 900 * _mb : 600 * _mb;
+  const reserve = 900 * _mb;
   return weights + reserve;
 }
 

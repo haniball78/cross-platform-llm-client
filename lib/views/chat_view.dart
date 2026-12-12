@@ -30,6 +30,7 @@ import 'create_bot_sheet.dart';
 import '../widgets/home_empty_state.dart';
 import '../widgets/shared_file_card.dart';
 import '../core/ui.dart';
+import '../core/constants.dart';
 import '../widgets/thought_disclosure.dart';
 import '../core/haptics.dart';
 
@@ -1644,9 +1645,9 @@ class ChatView extends GetView<ChatController> {
                   !localImage.isModelLoaded.value) {
                 return const SizedBox.shrink();
               }
-              final steps = settings.imageSteps.value;
-              final size = settings.imageGenSize.value;
-              final sizeLabel = size == 0 ? 'Auto' : '${size}px';
+              final generation = localImage.effectiveGenerationSettings();
+              final steps = generation.steps;
+              final sizeLabel = generation.sizeLabel;
               final backend = localImage.currentBackend.value;
               final backendLabel = backend == Backend.cpu
                   ? 'CPU'
@@ -1709,7 +1710,10 @@ class ChatView extends GetView<ChatController> {
                           _StepButton(
                             icon: Icons.remove_rounded,
                             enabled: steps > 1,
-                            onTap: () => settings.setImageSteps(steps - 1),
+                            onTap: () => settings.applyImageGenerationPreset(
+                              generation.copyWith(steps: steps - 1),
+                              modelName: localImage.loadedModelName.value,
+                            ),
                           ),
                           Text(
                             steps.toString(),
@@ -1721,8 +1725,11 @@ class ChatView extends GetView<ChatController> {
                           ),
                           _StepButton(
                             icon: Icons.add_rounded,
-                            enabled: steps < 20,
-                            onTap: () => settings.setImageSteps(steps + 1),
+                            enabled: steps < AppConstants.maxImageSteps,
+                            onTap: () => settings.applyImageGenerationPreset(
+                              generation.copyWith(steps: steps + 1),
+                              modelName: localImage.loadedModelName.value,
+                            ),
                           ),
                         ],
                       ),

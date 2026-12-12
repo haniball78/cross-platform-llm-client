@@ -167,9 +167,10 @@ class CrashReportingService extends GetxService {
     return {
       'inference_mode': settings.inferenceMode.value,
       'image_steps': settings.imageSteps.value,
-      'image_size_setting': settings.imageGenSize.value == 0
-          ? 'auto'
-          : settings.imageGenSize.value,
+      'image_width': settings.imageGenWidth.value,
+      'image_height': settings.imageGenHeight.value,
+      'image_cfg': settings.imageGenCfg.value,
+      'image_sampler': settings.imageSampleMethod.value.name,
       'image_backend_setting': settings.imageGenBackend.value.displayName,
       'image_force_cpu': settings.imageGenForceCpu.value,
       'image_gpu_safety_mb': settings.imageGenGpuGuardMb.value,

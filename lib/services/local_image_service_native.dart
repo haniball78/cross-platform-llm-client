@@ -8,6 +8,7 @@ import '../core/constants.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import 'app_log_service.dart';
 import 'hive_service.dart';
+import 'image_generation_preset.dart';
 import 'sd_isolate_processor.dart';
 
 class LocalImageService extends GetxService {
@@ -309,12 +310,35 @@ class LocalImageService extends GetxService {
     StreamSubscription? logSub;
 
     try {
-      final requestedSteps = _hive.getSetting<int>(AppConstants.keyImageSteps,
-              defaultValue: AppConstants.defaultImageSteps) ??
-          AppConstants.defaultImageSteps;
-      final effectiveSteps = currentBackend.value == Backend.cpu
-          ? requestedSteps.clamp(1, 20).toInt()
-          : requestedSteps.clamp(1, 8).toInt();
+      final saved = ImageGenerationPreset(
+        width: _hive.getSetting<int>(AppConstants.keyImageGenWidth,
+                defaultValue: AppConstants.defaultImageGenWidth) ??
+            AppConstants.defaultImageGenWidth,
+        height: _hive.getSetting<int>(AppConstants.keyImageGenHeight,
+                defaultValue: AppConstants.defaultImageGenHeight) ??
+            AppConstants.defaultImageGenHeight,
+        steps: _hive.getSetting<int>(AppConstants.keyImageSteps,
+                defaultValue: AppConstants.defaultImageSteps) ??
+            AppConstants.defaultImageSteps,
+        cfgScale: _hive.getSetting<double>(AppConstants.keyImageGenCfg,
+                defaultValue: AppConstants.defaultImageGenCfg) ??
+            AppConstants.defaultImageGenCfg,
+        sampleMethod: parseImageSampleMethod(
+            _hive.getSetting<String>(AppConstants.keyImageSampleMethod)),
+        schedule: parseImageSchedule(
+            _hive.getSetting<String>(AppConstants.keyImageSchedule)),
+        negativePrompt: _hive.getSetting<String>(
+                AppConstants.keyImageNegativePrompt,
+                defaultValue: AppConstants.defaultImageNegativePrompt) ??
+            AppConstants.defaultImageNegativePrompt,
+      );
+      final generation = resolveImageGenerationSettings(
+        loadedModelName: loadedModelName.value,
+        presetModelName:
+            _hive.getSetting<String>(AppConstants.keyImageGenPresetModel),
+        saved: saved,
+      );
+      final effectiveSteps = generation.steps;
 
       int availableRamMb = 0;
       if (Platform.isAndroid) {
@@ -325,19 +349,8 @@ class LocalImageService extends GetxService {
         }
       }
 
-      final selectedImageSize = _hive.getSetting<int>(
-              AppConstants.keyImageGenSize,
-              defaultValue: AppConstants.defaultImageGenSize) ??
-          AppConstants.defaultImageGenSize;
-      final autoImageSize = currentBackend.value == Backend.cpu
-          ? (availableRamMb > 0 && availableRamMb < 1800 ? 320 : 384)
-          : (availableRamMb > 0 && availableRamMb < 1800 ? 256 : 320);
-      final imageSize = selectedImageSize == 0
-          ? autoImageSize
-          : selectedImageSize.clamp(256, 512).toInt();
-
       print(
-          '[LocalImageService] generateImage start: prompt="$prompt", backend=${currentBackend.value.displayName}, size=${imageSize}x$imageSize, steps=$effectiveSteps, availableRam=${availableRamMb}MB, sizeMode=${selectedImageSize == 0 ? "auto" : "fixed"}');
+          '[LocalImageService] generateImage start: prompt="$prompt", backend=${currentBackend.value.displayName}, size=${generation.sizeLabel}, steps=$effectiveSteps, cfg=${generation.cfgScale}, sampler=${generation.sampleMethod.name}, schedule=${generation.schedule.name}, availableRam=${availableRamMb}MB');
 
       // Subscribe to progress and log streams
       progressSub = _processor!.progressStream.listen((update) {
@@ -352,10 +365,13 @@ class LocalImageService extends GetxService {
 
       final result = await _processor!.generate(
         prompt: prompt,
-        width: imageSize,
-        height: imageSize,
+        negativePrompt: generation.negativePrompt,
+        width: generation.width,
+        height: generation.height,
         steps: effectiveSteps,
-        // Future: expose width, height, seed, cfg, negativePrompt, sampleMethod from settings
+        cfgScale: generation.cfgScale,
+        sampleMethod: generation.sampleMethod,
+        schedule: generation.schedule,
       );
 
       await progressSub.cancel();
