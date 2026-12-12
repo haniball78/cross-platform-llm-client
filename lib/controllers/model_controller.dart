@@ -20,6 +20,34 @@ import 'settings_controller.dart';
 
 enum _ModelLoadAction { cancel, unloadAndContinue, continueLoad }
 
+/// The tiny VAE decoder variant matching an image model's architecture.
+/// SD 1.5 and SDXL latents are not interchangeable, so handing sd.cpp the
+/// wrong decoder can fail the load or decode incorrectly.
+enum TaesdVariant {
+  sd15(
+    filename: 'taesd.safetensors',
+    url:
+        'https://huggingface.co/madebyollin/taesd/resolve/main/diffusion_pytorch_model.safetensors',
+    label: 'TAESD',
+  ),
+  sdxl(
+    filename: 'taesdxl_decoder_f16.safetensors',
+    url:
+        'https://huggingface.co/darkmaniac7/TokForge-RealVisXL-Lightning-GGUF/resolve/main/taesdxl_decoder_f16.safetensors',
+    label: 'TAESDXL',
+  );
+
+  const TaesdVariant({
+    required this.filename,
+    required this.url,
+    required this.label,
+  });
+
+  final String filename;
+  final String url;
+  final String label;
+}
+
 /// Result of measuring whether a model fits in free memory. The load
 /// sheet and the quick path share it: the sheet shows the numbers, the
 /// quick path only needs [fits] and [isCriticallyLow].
@@ -339,6 +367,7 @@ class ModelController extends GetxController {
     return lower == 'taesd.safetensors' ||
         lower.startsWith('taesd-') ||
         lower.startsWith('taesd_') ||
+        lower.startsWith('taesdxl') ||
         lower == 'diffusion_pytorch_model.safetensors' ||
         lower.endsWith('.vae.safetensors') ||
         lower.startsWith('vae-') ||
@@ -500,6 +529,50 @@ class ModelController extends GetxController {
         lower.endsWith('.mlmodelc') ||
         model.template == 'sd';
   }
+
+  /// Chooses the tiny VAE decoder from the strongest architecture signal
+  /// available before sd.cpp opens the model: catalog name/description and
+  /// filename. Known SDXL families are included because some filenames do
+  /// not literally say SDXL (for example CyberRealistic Pony). Unknown
+  /// imported models keep the historical SD 1.5 behaviour.
+  static TaesdVariant taesdVariantForModel(AiModel? model, String filename) {
+    final identity = [
+      model?.name ?? '',
+      model?.filename ?? '',
+      model?.description ?? '',
+      filename,
+    ].join(' ').toLowerCase();
+    final compact = identity.replaceAll(RegExp(r'[^a-z0-9]+'), '');
+    const sdxlSignals = [
+      'sdxl',
+      'stablediffusionxl',
+      'realvisxl',
+      'cyberrealisticpony',
+      'ponydiffusion',
+      'illustrious',
+      'noobai',
+      'juggernautxl',
+    ];
+    if (sdxlSignals.any(compact.contains) ||
+        RegExp(r'(^|[^a-z])pony([^a-z]|$)').hasMatch(identity) ||
+        RegExp(r'(^|[^a-z])xl([^a-z]|$)').hasMatch(identity)) {
+      return TaesdVariant.sdxl;
+    }
+    return TaesdVariant.sd15;
+  }
+
+  /// Returns only the decoder path matching [variant]. In particular, an
+  /// SDXL model gets null (full VAE decode) when TAESDXL is unavailable;
+  /// it never falls back to the incompatible SD 1.5 decoder.
+  static String? taesdPathForVariant(
+    TaesdVariant variant, {
+    String? sd15Path,
+    String? sdxlPath,
+  }) =>
+      switch (variant) {
+        TaesdVariant.sd15 => sd15Path,
+        TaesdVariant.sdxl => sdxlPath,
+      };
 
   bool isLiteRtModel(AiModel model) {
     return model.runtime == AiModel.runtimeLiteRt ||
@@ -869,31 +942,44 @@ class ModelController extends GetxController {
           description: '',
           template: '',
         ))) {
-      // Auto-download TAESD for fast VAE decode if not present
+      // Auto-download the architecture-matching tiny VAE decoder if absent.
+      // SDXL must never receive the SD 1.5 decoder: if TAESDXL is not ready,
+      // pass no decoder and let sd.cpp use the model's full VAE.
+      final taesdVariant = taesdVariantForModel(model, filename);
       String? taesdPath;
       try {
-        const taesdFilename = 'taesd.safetensors';
-        const taesdUrl =
-            'https://huggingface.co/madebyollin/taesd/resolve/main/diffusion_pytorch_model.safetensors';
-        final hasTaesd = await _download.isModelDownloaded(taesdFilename);
+        final hasTaesd =
+            await _download.isModelDownloaded(taesdVariant.filename);
         if (!hasTaesd &&
-            !_download.activeDownloads.containsKey(taesdFilename)) {
-          print('[ModelController] TAESD not found, downloading...');
+            !_download.activeDownloads.containsKey(taesdVariant.filename)) {
+          print(
+              '[ModelController] ${taesdVariant.label} not found, downloading...');
           // On Android this only starts a background download and returns
           // immediately, so the file may not exist yet.
-          await _download.downloadModel(url: taesdUrl, filename: taesdFilename);
+          await _download.downloadModel(
+              url: taesdVariant.url, filename: taesdVariant.filename);
         }
-        // Only hand sd.cpp a TAESD path that is fully on disk; a missing
+        // Only hand sd.cpp a decoder path that is fully on disk; a missing
         // file makes the whole model load fail on every backend.
-        if (await _download.isModelDownloaded(taesdFilename)) {
-          taesdPath = await _download.modelPath(taesdFilename);
-          print('[ModelController] Using TAESD for fast decode');
+        final downloadedPath =
+            await _download.isModelDownloaded(taesdVariant.filename)
+                ? await _download.modelPath(taesdVariant.filename)
+                : null;
+        taesdPath = taesdPathForVariant(
+          taesdVariant,
+          sd15Path: taesdVariant == TaesdVariant.sd15 ? downloadedPath : null,
+          sdxlPath: taesdVariant == TaesdVariant.sdxl ? downloadedPath : null,
+        );
+        if (taesdPath != null) {
+          print(
+              '[ModelController] Using ${taesdVariant.label} for fast decode');
         } else {
-          print('[ModelController] TAESD not ready yet, using standard VAE');
+          print(
+              '[ModelController] ${taesdVariant.label} not ready yet, using standard VAE');
         }
       } catch (e) {
         print(
-            '[ModelController] TAESD download failed (will use standard VAE): $e');
+            '[ModelController] ${taesdVariant.label} download failed (will use standard VAE): $e');
       }
 
       // Progress shows inline on the model's card, like text models.
