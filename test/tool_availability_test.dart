@@ -17,7 +17,7 @@ void main() {
         ToolRegistry.available(const ToolAvailability())
             .map((d) => d.name)
             .toList(),
-        ['listTools', 'now', 'wirelessStatus'],
+        ['listTools', 'now', 'webSearch', 'webFetch', 'wirelessStatus'],
       );
       expect(
         ToolRegistry.available(ToolAvailability.all())
@@ -26,6 +26,8 @@ void main() {
         [
           'listTools',
           'now',
+          'webSearch',
+          'webFetch',
           'tap',
           'clickText',
           'swipe',
@@ -223,7 +225,8 @@ void main() {
       );
       expect(turn, isNotNull);
       expect(turn, contains('Run context'));
-      expect(turn, contains('Available now: none.'));
+      expect(turn, contains('Available now: web search and page fetch'));
+      expect(turn, isNot(contains('Available now: none.')));
       expect(turn, contains('Not available:'));
       expect(turn, contains('screen control (accessibility is off)'));
       expect(turn, contains('phone shell (not paired)'));
@@ -234,7 +237,8 @@ void main() {
       final turn = AgentService.runContextTurn(
         availability: const ToolAvailability(guestReady: true),
       );
-      expect(turn, contains('Available now: Linux guest tools'));
+      expect(turn, contains('Available now: web search and page fetch'));
+      expect(turn, contains('Linux guest tools'));
       expect(turn, contains('screen control (accessibility is off)'));
       expect(turn, isNot(contains('Linux guest (not set up)')));
     });
@@ -313,7 +317,7 @@ void main() {
   group('ToolAvailability.toolNames', () {
     test('nothing available lists the discovery tool and the read-only status', () {
       expect(const ToolAvailability().toolNames,
-          ['listTools', 'now', 'wirelessStatus']);
+          ['listTools', 'now', 'webSearch', 'webFetch', 'wirelessStatus']);
     });
 
     test('all available lists every tool in prompt order', () {
@@ -322,6 +326,8 @@ void main() {
         [
           'listTools',
           'now',
+          'webSearch',
+          'webFetch',
           'tap',
           'clickText',
           'swipe',

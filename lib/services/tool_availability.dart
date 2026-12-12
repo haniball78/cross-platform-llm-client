@@ -91,7 +91,9 @@ class ToolAvailability {
   /// on: they are how the model discovers the rest and answers a
   /// time question without a shell.
   List<String> get toolNames {
-    final names = <String>['listTools', 'now'];
+    // webSearch/webFetch run in the app over HTTPS: always on, so a
+    // fresh user can research before guest/Chromium setup.
+    final names = <String>['listTools', 'now', 'webSearch', 'webFetch'];
     if (accessibility) {
       names.addAll([
         'tap',

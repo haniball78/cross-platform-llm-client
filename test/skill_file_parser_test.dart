@@ -264,7 +264,7 @@ Do the work.
       // app tools / chat only, so they declare none.
       const expected = <String, List<String>>{
         'diagnose-and-fix': ['python3', 'curl', 'jq'],
-        'research-and-answer': ['curl', 'python3'],
+        'research-and-answer': <String>[],
         'phone-task': [],
         'plan-and-execute': ['python3'],
         'create-image': [],

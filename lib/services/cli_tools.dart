@@ -25,6 +25,22 @@ import 'guest_tools.dart';
 /// Argument handling and result parsing for the opencode / Claude
 /// Code agent tools.
 class CliTools {
+  /// Run budget for one headless CLI task. A coding agent run is
+  /// not a shell one-liner: it plans, calls tools, and (opencode)
+  /// generates a session title — device-proven 2026-12-12 that a
+  /// legitimate run exceeded the old 120s ceiling and was killed
+  /// with its output discarded. 300s is the native guest session's
+  /// own cap, so the Dart side never promises more than the guest
+  /// can honour; the model may still ask for less per call.
+  static const int defaultTimeoutSeconds = 300;
+  static const int maxTimeoutSeconds = 300;
+
+  /// The timeout actually used for a run: the model's request
+  /// clamped to [1, maxTimeoutSeconds], defaulting to
+  /// [defaultTimeoutSeconds].
+  static int clampTimeout(int? requested) =>
+      (requested ?? defaultTimeoutSeconds).clamp(1, maxTimeoutSeconds);
+
   /// Binaries, as installed in the Linux guest.
   static const String opencodeBinary = 'opencode';
   static const String claudeBinary = 'claude';
@@ -513,9 +529,20 @@ class CliTools {
       return notInstalledMessage(tool, binary);
     }
     if (parsed.exitCode != 0) {
-      final tail = output.trim().isEmpty
+      // A guest-session timeout returns the partial output after its
+      // marker line: surface it (the run may have finished the work
+      // and only the final flush was cut) instead of a bare failure
+      // that throws away minutes of agent work.
+      final trimmedOut = output.trim();
+      if (trimmedOut.startsWith('error: command timed out')) {
+        final lines = trimmedOut.split('\n');
+        final partial = lines.skip(1).join('\n').trim();
+        return '$tool timed out — partial output before the timeout:\n'
+            '${partial.isEmpty ? '(nothing printed)' : _tailText(partial, maxOutputChars)}';
+      }
+      final tail = trimmedOut.isEmpty
           ? 'the command printed nothing'
-          : _tailText(output.trim(), 500);
+          : _tailText(trimmedOut, 500);
       return '$tool failed (exit ${parsed.exitCode}): $tail';
     }
     final trimmed = output.trim();

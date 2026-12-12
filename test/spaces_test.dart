@@ -121,6 +121,8 @@ void main() {
         'backgroundShell',
         'guestShell',
         'remember',
+        'webSearch',
+        'webFetch',
       ]) {
         expect(private.allowsTool(t), isFalse, reason: t);
       }
@@ -130,10 +132,13 @@ void main() {
       expect(private.allowsTool('guestSearch'), isTrue);
     });
 
-    test('General is lean: memory + simple search only', () {
+    test('General is lean: memory + web search only', () {
       final general = of('general');
       expect(general.allowsTool('remember'), isTrue);
-      expect(general.allowsTool('guestSearch'), isTrue);
+      expect(general.allowsTool('webSearch'), isTrue);
+      expect(general.allowsTool('webFetch'), isTrue);
+      // guestSearch is file grep, not web search: not in General.
+      expect(general.allowsTool('guestSearch'), isFalse);
       expect(general.allowsTool('guestShell'), isFalse);
       expect(general.allowsTool('tap'), isFalse);
     });

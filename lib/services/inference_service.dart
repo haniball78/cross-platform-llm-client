@@ -154,9 +154,22 @@ class InferenceService extends GetxService {
       // for later loads (Auto fast still falls back to CPU if a GPU load
       // itself fails).
       final cpuOnly = liteRtMode == 'cpu_safe';
+      // Catalog CPU-only marking: architectures known to crash the
+      // Vulkan path (qwen35 hybrid, device-proven 2026-12-12) never
+      // get GPU layers, for any user from the first load — the
+      // crash-recovery marker below only protects the load AFTER a
+      // crash, which is one crash too late.
+      final catalogCpuOnly =
+          !isLiteRt && AppConstants.catalogCpuOnly(modelPath);
       var forceLiteRtCpu = isLiteRt && cpuOnly;
       var shouldTryLiteRtGpu = isLiteRt && !cpuOnly;
-      var allowGgufGpu = !isLiteRt && !cpuOnly;
+      var allowGgufGpu = !isLiteRt && !cpuOnly && !catalogCpuOnly;
+      if (catalogCpuOnly) {
+        Get.find<AppLogService>().info(
+          'Catalog CPU-only model ${modelPath.split('/').last}: '
+          'loading on CPU (Vulkan crash known for this architecture)',
+        );
+      }
       final requestedModelName = modelName ?? modelPath.split('/').last;
 
       // ── GPU crash recovery (restart detection) ──

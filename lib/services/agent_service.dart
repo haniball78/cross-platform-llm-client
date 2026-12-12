@@ -41,6 +41,7 @@ import 'phone_bot_safety.dart';
 import 'skill_selector.dart';
 import 'tool_availability.dart';
 import 'tool_registry.dart';
+import 'web_search.dart';
 
 /// One answer from the brain, naming which model gave it.
 class _BrainReply {
@@ -3204,9 +3205,20 @@ class AgentService extends GetxService {
         buffer.write('Not available (turned off or not set up): '
             '${unusableAllowed.join(', ')}.\n');
       }
+      // A fresh user whose space allows the browser but who has not
+      // installed Chromium yet gets the install route, not a dead
+      // end — and webSearch/webFetch already work without it.
+      if (allowedTools.any((t) => t.startsWith('guestBrowser')) &&
+          !availability.browserReady &&
+          !availability.browserInstalled) {
+        buffer.write('In-app browser: Chromium is not installed — '
+            'open the Terminal tab → Browser to install it. '
+            'webSearch and webFetch work meanwhile.\n');
+      }
       wrote = true;
     } else {
       final available = <String>[
+        'web search and page fetch (webSearch, webFetch)',
         if (availability.accessibility)
           'screen control (tap, clickText, dumpScreen)',
         if (availability.wirelessPaired) 'phone shell (wirelessShell)',
@@ -3988,7 +4000,8 @@ class AgentService extends GetxService {
                 'not be started.';
           }
           return '$name is not available — Chromium is not installed. '
-              'Open the Terminal tab → Browser to install it.';
+              'Open the Terminal tab → Browser to install it. '
+              'webSearch and webFetch work meanwhile.';
         }
         // The screenshot is vision-only: reaching here with the
         // browser running but no vision model means the model
@@ -4032,6 +4045,13 @@ class AgentService extends GetxService {
     // runs. Never set by the loop.
     bool approvedDestructive = false,
   }) async {
+    // CLI coding runs legitimately take minutes (guest budget
+    // 300s): their Dart-side bound must sit above the guest budget,
+    // or this timer kills the run before the guest timeout can
+    // return its partial output.
+    final budget = (name == 'opencodeRun' || name == 'claudeRun')
+        ? const Duration(seconds: CliTools.maxTimeoutSeconds + 30)
+        : toolExecutionTimeout;
     try {
       return await executeTool(
         call,
@@ -4040,10 +4060,10 @@ class AgentService extends GetxService {
         bot: bot,
         allowedTools: allowedTools,
         approvedDestructive: approvedDestructive,
-      ).timeout(toolExecutionTimeout);
+      ).timeout(budget);
     } on TimeoutException {
       final failure = 'error: $name timed out after '
-          '${toolExecutionTimeout.inSeconds}s — the phone did not answer';
+          '${budget.inSeconds}s — the phone did not answer';
       _logToolFailure('Tool $name timed out', details: failure);
       return failure;
     }
@@ -4279,6 +4299,10 @@ class AgentService extends GetxService {
               ? 'Remembered: ${fact.trim()}'
               : 'remember failed: fact is empty, too long, or already '
                   'remembered';
+        case 'webSearch':
+          return await WebSearch.search('${call['query'] ?? ''}');
+        case 'webFetch':
+          return await WebSearch.fetch('${call['url'] ?? ''}');
         case 'guestDownload':
           final url = '${call['url'] ?? ''}';
           final dlPath = '${call['path'] ?? ''}';
@@ -5295,7 +5319,7 @@ class AgentService extends GetxService {
       final command = buildCommand(task, keys[i]);
       final out = await _callString('agentGuestShell', {
         'command': command,
-        'timeout': (timeout ?? 120).clamp(1, 120),
+        'timeout': CliTools.clampTimeout(timeout),
       });
       if (out.isEmpty) {
         _logToolFailure('$tool failed: no output from the guest');
@@ -6352,6 +6376,10 @@ class AgentService extends GetxService {
         return 'guestDownload "${call['url'] ?? ''}" → "${call['path'] ?? ''}"';
       case 'guestSearch':
         return 'guestSearch "${call['query'] ?? ''}"';
+      case 'webSearch':
+        return 'webSearch "${call['query'] ?? ''}"';
+      case 'webFetch':
+        return 'webFetch "${call['url'] ?? ''}"';
       case 'backgroundShell':
         return 'backgroundShell "${call['command'] ?? ''}"';
       case 'listTools':

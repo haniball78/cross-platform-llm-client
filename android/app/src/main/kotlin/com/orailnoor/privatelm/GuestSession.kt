@@ -494,8 +494,18 @@ object GuestSession {
                     }
                 }
                 if (sentinelAt < 0) {
+                    // Return what the command printed before the
+                    // timeout (tail — the end is where an agent run's
+                    // result lives) instead of discarding minutes of
+                    // work behind a bare failure line.
+                    val partial = output.substring(startLen).trim()
+                    val tail = if (partial.length > MAX_OUTPUT_CHARS) {
+                        partial.substring(partial.length - MAX_OUTPUT_CHARS)
+                    } else {
+                        partial
+                    }
                     stopLocked()
-                    return "error: command timed out after ${timeout}s — session restarted"
+                    return "error: command timed out after ${timeout}s — session restarted\n$tail"
                 }
             }
             val raw = output.substring(startLen, sentinelAt).trim()

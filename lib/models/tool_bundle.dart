@@ -185,16 +185,21 @@ class ToolBundle {
       ],
     ),
 
-    // Browser — the in-app browser plus web search and download.
+    // Browser — web search/fetch plus the in-app browser and download.
+    // guestSearch is file grep, not web search: it lives in Files.
     ToolBundle(
       id: browserToolBundleId,
       name: 'Browser',
-      description: 'Browse the web in the in-app browser.',
+      description: 'Search and browse the web.',
       category: ToolCategory.browser,
-      systemCard: 'You browse the web in the in-app browser. Read the '
-          'page dump before clicking, use the text dump first and a '
-          'screenshot only when the dump has no usable element.',
+      systemCard: 'You search the web with webSearch and verify from '
+          'the page itself with webFetch. The in-app browser is for '
+          'JavaScript, login or interactive pages: read the page dump '
+          'before clicking, use the text dump first and a screenshot '
+          'only when the dump has no usable element.',
       toolNames: [
+        'webSearch',
+        'webFetch',
         'guestBrowserNavigate',
         'guestBrowserClick',
         'guestBrowserType',
@@ -203,7 +208,6 @@ class ToolBundle {
         'guestBrowserBack',
         'guestBrowserForward',
         'guestBrowserScreenshot',
-        'guestSearch',
         'guestDownload',
       ],
     ),
@@ -224,6 +228,7 @@ class ToolBundle {
         'guestList',
         'guestShare',
         'guestWriteDocx',
+        'guestSearch',
         'backgroundShell',
       ],
     ),

@@ -278,7 +278,7 @@ class Space {
       kind: SpaceKind.general,
       systemCard: 'You are a general assistant. Answer directly and '
           'concisely. Use memory and simple search only when they help.',
-      allowedTools: ['listTools', 'remember', 'guestSearch'],
+      allowedTools: ['listTools', 'remember', 'webSearch', 'webFetch'],
       memory: SpaceMemoryPolicy(
         scope: SpaceMemoryScope.global,
         longTerm: true,
@@ -308,6 +308,8 @@ class Space {
         'guestWriteDocx',
         'guestDownload',
         'guestSearch',
+        'webSearch',
+        'webFetch',
         'backgroundShell',
         'opencodeRun',
         'claudeRun',
@@ -378,6 +380,8 @@ class Space {
         'guestShare',
         'guestDownload',
         'guestSearch',
+        'webSearch',
+        'webFetch',
       ],
       memory: SpaceMemoryPolicy(
         scope: SpaceMemoryScope.space,

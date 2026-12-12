@@ -161,6 +161,27 @@ class ToolRegistry {
       need: ToolNeed.always,
     ),
     ToolDefinition(
+      name: 'webSearch',
+      description: 'searches the WEB (internet) and returns result '
+          'titles, URLs and snippets — use this for any research, '
+          '"look up", "find out" or current-information question, '
+          'then open the best result with webFetch before answering',
+      example: '{"tool":"webSearch","query":"capital of France"}',
+      requiredArgs: ['query'],
+      keywords: ['web', 'search', 'internet', 'research', 'online'],
+      need: ToolNeed.always,
+    ),
+    ToolDefinition(
+      name: 'webFetch',
+      description: 'fetches one public web page by URL and returns '
+          'its readable text — use it to verify a webSearch result '
+          'from the page itself before answering',
+      example: '{"tool":"webFetch","url":"https://example.com"}',
+      requiredArgs: ['url'],
+      keywords: ['web', 'page', 'fetch', 'url', 'read'],
+      need: ToolNeed.always,
+    ),
+    ToolDefinition(
       name: 'tap',
       description: 'tap at dp coordinates; call dumpScreen first, then '
           'tap the CENTER of the target\'s [left,top,right,bottom] '
@@ -411,8 +432,9 @@ class ToolRegistry {
     ),
     ToolDefinition(
       name: 'guestSearch',
-      description:
-          'searches file contents in the guest (max 20 matching lines)',
+      description: 'greps text INSIDE FILES in the Linux guest only (max 20 '
+          'matching lines) — NOT web search; for the internet use '
+          'webSearch',
       example: '{"tool":"guestSearch","query":"TODO","path":"/home/agent"}',
       requiredArgs: ['query'],
       keywords: ['file', 'search'],
@@ -433,7 +455,7 @@ class ToolRegistry {
           '(headless, uses the opencode API key saved in Settings → CLI '
           'tools; a Groq model runs only when one is picked and a Groq '
           'key is saved); one instruction per call — pass "timeout" in '
-          'seconds (max 120) for a long task',
+          'seconds (max 300) for a long task',
       example: '{"tool":"opencodeRun","task":"..."}',
       requiredArgs: ['task'],
       keywords: ['opencode', 'code', 'coding', 'cli'],
@@ -444,7 +466,7 @@ class ToolRegistry {
       description: 'runs a coding task with Claude Code in the Linux '
           'guest (headless, uses the Anthropic API key saved in '
           'Settings → CLI tools); one instruction per call — pass '
-          '"timeout" in seconds (max 120) for a long task',
+          '"timeout" in seconds (max 300) for a long task',
       example: '{"tool":"claudeRun","task":"..."}',
       requiredArgs: ['task'],
       keywords: ['claude', 'code', 'coding', 'cli'],

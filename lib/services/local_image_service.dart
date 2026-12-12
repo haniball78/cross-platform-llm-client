@@ -244,6 +244,18 @@ class LocalImageService extends GetxService {
         print('[LocalImageService] User override - forcing CPU');
       }
 
+      // SDXL guard: SDXL GGUF is heavy enough to close the app on a
+      // phone (device-proven 2026-12-12, RealVisXL Lightning). For
+      // every user, SDXL loads CPU-only (no Vulkan graph copy of a
+      // multi-GB model) and generation is capped at 384px below.
+      final isSdxl = AppConstants.isSdxlImageModel(
+          '${modelName ?? ''} $modelPath');
+      if (isSdxl && useGpu) {
+        useGpu = false;
+        print('[LocalImageService] SDXL model — forcing CPU backend '
+            'and capped generation size for phone stability');
+      }
+
       final gpuGuardMb = _hive.getSetting<int>(
               AppConstants.keyImageGenGpuGuardMb,
               defaultValue: AppConstants.defaultImageGenGpuGuardMb) ??
@@ -306,7 +318,12 @@ class LocalImageService extends GetxService {
             AppConstants.keyImageGenBackend, currentBackend.value.index);
         await _hive.setSetting(AppConstants.keyImageGenQuantization,
             currentQuantization.value.index);
-        return 'Image model loaded successfully.';
+        return isSdxl
+            ? 'SDXL image model loaded on CPU at reduced size. '
+                'Warning: SDXL is very heavy on a phone and may '
+                'close the app while generating — close other apps '
+                'first, and expect it to be slow.'
+            : 'Image model loaded successfully.';
       }
 
       isModelLoaded.value = false;
@@ -451,9 +468,15 @@ class LocalImageService extends GetxService {
       final autoImageSize = currentBackend.value == Backend.cpu
           ? (availableRamMb > 0 && availableRamMb < 1800 ? 320 : 384)
           : (availableRamMb > 0 && availableRamMb < 1800 ? 256 : 320);
-      final imageSize = selectedImageSize == 0
+      var imageSize = selectedImageSize == 0
           ? autoImageSize
           : selectedImageSize.clamp(256, 512).toInt();
+      // SDXL cap: native 1024px SDXL activations are what blow up
+      // phone memory; 384px keeps the latent small enough to try.
+      if (AppConstants.isSdxlImageModel(loadedModelName.value) &&
+          imageSize > 384) {
+        imageSize = 384;
+      }
 
       print(
           '[LocalImageService] generateImage start: prompt="$prompt", backend=${currentBackend.value.displayName}, size=${imageSize}x$imageSize, steps=$effectiveSteps, availableRam=${availableRamMb}MB, sizeMode=${selectedImageSize == 0 ? "auto" : "fixed"}');

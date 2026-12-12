@@ -194,6 +194,40 @@ class AppConstants {
         lower.contains('dolphin');
   }
 
+  /// True when the catalog marks this model file CPU-only: its
+  /// architecture is known to crash the Vulkan GPU path, so the app
+  /// must never offer GPU layers for it — for any user, on any
+  /// phone, from the first load (not only after a crash). Matched
+  /// by catalog filename, the one stable identifier a downloaded
+  /// file keeps.
+  static bool catalogCpuOnly(String filename) {
+    final base = filename.split('/').last.toLowerCase();
+    return availableModels.any(
+        (m) => m['cpuOnly'] == 'true' && m['filename']?.toLowerCase() == base);
+  }
+
+  /// True when an image model name/path signals SDXL architecture.
+  /// SDXL is far heavier than SD 1.5 on a phone (device-proven
+  /// 2026-12-12: RealVisXL Lightning closed the app), so the image
+  /// service loads it CPU-only at a capped size and warns the user.
+  static bool isSdxlImageModel(String nameOrPath) {
+    final identity = nameOrPath.toLowerCase();
+    final compact = identity.replaceAll(RegExp(r'[^a-z0-9]+'), '');
+    const signals = [
+      'sdxl',
+      'stablediffusionxl',
+      'realvisxl',
+      'cyberrealisticpony',
+      'ponydiffusion',
+      'illustrious',
+      'noobai',
+      'juggernautxl',
+    ];
+    return signals.any(compact.contains) ||
+        RegExp(r'(^|[^a-z])pony([^a-z]|$)').hasMatch(identity) ||
+        RegExp(r'(^|[^a-z])xl([^a-z]|$)').hasMatch(identity);
+  }
+
   // Available Models for Download
   static const List<Map<String, String>> availableModels = [
     {
@@ -329,8 +363,10 @@ class AppConstants {
       'url':
           'https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf',
       'size': '2.7 GB',
-      'description': 'Newest Qwen generation — strong multilingual chat',
+      'description':
+          'Newest Qwen generation — strong multilingual chat; loads CPU-only (this architecture crashes Vulkan GPU)',
       'template': 'chatml',
+      'cpuOnly': 'true',
     },
     {
       'name': 'Qwen3-8B Instruct (Q4_K_M)',
@@ -548,8 +584,9 @@ class AppConstants {
           'https://huggingface.co/mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf',
       'size': '2.7 GB',
       'description':
-          '🔓 Uncensored and light — half the size of the 8B models, fast on phone',
+          '🔓 Uncensored and light — half the size of the 8B models; loads CPU-only (this architecture crashes Vulkan GPU)',
       'template': 'chatml',
+      'cpuOnly': 'true',
     },
     {
       'name': 'Llama-3.2-1B Instruct (Q4_K_M)',
@@ -634,7 +671,7 @@ class AppConstants {
           'https://huggingface.co/darkmaniac7/TokForge-RealVisXL-Lightning-GGUF/resolve/main/realvisxl-v40-lightning-q8_0.gguf',
       'size': '4.2 GB',
       'description':
-          'Photorealistic SDXL, few-step Lightning (4-8 steps, CFG 1.5, 1024px), adult-capable. SDXL GGUF loading is not yet device-tested in this app.',
+          '⚠️ Very heavy on a phone: SDXL GGUF (4.2 GB) — may close the app while loading/generating; not yet proven to generate in this app. Photorealistic few-step Lightning (4-8 steps, CFG 1.5), adult-capable. Loads CPU-only at reduced size for safety.',
       'template': 'sd',
     },
     {
@@ -644,7 +681,7 @@ class AppConstants {
           'https://huggingface.co/Green-Sky/CyberRealisticPony-GGUF/resolve/main/CyberRealisticPony_V12.7-vae_f16-q4_0.gguf',
       'size': '2.6 GB',
       'description':
-          'Unrestricted photorealistic specialist (Pony base, use score_9, score_8_up tags). Needs ~25-30 steps, so slow on the phone. SDXL GGUF loading is not yet device-tested in this app.',
+          '⚠️ Very heavy on a phone: SDXL GGUF — may close the app while loading/generating; not yet proven to generate in this app. Unrestricted photorealistic specialist (Pony base, use score_9, score_8_up tags), ~25-30 steps so slow. Loads CPU-only at reduced size for safety.',
       'template': 'sd',
     },
     {

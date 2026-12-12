@@ -1115,7 +1115,23 @@ Java_com_write4me_llama_1flutter_1android_LlamaFlutterAndroidPlugin_nativeGenera
         n_keep++;
     }
     if (n_keep >= tokens.size()) n_keep = tokens.size() - 1;
-    llama_memory_seq_rm(llama_get_memory(g_ctx), 0, (llama_pos)n_keep, -1);
+    // Hybrid/recurrent models (e.g. qwen35 gated-DeltaNet layers)
+    // cannot partially roll back their recurrent state unless
+    // snapshots were configured (n_rs_seq): seq_rm then returns
+    // false and the state still holds the old sequence. Ignoring
+    // that made the next llama_decode fail ("Failed to decode
+    // prompt") on the second turn — device-proven 2026-12-12 with
+    // Qwen3.5-4B: first turn generated, the tool-result turn died.
+    // Honour the result: on refusal, clear everything and process
+    // the whole prompt from position 0.
+    if (!llama_memory_seq_rm(llama_get_memory(g_ctx), 0,
+                             (llama_pos)n_keep, -1) &&
+        n_keep > 0) {
+        LOGI("Partial cache rollback refused (recurrent state) — "
+             "clearing memory and reprocessing the full prompt");
+        llama_memory_seq_rm(llama_get_memory(g_ctx), 0, 0, -1);
+        n_keep = 0;
+    }
     g_cached_tokens.resize(n_keep);
     g_n_past = (int)n_keep;
     LOGI("Prompt: %zu tokens, %zu reused from cache, %zu to process",
@@ -1141,6 +1157,12 @@ Java_com_write4me_llama_1flutter_1android_LlamaFlutterAndroidPlugin_nativeGenera
         int decode_result = llama_decode(g_ctx, batch);
         if (decode_result != 0) {
             LOGE("❌ DECODE FAILED! Result code: %d", decode_result);
+            // The cache no longer matches g_cached_tokens: drop both
+            // so the next turn starts from an empty, consistent state
+            // instead of failing the same way forever.
+            llama_memory_seq_rm(llama_get_memory(g_ctx), 0, 0, -1);
+            g_cached_tokens.clear();
+            g_n_past = 0;
             llama_batch_free(batch);
             jclass exception = env->FindClass("java/lang/RuntimeException");
             env->ThrowNew(exception, "Failed to decode prompt");
