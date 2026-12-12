@@ -48,6 +48,7 @@ class _CliToolsPageState extends State<CliToolsPage> {
     if (Get.isRegistered<AgentService>()) {
       final agent = Get.find<AgentService>();
       unawaited(agent.probeOpencodeInstalled());
+      unawaited(agent.ensureOpencodeSmallModel());
       unawaited(agent.probeClaudeInstalled());
       unawaited(agent.probeAgyInstalled());
     }

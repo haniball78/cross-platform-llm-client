@@ -150,7 +150,7 @@ class UpdateService extends GetxService with WidgetsBindingObserver {
       state.value = UpdateState.idle;
       if (manual && !newer) {
         showToast('You\'re up to date',
-            'PrivateLM ${currentVersion.value} is the latest version.',
+            'MindLoca ${currentVersion.value} is the latest version.',
             tone: ToastTone.success);
       }
       return availableUpdate.value;
@@ -179,7 +179,7 @@ class UpdateService extends GetxService with WidgetsBindingObserver {
       version: _normalize(tag),
       name: (json['name'] as String?)?.trim().isNotEmpty == true
           ? json['name'] as String
-          : 'PrivateLM $tag',
+          : 'MindLoca $tag',
       notes: json['body'] as String? ?? '',
       pageUrl: json['html_url'] as String? ?? '',
       publishedAt: DateTime.tryParse(json['published_at'] as String? ?? ''),

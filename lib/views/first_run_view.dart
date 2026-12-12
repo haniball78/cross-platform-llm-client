@@ -49,7 +49,7 @@ class FirstRunView extends StatelessWidget {
                 children: [
                   const Icon(Icons.terminal_rounded, size: 56),
                   const SizedBox(height: 16),
-                  Text('PrivateLM',
+                  Text('MindLoca',
                       style: t.title.copyWith(fontSize: 24),
                       textAlign: TextAlign.center),
                   const SizedBox(height: 8),

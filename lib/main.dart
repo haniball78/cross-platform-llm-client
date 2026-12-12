@@ -56,7 +56,7 @@ void main() {
     String versionLabel = '';
     try {
       final info = await PackageInfo.fromPlatform();
-      versionLabel = ' — PrivateLM ${info.version}+${info.buildNumber}';
+      versionLabel = ' — MindLoca ${info.version}+${info.buildNumber}';
     } catch (_) {
       // Version is a nicety; the start line logs without it.
     }
@@ -250,7 +250,7 @@ class PrivateLMApp extends StatelessWidget {
       final themeMode = settings.themeMode.value;
       final scale = settings.fontScale.value; // read here → Obx tracks it
       return GetMaterialApp(
-        title: 'PrivateLM',
+        title: 'MindLoca',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.lightTheme,
         darkTheme: AppTheme.darkTheme,

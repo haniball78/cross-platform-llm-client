@@ -3929,7 +3929,7 @@ class AgentService extends GetxService {
       case 'dumpScreen':
         if (!availability.accessibility) {
           return 'Accessibility service is not enabled. Enable '
-              'PrivateLM in Settings → Accessibility first.';
+              'MindLoca in Settings → Accessibility first.';
         }
       case 'wirelessShell':
         if (!availability.wirelessPaired) {
@@ -4836,6 +4836,26 @@ class AgentService extends GetxService {
     return ok;
   }
 
+  /// Pins opencode's small/title model to its free hosted model
+  /// in the guest config (see [CliTools.mergeOpencodeSmallModel]
+  /// for why). Best-effort and idempotent: runs after a successful
+  /// install and when the CLI tools page opens, so an opencode
+  /// installed before this fix — or a rebuilt guest — picks it up
+  /// without a reinstall. A user-set small_model is never
+  /// overwritten, and any failure here is silent: titles staying
+  /// "New session" must never fail an install or a page open.
+  Future<void> ensureOpencodeSmallModel() async {
+    if (!guestReady) return;
+    try {
+      await _callString('agentGuestShell', {
+        'command': CliTools.buildOpencodeConfigEnsureCommand(),
+        'timeout': 30,
+      });
+    } catch (_) {
+      // Best-effort: see doc comment.
+    }
+  }
+
   /// Installs opencode in the Linux guest from the Models → CLI
   /// tools page. Same shape as GuestBrowserService.installChrome:
   /// the installer script is written with printf, launched
@@ -4918,6 +4938,7 @@ class AgentService extends GetxService {
             'binary does not run — the install did not complete.';
         return false;
       }
+      await ensureOpencodeSmallModel();
       opencodeInstallMessage.value = '';
       return true;
     } finally {
@@ -6363,7 +6384,7 @@ class AgentService extends GetxService {
       if (e.code == 'SERVICE_NOT_ENABLED') {
         throw const _AgentNotAvailable(
           'Accessibility service is not enabled. '
-          'Enable PrivateLM in Settings → Accessibility first.',
+          'Enable MindLoca in Settings → Accessibility first.',
         );
       }
       return false;
@@ -6379,7 +6400,7 @@ class AgentService extends GetxService {
       if (e.code == 'SERVICE_NOT_ENABLED') {
         throw const _AgentNotAvailable(
           'Accessibility service is not enabled. '
-          'Enable PrivateLM in Settings → Accessibility first.',
+          'Enable MindLoca in Settings → Accessibility first.',
         );
       }
       return '';
@@ -6422,7 +6443,7 @@ class AgentService extends GetxService {
     )) {
       return 'I did not tap: you are using '
           '${fg.packageName ?? 'another app'} right now. Come back '
-          'to PrivateLM or the home screen and ask again.';
+          'to MindLoca or the home screen and ask again.';
     }
     return null;
   }

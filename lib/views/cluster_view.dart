@@ -87,7 +87,7 @@ class _ClusterViewState extends State<ClusterView> {
                   'phones on the same Wi-Fi.\n\n'
                   'Master: the phone you chat on. It runs the model.\n'
                   'Worker: a phone that lends its memory to the master.'
-              : 'Help an Android phone running PrivateLM run models too big for '
+              : 'Help an Android phone running MindLoca run models too big for '
                   'it alone: choose Worker, then scan this device\'s QR code '
                   'from that phone.',
           icon: Icons.hub_outlined,
@@ -162,7 +162,7 @@ class _ClusterViewState extends State<ClusterView> {
       if (s.throttled) ...[
         AppNotice(
           'Android is slowing this worker down (slow cores only), which slows '
-          'the whole cluster. Set PrivateLM\'s battery use to Unrestricted, '
+          'the whole cluster. Set MindLoca\'s battery use to Unrestricted, '
           'then turn Worker off and on.',
           icon: Icons.speed_rounded,
           color: t.orange,
@@ -180,9 +180,9 @@ class _ClusterViewState extends State<ClusterView> {
       ],
       AppCard(padding: const EdgeInsets.fromLTRB(16, 24, 16, 20), child: body),
       SectionFootnote(ClusterService.workerStopsWithApp
-          ? 'Keep this device plugged in, on the same Wi-Fi, with PrivateLM open: '
-              'iOS pauses apps in the background. Close PrivateLM to stop sharing.'
-          : 'Keep this phone plugged in and on the same Wi-Fi, with PrivateLM '
+          ? 'Keep this device plugged in, on the same Wi-Fi, with MindLoca open: '
+              'iOS pauses apps in the background. Close MindLoca to stop sharing.'
+          : 'Keep this phone plugged in and on the same Wi-Fi, with MindLoca '
               'open: the screen stays on while sharing, because Android slows '
               'background work. Set Phone cluster to Off to stop.'),
     ];

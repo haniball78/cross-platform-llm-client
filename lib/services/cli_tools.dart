@@ -18,6 +18,8 @@
 /// for running it — never a chat tool that would pretend to drive it.
 library;
 
+import 'dart:convert';
+
 import 'guest_tools.dart';
 
 /// Argument handling and result parsing for the opencode / Claude
@@ -281,6 +283,74 @@ class CliTools {
         'echo \$? > $agyInstallDonePath',
       ];
 
+  /// The model opencode uses for small jobs (session titles):
+  /// pinned to its own free hosted model. Left unset, opencode
+  /// 1.19.6 defaults the title job to a paid model
+  /// (gpt-5.4-nano) and every title fails on a $0 balance —
+  /// sessions stay "New session" (device-proven 2026-12-11).
+  static const String opencodeSmallModel = defaultOpencodeModel;
+
+  /// Merges `"small_model": [opencodeSmallModel]` into an existing
+  /// guest opencode config ([existing] is the raw file text, null
+  /// when the file is absent). Pure: no IO, no logging.
+  ///
+  /// Returns the merged JSON text, or null when nothing should be
+  /// written: the key is already set (a user edit wins — never
+  /// clobbered), or the existing text is not a JSON object (a
+  /// hand-edited jsonc with comments must not be destroyed by a
+  /// rewrite that would strip them). An absent or empty file
+  /// yields a fresh config carrying only the small_model key;
+  /// every other existing key is preserved as-is.
+  static String? mergeOpencodeSmallModel(String? existing) {
+    final trimmed = existing?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      return '${jsonEncode({'small_model': opencodeSmallModel})}\n';
+    }
+    Object? decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! Map<String, dynamic>) return null;
+    if (decoded.containsKey('small_model')) return null;
+    decoded['small_model'] = opencodeSmallModel;
+    return '${jsonEncode(decoded)}\n';
+  }
+
+  /// Guest command that applies [mergeOpencodeSmallModel] in place
+  /// to the opencode config the guest user actually reads
+  /// ($HOME/.config/opencode/opencode.jsonc, or opencode.json when
+  /// only that exists). The merge itself runs in python3 (present
+  /// in the guest) with the same rules as the Dart function:
+  /// add the key only when absent, preserve every other key,
+  /// leave a non-JSON file untouched. Best-effort by design —
+  /// the caller ignores the result; a missing python3 or an
+  /// unwritable config must never fail an install or a page open.
+  /// Carries no key and no secret of any kind.
+  static String buildOpencodeConfigEnsureCommand() => 'python3 - <<\'PYEOF\'\n'
+      'import json, os\n'
+      'base = os.path.expanduser("~/.config/opencode")\n'
+      'path = os.path.join(base, "opencode.jsonc")\n'
+      'alt = os.path.join(base, "opencode.json")\n'
+      'if not os.path.exists(path) and os.path.exists(alt):\n'
+      '    path = alt\n'
+      'cfg = {}\n'
+      'if os.path.exists(path):\n'
+      '    try:\n'
+      '        with open(path) as f:\n'
+      '            cfg = json.load(f)\n'
+      '    except Exception:\n'
+      '        raise SystemExit(0)\n'
+      '    if not isinstance(cfg, dict) or "small_model" in cfg:\n'
+      '        raise SystemExit(0)\n'
+      'cfg["small_model"] = "$opencodeSmallModel"\n'
+      'os.makedirs(base, exist_ok=True)\n'
+      'with open(path, "w") as f:\n'
+      '    json.dump(cfg, f)\n'
+      '    f.write("\\n")\n'
+      'PYEOF';
+
   /// The Groq model opencode runs with when the user has picked one
   /// in Settings → Models (matches SettingsController.groqModel).
   /// It is only a fallback inside a Groq run — never the default
@@ -373,8 +443,7 @@ class CliTools {
   /// Builds the guest bash command for `claude -p <task>
   /// --output-format json` with [key] as an env var for this
   /// command only.
-  static String buildClaudeCommand(String task, String key) =>
-      _buildCommand(
+  static String buildClaudeCommand(String task, String key) => _buildCommand(
         binary: claudeBinary,
         envVar: anthropicEnvVar,
         key: key,
@@ -440,9 +509,7 @@ class CliTools {
   }) {
     final parsed = parseGuestResult(raw);
     final output = parsed.output;
-    if (output
-        .split('\n')
-        .any((line) => line.trim() == notInstalledMarker)) {
+    if (output.split('\n').any((line) => line.trim() == notInstalledMarker)) {
       return notInstalledMessage(tool, binary);
     }
     if (parsed.exitCode != 0) {

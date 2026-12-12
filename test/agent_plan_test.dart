@@ -152,7 +152,7 @@ void main() {
       // carries neither 'failed' nor 'error:', so it slipped past.
       expect(
           AgentPlan.looksFailed(
-              'Accessibility service is not enabled. Enable PrivateLM in Settings → Accessibility first.'),
+              'Accessibility service is not enabled. Enable MindLoca in Settings → Accessibility first.'),
           isTrue);
       expect(
           AgentPlan.looksFailed(

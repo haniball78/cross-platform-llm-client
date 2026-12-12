@@ -430,7 +430,7 @@ class SettingsView extends GetView<SettingsController> {
                   child: Image.asset('assets/icons/appicon.png',
                       width: 32, height: 32),
                 ),
-                title: 'PrivateLM',
+                title: 'MindLoca',
                 subtitle: controller.appVersion.value.isEmpty
                     ? 'by orailnoor & techjarves'
                     : 'Version ${controller.appVersion.value} · by orailnoor & techjarves',
@@ -1336,7 +1336,7 @@ class SettingsView extends GetView<SettingsController> {
           await overlay.requestOverlayPermission();
           if (!overlay.canDrawOverlays.value && context.mounted) {
             showToast('Overlay not granted',
-                'Allow "Display over other apps" for PrivateLM, then try again.',
+                'Allow "Display over other apps" for MindLoca, then try again.',
                 tone: ToastTone.warning);
           }
         },
@@ -1344,7 +1344,7 @@ class SettingsView extends GetView<SettingsController> {
       AppRow(
         icon: Icons.bubble_chart_outlined,
         title: 'Floating bubble',
-        subtitle: 'Tap the bubble to open PrivateLM, long-press to hide it',
+        subtitle: 'Tap the bubble to open MindLoca, long-press to hide it',
         trailing: Switch(
           value: overlay.isBubbleRunning.value,
           onChanged: (on) async {
@@ -1378,7 +1378,7 @@ class SettingsView extends GetView<SettingsController> {
       AppRow(
         icon: Icons.accessibility_new_rounded,
         title: 'Accessibility',
-        subtitle: 'Enable PrivateLM in system Accessibility settings',
+        subtitle: 'Enable MindLoca in system Accessibility settings',
         chevron: true,
         onTap: () => overlay.openAccessibilitySettings(),
       ),
@@ -1386,7 +1386,7 @@ class SettingsView extends GetView<SettingsController> {
         icon: Icons.battery_charging_full_rounded,
         title: 'Battery unrestricted',
         subtitle:
-            'Stops Samsung moving PrivateLM to slow cores in the background',
+            'Stops Samsung moving MindLoca to slow cores in the background',
         chevron: true,
         onTap: () async {
           try {

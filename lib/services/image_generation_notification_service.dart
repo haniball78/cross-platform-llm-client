@@ -49,7 +49,7 @@ class ImageGenerationNotificationService {
         autoStartOnBoot: false,
         isForegroundMode: true,
         notificationChannelId: _channelId,
-        initialNotificationTitle: 'PrivateLM running',
+        initialNotificationTitle: 'MindLoca running',
         initialNotificationContent:
             'Working in the background — you can leave the app.',
         foregroundServiceNotificationId: _foregroundNotificationId,
@@ -154,7 +154,7 @@ class ImageGenerationNotificationService {
     await _notifications.show(
       _progressNotificationId,
       'Image generation failed',
-      'Open PrivateLM to check the error and try again.',
+      'Open MindLoca to check the error and try again.',
       const NotificationDetails(
         android: AndroidNotificationDetails(
           _channelId,

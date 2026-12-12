@@ -13,31 +13,31 @@ import 'terminal_view.dart';
 import '../core/haptics.dart';
 import '../core/ui.dart';
 
+const _homeTabs = [
+  _NavItem(
+      icon: Icons.chat_bubble_outline_rounded,
+      activeIcon: Icons.chat_bubble_rounded,
+      label: 'Chat'),
+  _NavItem(
+      icon: Icons.layers_outlined,
+      activeIcon: Icons.layers_rounded,
+      label: 'Models'),
+  _NavItem(
+      icon: Icons.terminal_outlined,
+      activeIcon: Icons.terminal_rounded,
+      label: 'Terminal'),
+  _NavItem(
+      icon: Icons.lan_outlined,
+      activeIcon: Icons.lan_rounded,
+      label: 'Server'),
+  _NavItem(
+      icon: Icons.settings_outlined,
+      activeIcon: Icons.settings,
+      label: 'Settings'),
+];
+
 class HomeView extends GetView<HomeController> {
   const HomeView({super.key});
-
-  static const _tabs = [
-    _NavItem(
-        icon: Icons.chat_bubble_outline_rounded,
-        activeIcon: Icons.chat_bubble_rounded,
-        label: 'Chat'),
-    _NavItem(
-        icon: Icons.layers_outlined,
-        activeIcon: Icons.layers_rounded,
-        label: 'Models'),
-    _NavItem(
-        icon: Icons.terminal_outlined,
-        activeIcon: Icons.terminal_rounded,
-        label: 'Terminal'),
-    _NavItem(
-        icon: Icons.lan_outlined,
-        activeIcon: Icons.lan_rounded,
-        label: 'Server'),
-    _NavItem(
-        icon: Icons.settings_outlined,
-        activeIcon: Icons.settings,
-        label: 'Settings'),
-  ];
 
   bool get _isWide {
     // Force bottom navbar for all layouts per user request
@@ -86,91 +86,19 @@ class HomeView extends GetView<HomeController> {
           }),
           bottomNavigationBar: showFirstRun
               ? null
-              : (_isWide ? null : _buildBottomNav(context, isDark)),
+              : (_isWide
+                  ? null
+                  : HomeBottomNav(
+                      current: controller.currentTab.value,
+                      onTap: (i) {
+                        if (controller.currentTab.value != i) {
+                          Haptics.selectionClick();
+                        }
+                        controller.changeTab(i);
+                      },
+                    )),
         );
     });
-  }
-
-  Widget _buildBottomNav(BuildContext context, bool isDark) {
-    final t = AppTokens.of(context);
-    final accent = t.accent;
-    final muted = t.muted;
-    final current = controller.currentTab.value;
-    return Container(
-      decoration: BoxDecoration(
-        color: t.surface,
-        border: Border(top: BorderSide(color: t.hairline, width: 0.5)),
-        boxShadow: isDark
-            ? null
-            : [
-                BoxShadow(
-                    color: t.shadow,
-                    blurRadius: 24,
-                    offset: const Offset(0, -6)),
-              ],
-      ),
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: 66,
-          child: Row(children: [
-            for (var i = 0; i < _tabs.length; i++)
-              Expanded(
-                child: Semantics(
-                  selected: current == i,
-                  button: true,
-                  label: _tabs[i].label,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      if (current != i) Haptics.selectionClick();
-                      controller.changeTab(i);
-                    },
-                    child: Center(
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOutCubic,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 18, vertical: 7),
-                        decoration: BoxDecoration(
-                          color: current == i
-                              ? t.accentSoft
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 160),
-                          child: Icon(
-                            current == i ? _tabs[i].activeIcon : _tabs[i].icon,
-                            key: ValueKey(current == i),
-                            size: 24,
-                            color: current == i ? accent : muted,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(_tabs[i].label,
-                            style: GoogleFonts.inter(
-                                fontSize: 11,
-                                letterSpacing: 0.1,
-                                fontWeight: current == i
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
-                                color: current == i ? accent : muted)),
-                      ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ]),
-        ),
-      ),
-    );
   }
 
   Widget _buildSidebar(BuildContext context, bool isDark) {
@@ -191,9 +119,9 @@ class HomeView extends GetView<HomeController> {
         Expanded(child: Obx(() {
           final current = controller.currentTab.value;
           return ListView.builder(
-            itemCount: _tabs.length,
+            itemCount: _homeTabs.length,
             itemBuilder: (_, i) {
-              final tab = _tabs[i];
+              final tab = _homeTabs[i];
               final sel = current == i;
               return Padding(
                 padding:
@@ -230,6 +158,109 @@ class HomeView extends GetView<HomeController> {
         })),
         const SizedBox(height: 16),
       ]),
+    );
+  }
+}
+
+/// The bottom navigation bar: five tabs, the active one inside an
+/// accent-soft pill. Extracted from [HomeView] so the overflow
+/// regression test can pump it alone at phone width.
+///
+/// The pill's horizontal padding is 11, not the roomier 18 the
+/// elegance pass shipped: at phone width a tab is ~82dp, and
+/// 18+18 left ~46dp for the label — "Terminal"/"Settings" at
+/// 11pt wrapped, clipping the text and overflowing the bar's
+/// 66dp height by 5px (device-proven 2026-12-12). The label is
+/// also single-line inside a scale-down [FittedBox], so a larger
+/// system text scale shrinks it instead of wrapping or clipping.
+class HomeBottomNav extends StatelessWidget {
+  final int current;
+  final ValueChanged<int> onTap;
+  const HomeBottomNav({super.key, required this.current, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTokens.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      decoration: BoxDecoration(
+        color: t.surface,
+        border: Border(top: BorderSide(color: t.hairline, width: 0.5)),
+        boxShadow: isDark
+            ? null
+            : [
+                BoxShadow(
+                    color: t.shadow,
+                    blurRadius: 24,
+                    offset: const Offset(0, -6)),
+              ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 66,
+          child: Row(children: [
+            for (var i = 0; i < _homeTabs.length; i++)
+              Expanded(
+                child: Semantics(
+                  selected: current == i,
+                  button: true,
+                  label: _homeTabs[i].label,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => onTap(i),
+                    child: Center(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 11, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: current == i
+                              ? t.accentSoft
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 160),
+                              child: Icon(
+                                current == i
+                                    ? _homeTabs[i].activeIcon
+                                    : _homeTabs[i].icon,
+                                key: ValueKey(current == i),
+                                size: 24,
+                                color: current == i ? t.accent : t.muted,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(_homeTabs[i].label,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: GoogleFonts.inter(
+                                      fontSize: 11,
+                                      letterSpacing: 0.1,
+                                      fontWeight: current == i
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                      color:
+                                          current == i ? t.accent : t.muted)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ]),
+        ),
+      ),
     );
   }
 }

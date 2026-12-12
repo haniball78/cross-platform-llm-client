@@ -146,7 +146,7 @@ class ClusterService extends GetxService {
     if (next == role) return;
     if (next != ClusterRole.worker && role == ClusterRole.worker) {
       if (workerStopsWithApp) {
-        showToast('Still sharing', 'Close PrivateLM to stop sharing this device.');
+        showToast('Still sharing', 'Close MindLoca to stop sharing this device.');
         return;
       }
       await stopWorker();
@@ -242,7 +242,7 @@ class ClusterService extends GetxService {
     final host = params['host'];
     final port = int.tryParse(params['port'] ?? '');
     if (uri == null || uri.scheme != _qrScheme || host == null || port == null) {
-      return 'That isn\'t a PrivateLM worker code';
+      return 'That isn\'t a MindLoca worker code';
     }
     return _add(ClusterWorker(
       name: params['name'] ?? host,
