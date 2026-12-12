@@ -76,7 +76,7 @@ class ModelView extends GetView<ModelController> {
               const SectionHeader('CLI tools',
                   padding: EdgeInsets.fromLTRB(4, 20, 4, 8)),
               AppGroup(
-                dividerIndent: 60,
+                dividerIndent: 68,
                 children: [
                   AppRow(
                     icon: Icons.terminal_rounded,
@@ -165,7 +165,7 @@ class ModelView extends GetView<ModelController> {
       context,
       title: 'Import model',
       subtitle: 'Add .gguf, .litertlm or .safetensors files from your phone.',
-      builder: (ctx) => AppGroup(dividerIndent: 60, children: [
+      builder: (ctx) => AppGroup(dividerIndent: 68, children: [
         AppRow(
           icon: Icons.insert_drive_file_outlined,
           title: 'Import file',
@@ -782,7 +782,7 @@ class ModelView extends GetView<ModelController> {
             ),
             const SizedBox(height: 20),
             AppGroup(
-              dividerIndent: 60,
+              dividerIndent: 68,
               children: [
                 if (!isCustom)
                   AppRow(
@@ -2016,7 +2016,7 @@ class ModelView extends GetView<ModelController> {
             ],
             if (actions.isNotEmpty) ...[
               const SizedBox(height: 18),
-              AppGroup(dividerIndent: 60, children: [
+              AppGroup(dividerIndent: 68, children: [
                 for (final (icon, label, destructive, onTap) in actions)
                   AppRow(
                     icon: icon,

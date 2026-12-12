@@ -242,7 +242,7 @@ class _CreateToolFormState extends State<_CreateToolForm> {
                 style: t.small.copyWith(fontWeight: FontWeight.w700),
               ),
             ),
-            AppGroup(dividerIndent: 60, children: [
+            AppGroup(dividerIndent: 68, children: [
               for (final tool in grouped[category]!)
                 AppRow(
                   title: tool.name,

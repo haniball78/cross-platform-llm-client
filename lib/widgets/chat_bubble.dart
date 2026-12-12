@@ -11,6 +11,7 @@ import 'image_viewer.dart';
 import 'shared_file_card.dart';
 import 'thought_disclosure.dart';
 import '../core/haptics.dart';
+import '../core/ui.dart';
 
 class ChatBubble extends StatelessWidget {
   final ChatMessage message;
@@ -45,11 +46,12 @@ class ChatBubble extends StatelessWidget {
         context, isDark, thoughtParts, cleanAnswer, sharedFiles);
   }
 
-  // ── User: compact neutral bubble on the right ──
+  // ── User: deep-green accent bubble on the right ──
   Widget _buildUser(BuildContext context, bool isDark, String text) {
+    final t = AppTokens.of(context);
     final maxW = MediaQuery.of(context).size.width * 0.8;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(48, 14, 16, 4),
+      padding: const EdgeInsets.fromLTRB(48, 12, 16, 4),
       child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
         if (message.decodedImageBytes != null)
           Padding(
@@ -60,7 +62,7 @@ class ChatBubble extends StatelessWidget {
                 constraints:
                     BoxConstraints(maxWidth: maxW * 0.7, maxHeight: 260),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(18),
                   child: Image.memory(
                     message.decodedImageBytes!,
                     gaplessPlayback: true,
@@ -68,7 +70,7 @@ class ChatBubble extends StatelessWidget {
                     errorBuilder: (_, __, ___) => Container(
                       width: 160,
                       height: 120,
-                      color: _userFill(isDark),
+                      color: t.accent,
                       child: const Center(
                           child: Icon(Icons.broken_image_rounded, size: 24)),
                     ),
@@ -95,10 +97,16 @@ class ChatBubble extends StatelessWidget {
         if (text.trim().isNotEmpty)
           Container(
             constraints: BoxConstraints(maxWidth: maxW),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
             decoration: BoxDecoration(
-              color: _userFill(isDark),
-              borderRadius: BorderRadius.circular(20),
+              color: t.accent,
+              // One corner smaller — a quiet tail-less asymmetry.
+              borderRadius: const BorderRadius.only(
+                topLeft: Radius.circular(22),
+                topRight: Radius.circular(22),
+                bottomLeft: Radius.circular(22),
+                bottomRight: Radius.circular(6),
+              ),
             ),
             child: SelectableText(
               text,
@@ -106,7 +114,7 @@ class ChatBubble extends StatelessWidget {
                 fontSize: 15.5,
                 height: 1.45,
                 letterSpacing: -0.1,
-                color: Theme.of(context).colorScheme.onSurface,
+                color: t.onAccent,
               ),
             ),
           ),
@@ -114,7 +122,7 @@ class ChatBubble extends StatelessWidget {
     );
   }
 
-  // ── Assistant: full-width text, no bubble, quiet actions underneath ──
+  // ── Assistant: white card, quiet actions underneath ──
   Widget _buildAssistant(BuildContext context, bool isDark,
       ThoughtParts thoughtParts, String answerContent,
       [List<SharedFileInfo> sharedFiles = const []]) {
@@ -128,35 +136,62 @@ class ChatBubble extends StatelessWidget {
     // Phase 5: a plan/step progress line renders as a task card, not
     // raw text. Anything else renders exactly as before.
     final agentCard = parseAgentCard(answerContent);
+    final t = AppTokens.of(context);
+    final hasContent = thoughtParts.hasThought ||
+        agentCard != null ||
+        answerContent.isNotEmpty ||
+        sharedFiles.isNotEmpty ||
+        message.fileName != null;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
+      padding: const EdgeInsets.fromLTRB(16, 8, 56, 4),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        if (thoughtParts.hasThought)
-          ThoughtDisclosure(
-            thought: thoughtParts.thought,
-            durationSeconds: message.thoughtDurationSeconds,
-            styleSheet: _thoughtMarkdownStyle(context),
+        if (hasContent)
+          Container(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+            decoration: BoxDecoration(
+              color: t.surface,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: t.hairline, width: 0.5),
+              boxShadow: t.isDark
+                  ? null
+                  : [
+                      BoxShadow(
+                          color: t.shadow,
+                          blurRadius: 22,
+                          offset: const Offset(0, 8)),
+                    ],
+            ),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (thoughtParts.hasThought)
+                    ThoughtDisclosure(
+                      thought: thoughtParts.thought,
+                      durationSeconds: message.thoughtDurationSeconds,
+                      styleSheet: _thoughtMarkdownStyle(context),
+                    ),
+                  if (agentCard != null)
+                    _AgentCard(data: agentCard, isDark: isDark)
+                  else if (answerContent.isNotEmpty)
+                    MarkdownBody(
+                      data: answerContent,
+                      selectable: true,
+                      styleSheet: answerStyle(context),
+                    ),
+                  for (final file in sharedFiles) SharedFileCard(file: file),
+                  if (message.fileName != null) ...[
+                    const SizedBox(height: 10),
+                    AttachmentPreview(
+                      fileName: message.fileName!,
+                      fileType: message.fileType,
+                      fileSize: message.fileSize,
+                      imageBase64: message.imageBase64,
+                      imagePath: message.imagePath,
+                      compact: true,
+                    ),
+                  ],
+                ]),
           ),
-        if (agentCard != null)
-          _AgentCard(data: agentCard, isDark: isDark)
-        else if (answerContent.isNotEmpty)
-          MarkdownBody(
-            data: answerContent,
-            selectable: true,
-            styleSheet: answerStyle(context),
-          ),
-        for (final file in sharedFiles) SharedFileCard(file: file),
-        if (message.fileName != null) ...[
-          const SizedBox(height: 10),
-          AttachmentPreview(
-            fileName: message.fileName!,
-            fileType: message.fileType,
-            fileSize: message.fileSize,
-            imageBase64: message.imageBase64,
-            imagePath: message.imagePath,
-            compact: true,
-          ),
-        ],
         const SizedBox(height: 4),
         // Nudge left so the copy glyph lines up with the text edge.
         Transform.translate(
@@ -177,9 +212,6 @@ class ChatBubble extends StatelessWidget {
     );
   }
 
-  static Color _userFill(bool isDark) =>
-      isDark ? const Color(0xFF1E1E21) : const Color(0xFFF0F0F2);
-
   /// Answer text style — shared with the streaming reply so text doesn't
   /// shift when generation finishes.
   static MarkdownStyleSheet answerStyle(BuildContext context) {
@@ -189,7 +221,7 @@ class ChatBubble extends StatelessWidget {
     final base = GoogleFonts.inter(
         fontSize: 15.5, color: color, height: 1.6, letterSpacing: -0.1);
     final codeBlockBg =
-        isDark ? const Color(0xFF161618) : const Color(0xFFF3F3F5);
+        isDark ? const Color(0xFF141916) : const Color(0xFFF1EDE2);
 
     return MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
       p: base,
@@ -203,7 +235,7 @@ class ChatBubble extends StatelessWidget {
       ),
       codeblockDecoration: BoxDecoration(
         color: codeBlockBg,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(
             color: isDark
                 ? Colors.white.withValues(alpha: 0.07)
@@ -272,7 +304,7 @@ class ChatBubble extends StatelessWidget {
 
   Widget _buildGeneratedImageCard(BuildContext context, bool isDark) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 6),
+      padding: const EdgeInsets.fromLTRB(16, 8, 56, 6),
       child: Align(
         alignment: Alignment.centerLeft,
         child: GestureDetector(
@@ -282,7 +314,7 @@ class ChatBubble extends StatelessWidget {
               maxWidth: MediaQuery.of(context).size.width * 0.82,
             ),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(20),
+              borderRadius: BorderRadius.circular(24),
               border: Border.all(
                 color: isDark
                     ? Colors.white.withValues(alpha: 0.08)
@@ -291,7 +323,7 @@ class ChatBubble extends StatelessWidget {
               ),
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(19),
+              borderRadius: BorderRadius.circular(23),
               child: Stack(
                 children: [
                   Image.memory(
@@ -375,24 +407,28 @@ class _AgentCard extends StatelessWidget {
 
   Widget _planCard(BuildContext context) {
     final steps = data.steps;
+    final t = AppTokens.of(context);
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1B211D) : const Color(0xFFFFFFFF),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.06),
-        ),
+        // Inset fill inside the white answer card.
+        color: t.fill,
+        borderRadius: BorderRadius.circular(18),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            const Icon(Icons.list_alt_rounded,
-                size: 16, color: Color(0xFFAF52DE)),
-            const SizedBox(width: 8),
+            Container(
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(
+                color: t.accentSoft,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(Icons.list_alt_rounded, size: 16, color: t.accent),
+            ),
+            const SizedBox(width: 10),
             Text(
               'Plan',
               style: GoogleFonts.inter(
@@ -410,10 +446,10 @@ class _AgentCard extends StatelessWidget {
               ),
             ),
           ]),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           for (var i = 0; i < steps.length; i++)
             Padding(
-              padding: const EdgeInsets.only(top: 3),
+              padding: const EdgeInsets.only(top: 5),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -467,7 +503,7 @@ class _AgentCard extends StatelessWidget {
         ),
       AgentCardKind.plan => (
           Icons.list_alt_rounded,
-          const Color(0xFFAF52DE),
+          AppTokens.of(context).accent,
           'Plan',
         ),
     };

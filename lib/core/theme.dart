@@ -24,6 +24,9 @@ class AppTheme {
     final textMuted =
         isDark ? const Color(0xFFA9B0A4) : const Color(0xFF6B7268);
     final accent = isDark ? AppColors.primaryDim : AppColors.primary;
+    // Mirrors AppTokens.accentSoft (ui.dart) for theme-level widgets.
+    final accentSoft =
+        isDark ? const Color(0xFF22362B) : const Color(0xFFE0EBE2);
     final separator = isDark
         ? const Color(0xFFEDEBE4).withValues(alpha: 0.08)
         : const Color(0xFF1A1F1C).withValues(alpha: 0.08);
@@ -77,7 +80,7 @@ class AppTheme {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(26),
           side: BorderSide(color: separator, width: 0.5),
         ),
       ),
@@ -102,15 +105,15 @@ class AppTheme {
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(18),
           borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(18),
           borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(18),
           borderSide: BorderSide(color: accent, width: 1),
         ),
         hintStyle: GoogleFonts.inter(color: textMuted, fontSize: 15),
@@ -125,7 +128,7 @@ class AppTheme {
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
           shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
           textStyle:
               GoogleFonts.inter(fontSize: 15, fontWeight: FontWeight.w600),
         ),
@@ -137,7 +140,7 @@ class AppTheme {
           side: BorderSide(color: separator),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
           textStyle:
               GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w500),
         ),
@@ -158,7 +161,7 @@ class AppTheme {
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
           textStyle:
               GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w600),
         ),
@@ -192,11 +195,18 @@ class AppTheme {
       ),
 
       // ── Chips ──
+      // Label colours are explicit: a colourless labelStyle inherits
+      // the ambient text style, which rendered white-on-white in the
+      // skill editor. Unselected = text on surface; selected =
+      // accent text on the accentSoft tint.
       chipTheme: ChipThemeData(
         backgroundColor: surface,
-        selectedColor: (accent).withValues(alpha: 0.14),
-        labelStyle:
-            GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w500),
+        selectedColor: accentSoft,
+        checkmarkColor: accent,
+        labelStyle: GoogleFonts.inter(
+            fontSize: 13, fontWeight: FontWeight.w500, color: textPrimary),
+        secondaryLabelStyle: GoogleFonts.inter(
+            fontSize: 13, fontWeight: FontWeight.w600, color: accent),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
         side: BorderSide(color: separator),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -217,7 +227,7 @@ class AppTheme {
           }),
           side: WidgetStateProperty.all(BorderSide(color: separator)),
           shape: WidgetStateProperty.all(
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(999))),
           textStyle: WidgetStateProperty.all(
               GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w500)),
         ),
@@ -228,7 +238,7 @@ class AppTheme {
       dialogTheme: DialogThemeData(
         backgroundColor:
             isDark ? const Color(0xFF242C26) : const Color(0xFFFBF9F4),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
         titleTextStyle: GoogleFonts.inter(
             fontSize: 17, fontWeight: FontWeight.w600, color: textPrimary),
       ),
@@ -242,7 +252,7 @@ class AppTheme {
         backgroundColor: accent,
         foregroundColor: Colors.white,
         elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       ),
       listTileTheme: ListTileThemeData(
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
@@ -264,7 +274,7 @@ class AppTheme {
       snackBarTheme: SnackBarThemeData(
         backgroundColor: const Color(0xFF1E2A22),
         contentTextStyle: GoogleFonts.inter(fontSize: 14, color: Colors.white),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         behavior: SnackBarBehavior.floating,
       ),
     );

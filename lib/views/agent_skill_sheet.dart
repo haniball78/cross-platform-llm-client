@@ -332,7 +332,7 @@ class _CreateAgentSkillFormState extends State<_CreateAgentSkillForm> {
         ),
         if (_suggestion != null) ...[
           const SizedBox(height: 8),
-          AppGroup(dividerIndent: 60, children: [
+          AppGroup(dividerIndent: 68, children: [
             AppRow(
               key: const Key('skill_classify_suggestion'),
               icon: Icons.auto_awesome_rounded,
@@ -432,7 +432,7 @@ class _CreateAgentSkillFormState extends State<_CreateAgentSkillForm> {
                 style: t.small.copyWith(fontWeight: FontWeight.w700),
               ),
             ),
-            AppGroup(dividerIndent: 60, children: [
+            AppGroup(dividerIndent: 68, children: [
               for (final tool in grouped[category]!)
                 AppRow(
                   title: tool.name,

@@ -36,8 +36,6 @@ import '../core/haptics.dart';
 // ── Soft Calm color helpers (bone + deep green) ──
 Color _accent(BuildContext c) => AppTokens.of(c).accent;
 
-Color _aiBubble(BuildContext c) => AppTokens.of(c).surface;
-
 Color _sep(BuildContext c) => AppTokens.of(c).hairline;
 
 String _prettyModelName(String n) => n.replaceAll(
@@ -1401,42 +1399,64 @@ class ChatView extends GetView<ChatController> {
     final answer = parts.answer.trimLeft();
     final hasText = parts.hasThought || _hasPrintable(answer);
 
-    // Matches ChatBubble's assistant layout: full-width text, no bubble.
+    // Matches ChatBubble's assistant layout: the same white card, so
+    // text does not jump when generation finishes.
+    final t = AppTokens.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
+      padding: const EdgeInsets.fromLTRB(16, 8, 56, 4),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        if (isImageGen)
-          Container(
-            constraints: BoxConstraints(
-                maxWidth: MediaQuery.of(context).size.width * 0.82),
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: _aiBubble(context),
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: _ImageGenIndicator(controller: controller, isDark: isDark),
-          )
-        else if (!hasText)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: _typingHint(context, isDark, attachmentType: attType),
-          )
-        else ...[
-          if (parts.hasThought)
-            ThoughtDisclosure(
-                thought: parts.thought,
-                isThinking: parts.isThinking,
-                styleSheet: _thoughtMd(context, isDark)),
-          if (_hasPrintable(answer))
-            Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Expanded(
-                  child: MarkdownBody(
-                      data: answer,
-                      selectable: true,
-                      styleSheet: _streamMd(context, isDark))),
-              _BlinkingCursor(color: Theme.of(context).hintColor),
-            ]),
-        ],
+        Container(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+          decoration: BoxDecoration(
+            color: t.surface,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: t.hairline, width: 0.5),
+            boxShadow: t.isDark
+                ? null
+                : [
+                    BoxShadow(
+                        color: t.shadow,
+                        blurRadius: 22,
+                        offset: const Offset(0, 8)),
+                  ],
+          ),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (isImageGen)
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: t.fill,
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: _ImageGenIndicator(
+                        controller: controller, isDark: isDark),
+                  )
+                else if (!hasText)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child:
+                        _typingHint(context, isDark, attachmentType: attType),
+                  )
+                else ...[
+                  if (parts.hasThought)
+                    ThoughtDisclosure(
+                        thought: parts.thought,
+                        isThinking: parts.isThinking,
+                        styleSheet: _thoughtMd(context, isDark)),
+                  if (_hasPrintable(answer))
+                    Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                      Expanded(
+                          child: MarkdownBody(
+                              data: answer,
+                              selectable: true,
+                              styleSheet: _streamMd(context, isDark))),
+                      _BlinkingCursor(color: Theme.of(context).hintColor),
+                    ]),
+                ],
+              ]),
+        ),
         if (hasText && !isImageGen)
           Obx(() {
             final inf = Get.find<InferenceService>();
@@ -1818,10 +1838,10 @@ class ChatView extends GetView<ChatController> {
             }),
             // Composer: one rounded surface holding the field and its actions.
             Container(
-                padding: const EdgeInsets.all(6),
+                padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
                   color: AppTokens.of(context).surface,
-                  borderRadius: BorderRadius.circular(28),
+                  borderRadius: BorderRadius.circular(32),
                   border: Border.all(
                       color: AppTokens.of(context).hairline, width: 0.5),
                   boxShadow: isDark
@@ -1829,8 +1849,8 @@ class ChatView extends GetView<ChatController> {
                       : [
                           BoxShadow(
                               color: AppTokens.of(context).shadow,
-                              blurRadius: 20,
-                              offset: const Offset(0, 8)),
+                              blurRadius: 26,
+                              offset: const Offset(0, 10)),
                         ],
                 ),
                 child:
@@ -2045,9 +2065,9 @@ class ChatView extends GetView<ChatController> {
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 200),
                         curve: Curves.easeInOut,
-                        margin: const EdgeInsets.symmetric(vertical: 3),
-                        width: 34,
-                        height: 34,
+                        margin: const EdgeInsets.symmetric(vertical: 1),
+                        width: 38,
+                        height: 38,
                         decoration: BoxDecoration(
                             color: bgColor, shape: BoxShape.circle),
                         child: AnimatedSwitcher(

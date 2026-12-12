@@ -32,7 +32,7 @@ class AgentSkillsPage extends StatelessWidget {
       body: ListView(
         padding: kPagePadding,
         children: [
-          AppGroup(dividerIndent: 60, children: [
+          AppGroup(dividerIndent: 68, children: [
             AppRow(
               key: const Key('create_skill_row'),
               icon: Icons.add_rounded,
@@ -63,15 +63,18 @@ class AgentSkillsPage extends StatelessWidget {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final category in AgentSkillCategory.values) ...[
-                    SectionHeader(
-                        '${category.labelAr} · ${category.label}',
-                        padding: const EdgeInsets.fromLTRB(4, 8, 4, 8)),
-                    AppGroup(dividerIndent: 60, children: [
-                      for (final skill in byCategory[category]!)
-                        _AgentSkillRow(skill: skill, allSkills: skills),
-                    ]),
-                  ],
+                  // Empty categories show no header at all — a section
+                  // label over nothing reads as a broken list.
+                  for (final category in AgentSkillCategory.values)
+                    if (byCategory[category]!.isNotEmpty) ...[
+                      SectionHeader(
+                          '${category.labelAr} · ${category.label}',
+                          padding: const EdgeInsets.fromLTRB(4, 8, 4, 8)),
+                      AppGroup(dividerIndent: 68, children: [
+                        for (final skill in byCategory[category]!)
+                          _AgentSkillRow(skill: skill, allSkills: skills),
+                      ]),
+                    ],
                 ],
               );
             }),
@@ -120,21 +123,31 @@ class _AgentSkillRow extends StatelessWidget {
         .saveAgentSkill(skill.copyWith(enabled: !skill.enabled));
   }
 
-  /// Moves this skill one step in the page order by swapping
-  /// [AgentSkill.sortOrder] with the neighbour in that direction.
-  /// The first skill cannot move up, the last cannot move down.
+  /// Moves this skill one step within its category group — the
+  /// order the page actually displays. Swapping with the global
+  /// neighbour (usually another category) wrote storage without
+  /// changing anything on screen. The group's existing sortOrder
+  /// values are redistributed in the new order, so the display
+  /// changes exactly as tapped and the global value set is kept.
   Future<void> _move(int direction) async {
     if (!Get.isRegistered<HiveService>()) return;
     final hive = Get.find<HiveService>();
-    final ordered = hive.getAgentSkills();
-    final index = ordered.indexWhere((s) => s.id == skill.id);
+    final group = [
+      for (final s in hive.getAgentSkills())
+        if (s.category == skill.category) s,
+    ];
+    final index = group.indexWhere((s) => s.id == skill.id);
     final other = index + direction;
-    if (index < 0 || other < 0 || other >= ordered.length) return;
-    final neighbour = ordered[other];
-    await hive.saveAgentSkill(
-        skill.copyWith(sortOrder: neighbour.sortOrder));
-    await hive.saveAgentSkill(
-        neighbour.copyWith(sortOrder: skill.sortOrder));
+    if (index < 0 || other < 0 || other >= group.length) return;
+    final reordered = [...group];
+    reordered.insert(other, reordered.removeAt(index));
+    final values = [for (final s in group) s.sortOrder]..sort();
+    for (var i = 0; i < reordered.length; i++) {
+      if (reordered[i].sortOrder != values[i]) {
+        await hive
+            .saveAgentSkill(reordered[i].copyWith(sortOrder: values[i]));
+      }
+    }
   }
 
   Future<void> _edit(BuildContext context) async {
@@ -162,58 +175,103 @@ class _AgentSkillRow extends StatelessWidget {
     }
   }
 
+  Widget _actionButton(
+    BuildContext context, {
+    required Key key,
+    required IconData icon,
+    required VoidCallback? onPressed,
+  }) {
+    return IconButton(
+      key: key,
+      icon: Icon(icon, size: 20),
+      color: AppTokens.of(context).muted,
+      constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+      padding: EdgeInsets.zero,
+      visualDensity: VisualDensity.compact,
+      onPressed: onPressed,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final ordered = allSkills;
-    final index = ordered.indexWhere((s) => s.id == skill.id);
+    final t = AppTokens.of(context);
+    // Reorder enablement follows the displayed group, not the
+    // global list: a skill alone in its category cannot move.
+    final group = [
+      for (final s in allSkills)
+        if (s.category == skill.category) s,
+    ];
+    final index = group.indexWhere((s) => s.id == skill.id);
     final canMoveUp = index > 0;
-    final canMoveDown = index >= 0 && index < ordered.length - 1;
-    final toggle = Switch(
-      key: Key('skill_switch_${skill.id}'),
-      value: skill.enabled,
-      onChanged: (_) => _toggle(),
-    );
-    final reorder = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IconButton(
-          key: Key('skill_move_up_${skill.id}'),
-          icon: const Icon(Icons.arrow_upward_rounded),
-          onPressed: canMoveUp ? () => _move(-1) : null,
-        ),
-        IconButton(
-          key: Key('skill_move_down_${skill.id}'),
-          icon: const Icon(Icons.arrow_downward_rounded),
-          onPressed: canMoveDown ? () => _move(1) : null,
-        ),
-      ],
-    );
-    return AppRow(
-      icon: _categoryIcon(skill.category),
-      title: skill.name,
-      subtitle: '${skill.description} · ${skill.triggers.length} '
-          'trigger${skill.triggers.length == 1 ? '' : 's'}'
-          '${skill.guestTools.isEmpty ? '' : ' · Guest: ${skill.guestTools.join(', ')}'}',
-      trailing: skill.isBuiltIn
-          ? Row(mainAxisSize: MainAxisSize.min, children: [reorder, toggle])
-          : Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  key: Key('edit_skill_${skill.id}'),
-                  icon: const Icon(Icons.edit_outlined),
-                  onPressed: () => _edit(context),
-                ),
-                IconButton(
-                  key: Key('delete_skill_${skill.id}'),
-                  icon: const Icon(Icons.delete_outline_rounded),
-                  onPressed: () => _delete(context),
-                ),
-                reorder,
-                toggle,
-              ],
-            ),
+    final canMoveDown = index >= 0 && index < group.length - 1;
+    final subtitle = '${skill.description} · ${skill.triggers.length} '
+        'trigger${skill.triggers.length == 1 ? '' : 's'}'
+        '${skill.guestTools.isEmpty ? '' : ' · Guest: ${skill.guestTools.join(', ')}'}';
+    // Two-line row: title + switch, subtitle at full width, actions
+    // underneath. Five trailing controls in one row starved the
+    // text column until custom rows collapsed to one character per
+    // line on device.
+    return InkWell(
       onTap: skill.isBuiltIn ? null : () => _edit(context),
+      splashFactory: NoSplash.splashFactory,
+      highlightColor: t.surfacePressed,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(children: [
+              IconBadge(_categoryIcon(skill.category)),
+              const SizedBox(width: 12),
+              Expanded(child: Text(skill.name, style: t.body)),
+              Switch(
+                key: Key('skill_switch_${skill.id}'),
+                value: skill.enabled,
+                onChanged: (_) => _toggle(),
+              ),
+            ]),
+            Padding(
+              // 36 tile + 12 gap: subtitle aligns under the title.
+              padding: const EdgeInsets.only(left: 48, top: 2),
+              child: Text(subtitle, style: t.caption),
+            ),
+            Padding(
+              // Action glyphs align under the subtitle start.
+              padding: const EdgeInsets.only(left: 28),
+              child: Row(children: [
+                if (!skill.isBuiltIn) ...[
+                  _actionButton(
+                    context,
+                    key: Key('edit_skill_${skill.id}'),
+                    icon: Icons.edit_outlined,
+                    onPressed: () => _edit(context),
+                  ),
+                  _actionButton(
+                    context,
+                    key: Key('delete_skill_${skill.id}'),
+                    icon: Icons.delete_outline_rounded,
+                    onPressed: () => _delete(context),
+                  ),
+                ],
+                const Spacer(),
+                _actionButton(
+                  context,
+                  key: Key('skill_move_up_${skill.id}'),
+                  icon: Icons.arrow_upward_rounded,
+                  onPressed: canMoveUp ? () => _move(-1) : null,
+                ),
+                _actionButton(
+                  context,
+                  key: Key('skill_move_down_${skill.id}'),
+                  icon: Icons.arrow_downward_rounded,
+                  onPressed: canMoveDown ? () => _move(1) : null,
+                ),
+              ]),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

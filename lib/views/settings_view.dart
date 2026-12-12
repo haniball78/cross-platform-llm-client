@@ -113,7 +113,7 @@ class SettingsView extends GetView<SettingsController> {
           children: [
             const SectionHeader('General',
                 padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
-            AppGroup(dividerIndent: 60, children: [
+            AppGroup(dividerIndent: 68, children: [
               _navRow(
                 context,
                 icon: Icons.palette_outlined,
@@ -133,7 +133,7 @@ class SettingsView extends GetView<SettingsController> {
               ),
             ]),
             const SectionHeader('Chat'),
-            AppGroup(dividerIndent: 60, children: [
+            AppGroup(dividerIndent: 68, children: [
               _navRow(
                 context,
                 icon: Icons.memory_rounded,
@@ -169,7 +169,7 @@ class SettingsView extends GetView<SettingsController> {
             ]),
             const SectionHeader('Spaces'),
             if (Get.isRegistered<HiveService>())
-              AppGroup(dividerIndent: 60, children: [
+              AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.workspaces_outline,
                   title: 'Enable spaces',
@@ -206,7 +206,7 @@ class SettingsView extends GetView<SettingsController> {
                 // changes the summary line under a bot's name.
                 hive.toolBundlesVersion.value;
                 final toolBundles = hive.getToolBundles();
-                return AppGroup(dividerIndent: 60, children: [
+                return AppGroup(dividerIndent: 68, children: [
                   for (final bot in hive.getBots())
                     AppRow(
                       icon: bot.isBuiltIn ? _botIcon(bot.icon) : null,
@@ -245,7 +245,7 @@ class SettingsView extends GetView<SettingsController> {
                 final hive = Get.find<HiveService>();
                 hive.toolBundlesVersion.value;
                 hive.agentSkillsVersion.value;
-                return AppGroup(dividerIndent: 60, children: [
+                return AppGroup(dividerIndent: 68, children: [
                   AppRow(
                     icon: Icons.extension_rounded,
                     title: 'Tools',
@@ -268,7 +268,7 @@ class SettingsView extends GetView<SettingsController> {
               }),
             const SectionHeader('Agent memory'),
             if (Get.isRegistered<AgentMemoryService>())
-              AppGroup(dividerIndent: 60, children: [
+              AppGroup(dividerIndent: 68, children: [
                 _buildMemoryToggleRow(context),
                 _navRow(
                   context,
@@ -281,7 +281,7 @@ class SettingsView extends GetView<SettingsController> {
               ]),
             const SectionHeader('Smart planning'),
             if (Get.isRegistered<AgentService>())
-              AppGroup(dividerIndent: 60, children: [
+              AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.checklist_rounded,
                   title: 'التخطيط الذكي',
@@ -306,7 +306,7 @@ class SettingsView extends GetView<SettingsController> {
               ]),
             const SectionHeader('Privacy'),
             if (Get.isRegistered<AgentService>())
-              AppGroup(dividerIndent: 60, children: [
+              AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.privacy_tip_outlined,
                   title: 'الخصوصية',
@@ -326,7 +326,7 @@ class SettingsView extends GetView<SettingsController> {
               ]),
             const SectionHeader('Extra guest tools'),
             if (Get.isRegistered<AgentService>())
-              AppGroup(dividerIndent: 60, children: [
+              AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.download_rounded,
                   title: 'Download & search in the guest',
@@ -348,7 +348,7 @@ class SettingsView extends GetView<SettingsController> {
               ]),
             const SectionHeader('Background tasks'),
             if (Get.isRegistered<BackgroundTaskService>())
-              AppGroup(dividerIndent: 60, children: [
+              AppGroup(dividerIndent: 68, children: [
                 _buildBackgroundToggleRow(context),
                 _navRow(
                   context,
@@ -359,7 +359,7 @@ class SettingsView extends GetView<SettingsController> {
                 ),
               ]),
             const SectionHeader('Performance'),
-            AppGroup(dividerIndent: 60, children: [
+            AppGroup(dividerIndent: 68, children: [
               _navRow(
                 context,
                 icon: Icons.speed_rounded,
@@ -396,11 +396,11 @@ class SettingsView extends GetView<SettingsController> {
                 ),
             ]),
             const SectionHeader('Permissions & background'),
-            AppGroup(dividerIndent: 60, children: [
+            AppGroup(dividerIndent: 68, children: [
               _buildPermissionsGroup(context),
             ]),
             const SectionHeader('About'),
-            AppGroup(dividerIndent: 60, children: [
+            AppGroup(dividerIndent: 68, children: [
               if (showUpdates) _buildUpdatesRow(context),
               _navRow(
                 context,
@@ -530,7 +530,7 @@ class SettingsView extends GetView<SettingsController> {
   }
 
   Widget _buildInferenceGroup(BuildContext context) {
-    return AppGroup(dividerIndent: 60, children: [
+    return AppGroup(dividerIndent: 68, children: [
       AppRow(
         icon: Icons.phone_iphone_rounded,
         title: 'Local (on-device)',
@@ -634,7 +634,7 @@ class SettingsView extends GetView<SettingsController> {
     } else {
       status = 'Not checked yet';
     }
-    return AppGroup(dividerIndent: 60, children: [
+    return AppGroup(dividerIndent: 68, children: [
       AppRow(
         icon: update != null ? Icons.download_rounded : Icons.refresh_rounded,
         title: update != null
@@ -934,7 +934,7 @@ class SettingsView extends GetView<SettingsController> {
       ),
     ];
     final t = AppTokens.of(context);
-    return AppGroup(dividerIndent: 60, children: [
+    return AppGroup(dividerIndent: 68, children: [
       for (final m in modes)
         AppRow(
           icon: m.icon,
@@ -1214,7 +1214,7 @@ class SettingsView extends GetView<SettingsController> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        AppGroup(dividerIndent: 60, children: [
+        AppGroup(dividerIndent: 68, children: [
           // Phase 2: each fact shows its scope and type; the order
           // matches the stored list, so delete-by-index stays aligned.
           for (var i = 0; i < memory.factObjects.length; i++)
@@ -1277,7 +1277,7 @@ class SettingsView extends GetView<SettingsController> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        AppGroup(dividerIndent: 60, children: [
+        AppGroup(dividerIndent: 68, children: [
           for (final job in jobs)
             AppRow(
               icon: Icons.terminal_rounded,

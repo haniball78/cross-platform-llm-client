@@ -171,8 +171,9 @@ void main() {
     await pumpModelView(tester);
     expect(tester.takeException(), isNull);
 
-    // The section header and the row itself.
-    expect(find.text('CLI tools'), findsNWidgets(2));
+    // The caps section header and the row itself.
+    expect(find.text('CLI TOOLS'), findsOneWidget);
+    expect(find.text('CLI tools'), findsOneWidget);
     // The row's trailing summary (no keys saved in this test).
     expect(find.text('0 of 3 keys set'), findsOneWidget);
     // The library renders with the two downloaded models.

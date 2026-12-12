@@ -119,7 +119,7 @@ class _SpacesViewState extends State<SpacesView> {
                 style: t.small,
               ),
               const SizedBox(height: 14),
-              AppGroup(dividerIndent: 60, children: [
+              AppGroup(dividerIndent: 68, children: [
                 for (final template in Space.builtIns)
                   AppRow(
                     icon: _spaceIcon(template.kind),
@@ -148,7 +148,7 @@ class _SpacesViewState extends State<SpacesView> {
         children: [
           const SectionHeader('Spaces',
               padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
-          AppGroup(dividerIndent: 60, children: [
+          AppGroup(dividerIndent: 68, children: [
             for (final space in _spaces)
               AppRow(
                 icon: _spaceIcon(space.kind),
@@ -364,7 +364,7 @@ class _SpaceEditViewState extends State<SpaceEditView> {
             ),
           ),
           const SectionHeader('Cloud'),
-          AppGroup(dividerIndent: 60, children: [
+          AppGroup(dividerIndent: 68, children: [
             AppRow(
               icon: Icons.cloud_off_rounded,
               title: 'Local only',
@@ -394,7 +394,7 @@ class _SpaceEditViewState extends State<SpaceEditView> {
               ),
             ),
           const SectionHeader('Memory'),
-          AppGroup(dividerIndent: 60, children: [
+          AppGroup(dividerIndent: 68, children: [
             AppRow(
               icon: Icons.folder_shared_outlined,
               title: 'Memory scope',
@@ -465,7 +465,7 @@ class _SpaceEditViewState extends State<SpaceEditView> {
               style: t.small,
             ),
           ),
-          AppGroup(dividerIndent: 60, children: [
+          AppGroup(dividerIndent: 68, children: [
             for (final tool in ToolRegistry.all)
               AppRow(
                 title: tool.name,

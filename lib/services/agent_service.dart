@@ -946,6 +946,14 @@ class AgentService extends GetxService {
     // untouched by it; a selected skill that names a tool outside
     // the run's available set changes nothing about that tool.
     final selectedSkills = selectSkillsForTask(lastUserText, _storedAgentSkills);
+    // One honest line per run: which skills loaded, so per-task
+    // selection is provable from app-log.txt after the fact.
+    if (Get.isRegistered<AppLogService>()) {
+      Get.find<AppLogService>().info(selectedSkills.isEmpty
+          ? 'Skills loaded for run: none'
+          : 'Skills loaded for run: '
+              '${selectedSkills.map((s) => s.name).join(', ')}');
+    }
     final skillBlocks =
         selectedSkills.map((s) => s.promptBlock).join('\n\n');
     var promptWithCards = systemPrompt;

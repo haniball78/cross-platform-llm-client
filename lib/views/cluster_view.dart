@@ -216,7 +216,7 @@ class _ClusterViewState extends State<ClusterView> {
           ),
         ])
       else
-        AppGroup(dividerIndent: 60, children: [
+        AppGroup(dividerIndent: 68, children: [
           for (final w in cluster.workers)
             AppRow(
               icon: Icons.smartphone_rounded,
@@ -255,7 +255,7 @@ class _ClusterViewState extends State<ClusterView> {
       ]),
       if (cluster.found.isNotEmpty) ...[
         const SizedBox(height: 12),
-        AppGroup(dividerIndent: 60, children: [
+        AppGroup(dividerIndent: 68, children: [
           for (final w in cluster.found)
             AppRow(
               icon: Icons.smartphone_rounded,

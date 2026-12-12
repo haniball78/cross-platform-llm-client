@@ -46,12 +46,12 @@ class TonalButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: fill,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(999),
       child: InkWell(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(999),
         onTap: onTap,
         child: SizedBox(
-          height: 48,
+          height: 52,
           child: Center(
             child: Text(label,
                 style: GoogleFonts.inter(

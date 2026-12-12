@@ -106,7 +106,7 @@ class _BotToolsFormState extends State<_BotToolsForm> {
                 style: t.small.copyWith(fontWeight: FontWeight.w700),
               ),
             ),
-            AppGroup(dividerIndent: 60, children: [
+            AppGroup(dividerIndent: 68, children: [
               for (final toolBundle in byCategory[category]!)
                 Opacity(
                   // A disabled tool bundle is greyed but still checkable:

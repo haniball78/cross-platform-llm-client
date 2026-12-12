@@ -97,7 +97,7 @@ void main() {
 
     expect(find.text('Create tool bundle'), findsOneWidget);
     for (final category in ToolCategory.values) {
-      expect(find.text('${category.labelAr} · ${category.label}'),
+      expect(find.text('${category.labelAr} · ${category.label.toUpperCase()}'),
           findsOneWidget,
           reason: category.name);
     }

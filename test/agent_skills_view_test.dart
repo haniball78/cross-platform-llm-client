@@ -15,12 +15,13 @@ import 'package:privatelm/views/agent_skills_view.dart';
 /// sheet, including the AI-classify confirm flow.
 ///
 /// Widget tests on the in-memory Hive double, mirroring
-/// tools_view_test: the page renders the seven categories with the
-/// six built-in task skills, the switch flips enabled, reorder
-/// moves a skill, the sheet validates name and instructions, and
-/// built-ins never show edit/delete. The real Hive store is
-/// covered by agent_skill_store_test; no widget test here does a
-/// real Hive write for a skill (saves go to the recording double).
+/// tools_view_test: the page renders the non-empty categories with
+/// the six built-in task skills, the switch flips enabled, reorder
+/// moves a skill within its category group, the sheet validates
+/// name and instructions, and built-ins never show edit/delete.
+/// The real Hive store is covered by agent_skill_store_test; no
+/// widget test here does a real Hive write for a skill (saves go
+/// to the recording double).
 class _FakeBrain extends InferenceService {
   String reply = '{"category": "planning", "triggers": ["zebra", "stripe"]}';
 
@@ -107,10 +108,16 @@ void main() {
     await pumpPage(tester);
 
     expect(find.text('Create skill'), findsOneWidget);
+    // Headers are small caps (Latin part uppercased). The files
+    // category has no built-in, so its header must not show at all
+    // — an empty section label over nothing reads as broken.
     for (final category in AgentSkillCategory.values) {
-      expect(find.text('${category.labelAr} · ${category.label}'),
-          findsOneWidget,
-          reason: category.name);
+      final header = '${category.labelAr} · ${category.label.toUpperCase()}';
+      if (category == AgentSkillCategory.files) {
+        expect(find.text(header), findsNothing, reason: category.name);
+      } else {
+        expect(find.text(header), findsOneWidget, reason: category.name);
+      }
     }
     for (final name in [
       'Diagnose and Fix',
@@ -197,24 +204,85 @@ void main() {
     expect(hive.savedSkills.last.enabled, isFalse);
   });
 
-  testWidgets('move down swaps the order with the next skill',
+  testWidgets('reorder moves within the category group, visibly',
       (tester) async {
+    // A custom skill in the cli group lists below the built-in
+    // (sortOrder 100). One move-up tap must flip the DISPLAYED
+    // order — the old global-neighbour swap wrote storage while
+    // the grouped list on screen never changed.
+    final custom = await hive.createAgentSkill(
+      name: 'Zebra Wrangling',
+      category: AgentSkillCategory.cli,
+      triggers: ['zebra'],
+      instructions: 'Wrangle the zebra carefully.',
+    );
     await pumpPage(tester);
 
-    // Diagnose and Fix is first; moving it down swaps sortOrder with
-    // Research and Answer, so Research lists first afterwards.
-    const key = Key('skill_move_down_${AgentSkill.diagnoseAndFixSkillId}');
-    await tester.scrollUntilVisible(find.byKey(key), 200,
+    final upKey = Key('skill_move_up_${custom.id}');
+    await tester.scrollUntilVisible(find.byKey(upKey), 200,
         scrollable: find.byType(Scrollable).last);
-    await tester.ensureVisible(find.byKey(key));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(key));
+    await tester.ensureVisible(find.byKey(upKey));
     await tester.pumpAndSettle();
 
-    expect(hive.savedSkills.length, 2);
-    final order = hive.getAgentSkills().map((s) => s.id).toList();
-    expect(order.indexOf(AgentSkill.researchAndAnswerSkillId),
-        lessThan(order.indexOf(AgentSkill.diagnoseAndFixSkillId)));
+    double dyOf(String name) => tester.getTopLeft(find.text(name)).dy;
+    expect(dyOf('Zebra Wrangling'), greaterThan(dyOf('Diagnose and Fix')));
+
+    await tester.tap(find.byKey(upKey));
+    await tester.pumpAndSettle();
+
+    expect(dyOf('Zebra Wrangling'), lessThan(dyOf('Diagnose and Fix')));
+    final stored = hive.getAgentSkills();
+    final customOrder =
+        stored.firstWhere((s) => s.id == custom.id).sortOrder;
+    final diagnoseOrder = stored
+        .firstWhere((s) => s.id == AgentSkill.diagnoseAndFixSkillId)
+        .sortOrder;
+    expect(customOrder, lessThan(diagnoseOrder));
+
+    // A skill alone in its category cannot move: both arrows off.
+    final loneUp = tester.widget<IconButton>(find.byKey(
+        const Key('skill_move_up_${AgentSkill.researchAndAnswerSkillId}')));
+    final loneDown = tester.widget<IconButton>(find.byKey(const Key(
+        'skill_move_down_${AgentSkill.researchAndAnswerSkillId}')));
+    expect(loneUp.onPressed, isNull);
+    expect(loneDown.onPressed, isNull);
+  });
+
+  testWidgets('custom row text wraps at phone width, row stays compact',
+      (tester) async {
+    // Regression: five trailing controls starved the text column
+    // until custom rows collapsed to one character per line
+    // (~2300px card on device). At 393 logical px wide the
+    // subtitle must get real width and the row must stay short.
+    await hive.createAgentSkill(
+      name: 'Zebra Wrangling',
+      description:
+          'A fairly long description that must wrap across the full '
+          'row width instead of collapsing into a narrow column',
+      category: AgentSkillCategory.cli,
+      triggers: ['zebra'],
+      instructions: 'Wrangle the zebra carefully.',
+    );
+    tester.view.physicalSize = const Size(1179, 2556);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const GetMaterialApp(home: AgentSkillsPage()));
+    await tester.pumpAndSettle();
+
+    final subtitle = find.textContaining('must wrap across');
+    await tester.scrollUntilVisible(subtitle, 200,
+        scrollable: find.byType(Scrollable).last);
+    await tester.pumpAndSettle();
+
+    expect(tester.getSize(subtitle).width, greaterThan(150));
+    final row = find
+        .ancestor(of: find.text('Zebra Wrangling'), matching: find.byType(InkWell))
+        .first;
+    // The seeded test font has icon-font metrics, so lines wrap
+    // more than real Inter; 300 still proves the row is nowhere
+    // near the ~2300px collapsed card seen on device.
+    expect(tester.getSize(row).height, lessThan(300));
   });
 
   testWidgets('the sheet blocks an empty name and instructions, then creates',

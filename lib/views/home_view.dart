@@ -105,14 +105,14 @@ class HomeView extends GetView<HomeController> {
             : [
                 BoxShadow(
                     color: t.shadow,
-                    blurRadius: 18,
-                    offset: const Offset(0, -4)),
+                    blurRadius: 24,
+                    offset: const Offset(0, -6)),
               ],
       ),
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 64,
+          height: 66,
           child: Row(children: [
             for (var i = 0; i < _tabs.length; i++)
               Expanded(
@@ -131,7 +131,7 @@ class HomeView extends GetView<HomeController> {
                         duration: const Duration(milliseconds: 220),
                         curve: Curves.easeOutCubic,
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 6),
+                            horizontal: 18, vertical: 7),
                         decoration: BoxDecoration(
                           color: current == i
                               ? t.accentSoft
@@ -147,14 +147,14 @@ class HomeView extends GetView<HomeController> {
                           child: Icon(
                             current == i ? _tabs[i].activeIcon : _tabs[i].icon,
                             key: ValueKey(current == i),
-                            size: 23,
+                            size: 24,
                             color: current == i ? accent : muted,
                           ),
                         ),
                         const SizedBox(height: 3),
                         Text(_tabs[i].label,
                             style: GoogleFonts.inter(
-                                fontSize: 10.5,
+                                fontSize: 11,
                                 letterSpacing: 0.1,
                                 fontWeight: current == i
                                     ? FontWeight.w600
@@ -199,11 +199,12 @@ class HomeView extends GetView<HomeController> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
                 child: Material(
-                  color:
-                      sel ? accent.withValues(alpha: 0.12) : Colors.transparent,
-                  borderRadius: BorderRadius.circular(16),
+                  color: sel
+                      ? AppTokens.of(context).accentSoft
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
                   child: InkWell(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(999),
                     onTap: () => controller.changeTab(i),
                     child: SizedBox(
                       height: 52,

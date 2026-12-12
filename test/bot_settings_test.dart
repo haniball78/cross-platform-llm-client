@@ -78,7 +78,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SettingsView()));
     await tester.pumpAndSettle();
 
-    expect(find.text('Bots'), findsOneWidget);
+    expect(find.text('BOTS'), findsOneWidget);
     for (final name in ['General Bot', 'Chat Bot', 'Phone Bot']) {
       expect(find.text(name), findsOneWidget, reason: name);
     }

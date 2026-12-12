@@ -32,7 +32,7 @@ class ToolsPage extends StatelessWidget {
       body: ListView(
         padding: kPagePadding,
         children: [
-          AppGroup(dividerIndent: 60, children: [
+          AppGroup(dividerIndent: 68, children: [
             AppRow(
               key: const Key('create_tool_row'),
               icon: Icons.add_rounded,
@@ -61,7 +61,7 @@ class ToolsPage extends StatelessWidget {
                     SectionHeader(
                         '${category.labelAr} · ${category.label}',
                         padding: const EdgeInsets.fromLTRB(4, 8, 4, 8)),
-                    AppGroup(dividerIndent: 60, children: [
+                    AppGroup(dividerIndent: 68, children: [
                       for (final toolBundle in byCategory[category]!)
                         _ToolBundleRow(toolBundle: toolBundle),
                     ]),

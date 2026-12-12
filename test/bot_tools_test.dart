@@ -311,6 +311,10 @@ void main() {
 
     Future<void> openSheet(WidgetTester tester, String botName) async {
       await pumpSettings(tester);
+      await tester.scrollUntilVisible(find.text(botName), 200,
+          scrollable: find.byType(Scrollable).last);
+      await tester.ensureVisible(find.text(botName));
+      await tester.pumpAndSettle();
       await tester.tap(find.text(botName));
       await tester.pumpAndSettle();
       expect(find.text('Tools for $botName'), findsOneWidget);

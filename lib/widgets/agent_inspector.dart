@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../core/ui.dart';
 import '../models/task_run.dart';
 import '../services/agent_events.dart';
 import '../services/agent_plan.dart';
@@ -165,8 +166,8 @@ class AgentInspectorSheet extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            const Icon(Icons.list_alt_rounded,
-                size: 16, color: Color(0xFFAF52DE)),
+            Icon(Icons.list_alt_rounded,
+                size: 16, color: AppTokens.of(context).accent),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -561,7 +562,7 @@ class AgentInspectorSheet extends StatelessWidget {
     if (event.failed == true) return const Color(0xFFFF3B30);
     switch (event.kind) {
       case AgentEventKind.plan:
-        return const Color(0xFFAF52DE);
+        return AppTokens.of(context).accent;
       case AgentEventKind.tool:
         return event.failed == false
             ? const Color(0xFF34C759)

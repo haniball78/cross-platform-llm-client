@@ -8,6 +8,7 @@ import 'package:privatelm/models/agent_skill.dart';
 import 'package:privatelm/models/bot.dart';
 import 'package:privatelm/models/tool_bundle.dart';
 import 'package:privatelm/services/agent_service.dart';
+import 'package:privatelm/services/app_log_service.dart';
 import 'package:privatelm/services/hive_service.dart';
 import 'package:privatelm/services/inference_service.dart';
 import 'package:privatelm/services/tool_availability.dart';
@@ -150,6 +151,25 @@ void main() {
           Bot.byId(Bot.generalBotId), 'do the zebra thing');
       expect(prompt, contains('Skill: Zebra Routine.'));
       expect(prompt, contains('Always stripe the zebra twice.'));
+    });
+  });
+
+  group('selection is logged, one line per run', () {
+    test('a matching task logs the loaded skill names', () async {
+      final log = AppLogService();
+      Get.put<AppLogService>(log);
+      await runSystemPrompt(
+          Bot.byId(Bot.generalBotId), 'fix the crash in the build');
+      final lines = log.entries.map((e) => e.message).toList();
+      expect(lines, contains('Skills loaded for run: Diagnose and Fix'));
+    });
+
+    test('a task with no match logs none', () async {
+      final log = AppLogService();
+      Get.put<AppLogService>(log);
+      await runSystemPrompt(Bot.byId(Bot.generalBotId), 'hello there');
+      final lines = log.entries.map((e) => e.message).toList();
+      expect(lines, contains('Skills loaded for run: none'));
     });
   });
 
