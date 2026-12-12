@@ -775,11 +775,11 @@ class AppConstants {
           'https://huggingface.co/Green-Sky/CyberRealisticPony-GGUF/resolve/main/CyberRealisticPony_V12.7-vae_f16-q4_0.gguf',
       'size': '2.6 GB',
       'description':
-          '⚠️ Very heavy on a phone: SDXL GGUF. Loads CPU-only at reduced size with its native quantized weights and a memory check that refuses the load if free RAM is too low; generation not yet proven in this app. Unrestricted photorealistic specialist (Pony base, use score_9, score_8_up tags), ~25-30 steps so slow.',
+          '⚠️ Very heavy on a phone: SDXL GGUF. Loads CPU-only at reduced size with its native quantized weights and a memory check that refuses the load if free RAM is too low. Unrestricted photorealistic specialist (Pony base, use score_9, score_8_up tags). Default 12 steps on phone CPU — still extremely slow: conditioning alone took ~3.5 minutes on a Galaxy S24 Ultra and each step takes minutes, so one image can take well over an hour. Cancel stops it. 25-30 steps is the quality range if you raise it in Settings. The SD 1.5 models are far faster on a phone.',
       'template': 'sd',
       'gen_width': '384',
       'gen_height': '384',
-      'gen_steps': '28',
+      'gen_steps': '12',
       'gen_cfg': '7',
       'gen_sampler': 'dpmpp2m',
       'gen_schedule': 'karras',

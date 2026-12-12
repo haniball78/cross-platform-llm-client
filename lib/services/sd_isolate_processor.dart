@@ -48,6 +48,18 @@ class SdIsolateProcessor {
   final double maxVram;
   final bool freeParamsImmediately;
 
+  /// True = decode-only context (TAESD fast decode, no VAE encoder);
+  /// false = full-VAE encode-capable context (img2img/refine works).
+  final bool vaeDecodeOnly;
+
+  /// What the native library actually gave us, reported by the
+  /// generation isolate after init. A library without the
+  /// vae-decode-only export loads decode-only whatever was asked,
+  /// and face-fix must stay off for such a context.
+  bool encodeCapable = false;
+  bool cancelAvailable = false;
+  int _activeJobId = 0;
+
   Isolate? _isolate;
   SendPort? _sendPort;
   final _receivePort = ReceivePort();
@@ -79,6 +91,7 @@ class SdIsolateProcessor {
     this.keepVaeOnCpu = false,
     this.maxVram = 0.0,
     this.freeParamsImmediately = false,
+    this.vaeDecodeOnly = true,
   }) {
     _spawnIsolate();
   }
@@ -103,6 +116,7 @@ class SdIsolateProcessor {
           'keepVaeOnCpu': keepVaeOnCpu,
           'maxVram': maxVram,
           'freeParamsImmediately': freeParamsImmediately,
+          'vaeDecodeOnly': vaeDecodeOnly,
         },
       );
 
@@ -131,6 +145,8 @@ class SdIsolateProcessor {
               _handleResult(message);
               break;
             case 'modelLoaded':
+              encodeCapable = message['encodeCapable'] == true;
+              cancelAvailable = message['cancelAvailable'] == true;
               if (!_modelLoadedCompleter.isCompleted) {
                 _modelLoadedCompleter.complete(true);
               }
@@ -224,9 +240,11 @@ class SdIsolateProcessor {
     int maskWidth = 0,
     int maskHeight = 0,
     double strength = 0.0,
+    int jobId = 0,
   }) {
     return {
       'command': 'generate',
+      'jobId': jobId,
       'prompt': prompt,
       'negativePrompt': negativePrompt,
       'width': width,
@@ -265,6 +283,7 @@ class SdIsolateProcessor {
     int maskWidth = 0,
     int maskHeight = 0,
     double strength = 0.0,
+    int jobId = 0,
   }) async {
     if (_disposed) {
       return GenerationResult(error: 'Processor is disposed');
@@ -281,6 +300,7 @@ class SdIsolateProcessor {
     }
 
     _activeCompleter = Completer<GenerationResult>();
+    _activeJobId = jobId;
 
     _sendPort!.send(buildGenerateMessage(
       prompt: prompt,
@@ -300,9 +320,25 @@ class SdIsolateProcessor {
       maskWidth: maskWidth,
       maskHeight: maskHeight,
       strength: strength,
+      jobId: jobId,
     ));
 
     return _activeCompleter!.future;
+  }
+
+  /// Ask native code to stop the active job. The generation isolate
+  /// is blocked in the synchronous FFI call, so this goes straight
+  /// to the native atomic from the main isolate (same process).
+  /// Returns false when the library has no cancel export.
+  bool cancelActiveGeneration([int? jobId]) {
+    final target = jobId ?? _activeJobId;
+    if (target == 0) return false;
+    // Remember the target even if generate() has not been called
+    // yet (cancel during reload/memory check): the native wrapper
+    // preserves a cancel requested for the job beginGeneration
+    // later starts, so the job stops instead of running.
+    _activeJobId = target;
+    return SdFfiBindings.requestCancel(backend, target);
   }
 
   Future<void> dispose() async {
@@ -323,8 +359,8 @@ class SdIsolateProcessor {
       sendPort.send({'command': 'dispose'});
       // Wait for the native context to be freed. If the isolate is stuck in
       // a native call it can't answer, so give up eventually and kill it.
-      await _disposedCompleter.future
-          .timeout(const Duration(seconds: 10), onTimeout: () {
+      await _disposedCompleter.future.timeout(const Duration(seconds: 10),
+          onTimeout: () {
         print('[SdIsolateProcessor] Isolate did not confirm dispose; killing');
       });
     }
@@ -399,6 +435,7 @@ class SdIsolateProcessor {
     final maxVram = (args['maxVram'] as num?)?.toDouble() ?? 0.0;
     final freeParamsImmediately =
         args['freeParamsImmediately'] as bool? ?? false;
+    final vaeDecodeOnly = args['vaeDecodeOnly'] as bool? ?? true;
 
     final pathPtr = modelPath.toNativeUtf8();
     final taesdPtr = (taesdPath != null && taesdPath.isNotEmpty)
@@ -410,6 +447,15 @@ class SdIsolateProcessor {
     final clipLPtr = (clipLPath != null && clipLPath.isNotEmpty)
         ? clipLPath.toNativeUtf8()
         : nullptr;
+    // Encode-capable only when we asked for it, the library can do
+    // it, and no decoder-only TAESD replaces the full VAE.
+    final setter = SdFfiBindings.setVaeDecodeOnly;
+    if (setter != null) {
+      setter(vaeDecodeOnly);
+    }
+    final encodeCapable = !vaeDecodeOnly &&
+        setter != null &&
+        (taesdPath == null || taesdPath.isEmpty);
     try {
       final newCtx = SdFfiBindings.initEx(
         pathPtr,
@@ -435,7 +481,11 @@ class SdIsolateProcessor {
         });
       } else {
         ctx = newCtx;
-        mainSendPort.send({'type': 'modelLoaded'});
+        mainSendPort.send({
+          'type': 'modelLoaded',
+          'encodeCapable': encodeCapable,
+          'cancelAvailable': SdFfiBindings.hasCancel,
+        });
       }
     } catch (e) {
       ctx = null;
@@ -475,6 +525,7 @@ class SdIsolateProcessor {
     final sampleMethod = message['sampleMethod'] as int;
     final schedule = message['schedule'] as int;
     final vaeTiling = message['vaeTiling'] as bool;
+    final jobId = (message['jobId'] as num?)?.toInt() ?? 0;
 
     print(
         '[Isolate] _runGeneration started: prompt="$prompt", ${width}x$height, steps=$steps, seed=$seed');
@@ -496,16 +547,33 @@ class SdIsolateProcessor {
     final strength = (message['strength'] as num?)?.toDouble() ?? 0.0;
     Pointer<Uint8>? initPtr;
     Pointer<Uint8>? maskPtr;
-    if (initRgba != null &&
-        initWidth > 0 &&
-        initHeight > 0 &&
-        initRgba.length == initWidth * initHeight * 4) {
+    // An img2img request with malformed buffers must FAIL, never
+    // silently degrade to txt2img (which would paste an unrelated
+    // crop over the face) or drop the mask.
+    final initValid = initRgba == null ||
+        (initWidth == width &&
+            initHeight == height &&
+            initRgba.length == initWidth * initHeight * 4);
+    final maskValid = mask == null ||
+        (maskWidth == width &&
+            maskHeight == height &&
+            mask.length == maskWidth * maskHeight);
+    if (!initValid || !maskValid) {
+      mainSendPort.send({
+        'type': 'result',
+        'error': 'Invalid img2img buffers: init '
+            '${initWidth}x$initHeight/${initRgba?.length} mask '
+            '${maskWidth}x$maskHeight/${mask?.length} for ${width}x$height',
+      });
+      calloc.free(promptPtr);
+      calloc.free(negPtr);
+      calloc.free(outSizePtr);
+      return;
+    }
+    if (initRgba != null) {
       initPtr = calloc<Uint8>(initRgba.length);
       initPtr.asTypedList(initRgba.length).setAll(0, initRgba);
-      if (mask != null &&
-          maskWidth > 0 &&
-          maskHeight > 0 &&
-          mask.length == maskWidth * maskHeight) {
+      if (mask != null) {
         maskPtr = calloc<Uint8>(mask.length);
         maskPtr.asTypedList(mask.length).setAll(0, mask);
       }
@@ -532,6 +600,8 @@ class SdIsolateProcessor {
     }
 
     try {
+      sdClearLastNativeError();
+      SdFfiBindings.beginGeneration?.call(jobId);
       print('[Isolate] Calling FFI generate()...');
       final resultPtr = initPtr != null
           ? SdFfiBindings.generateImg2Img!(
@@ -576,10 +646,28 @@ class SdIsolateProcessor {
       print('[Isolate] outSize=$outSize');
 
       if (resultPtr.address == 0 || outSize == 0) {
-        print('[Isolate] ERROR: null result or zero size');
+        final cancelled = SdFfiBindings.cancelRequested?.call(jobId) ?? false;
+        final nativeError = sdLastNativeError;
+        print('[Isolate] ERROR: null result or zero size '
+            'cancelled=$cancelled nativeError=$nativeError');
         mainSendPort.send({
           'type': 'result',
-          'error': 'Image generation failed (null result)',
+          'error': cancelled
+              ? 'Image generation cancelled'
+              : 'Image generation failed (null result)'
+                  '${nativeError == null ? '' : ': $nativeError'}',
+        });
+        return;
+      }
+
+      if (outSize != width * height * 3) {
+        print('[Isolate] ERROR: result size $outSize != '
+            '${width * height * 3} for ${width}x$height');
+        calloc.free(resultPtr);
+        mainSendPort.send({
+          'type': 'result',
+          'error': 'Image generation failed (bad result size $outSize '
+              'for ${width}x$height)',
         });
         return;
       }

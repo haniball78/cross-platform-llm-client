@@ -82,7 +82,7 @@ void main() {
           'CyberRealisticPony_V12.7-vae_f16-q4_0.gguf');
       expect(pony.width, 384);
       expect(pony.height, 384);
-      expect(pony.steps, 28);
+      expect(pony.steps, 12);
       expect(pony.cfgScale, 7);
 
       final lightning =
@@ -118,7 +118,7 @@ void main() {
       final preset = imageGenerationPresetForModel('imported-sdxl.gguf');
       expect(preset.width, 384);
       expect(preset.height, 384);
-      expect(preset.steps, 28);
+      expect(preset.steps, 20);
     });
   });
 
@@ -172,6 +172,71 @@ void main() {
       expect(resolved.steps, 40);
       expect(resolved.cfgScale, 9);
       expect(resolved.negativePrompt, 'keep me');
+    });
+
+    test('OpenCL caps SD 1.5 at proven 512 longest side, CPU keeps portrait',
+        () {
+      final saved = imageGenerationPresetForModel(
+          'CyberRealistic_V8_FP16.safetensors');
+      final openCl = resolveImageGenerationSettings(
+        loadedModelName: 'CyberRealistic_V8_FP16.safetensors',
+        presetModelName: 'CyberRealistic_V8_FP16.safetensors',
+        saved: saved,
+        backend: Backend.opencl,
+      );
+      expect(openCl.width, lessThanOrEqualTo(512));
+      expect(openCl.height, 512);
+      expect(openCl.steps, saved.steps);
+      final cpu = resolveImageGenerationSettings(
+        loadedModelName: 'CyberRealistic_V8_FP16.safetensors',
+        presetModelName: 'CyberRealistic_V8_FP16.safetensors',
+        saved: saved,
+        backend: Backend.cpu,
+      );
+      expect(cpu.width, 512);
+      expect(cpu.height, 768);
+      // Square proven size passes through untouched on OpenCL.
+      final square = saved.copyWith(width: 512, height: 512);
+      expect(square.guarded(isSdxl: false, backend: Backend.opencl), square);
+    });
+
+    test('CPU fallback only for GPU allocation failures', () {
+      expect(
+        shouldFallbackToCpuAfterGenerationFailure(
+          backend: Backend.opencl,
+          error: 'Image generation failed (null result): '
+              'ggml-opencl: failed to allocate 1152 MiB compute buffer',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldFallbackToCpuAfterGenerationFailure(
+          backend: Backend.vulkan,
+          error: 'alloc compute buffer failed',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldFallbackToCpuAfterGenerationFailure(
+          backend: Backend.cpu,
+          error: 'failed to allocate compute buffer',
+        ),
+        isFalse,
+      );
+      expect(
+        shouldFallbackToCpuAfterGenerationFailure(
+          backend: Backend.opencl,
+          error: 'Image generation cancelled',
+        ),
+        isFalse,
+      );
+      expect(
+        shouldFallbackToCpuAfterGenerationFailure(
+          backend: Backend.opencl,
+          error: 'img2img unavailable on this backend',
+        ),
+        isFalse,
+      );
     });
 
     test('steps clamp to the raised 40 cap, not 20', () {

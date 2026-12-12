@@ -359,6 +359,13 @@ typedef SdFfiGenerateImg2Img = Pointer<Uint8> Function(
 typedef SdFfiGetCoresNative = Int32 Function();
 typedef SdFfiGetCores = int Function();
 
+typedef SdFfiSetVaeDecodeOnlyNative = Void Function(Bool decodeOnly);
+typedef SdFfiSetVaeDecodeOnly = void Function(bool decodeOnly);
+typedef SdFfiJobNative = Void Function(Int64 jobId);
+typedef SdFfiJob = void Function(int jobId);
+typedef SdFfiCancelRequestedNative = Bool Function(Int64 jobId);
+typedef SdFfiCancelRequested = bool Function(int jobId);
+
 // ---------------------------------------------------------------------------
 // Global isolate communication
 // ---------------------------------------------------------------------------
@@ -374,11 +381,27 @@ void _staticProgressCallback(int step, int steps, double time) {
   });
 }
 
+/// Last native error-looking log line in THIS isolate, so a null
+/// generation result can carry its real cause (e.g. an OpenCL
+/// compute-buffer allocation failure) instead of a generic message.
+/// The service's CPU-fallback decision reads it via the result error.
+String? sdLastNativeError;
+
+void sdClearLastNativeError() => sdLastNativeError = null;
+
 void _staticLogCallback(int level, Pointer<Utf8> text) {
+  final message = text.toDartString();
+  final lower = message.toLowerCase();
+  if (level >= 2 ||
+      lower.contains('failed to allocate') ||
+      lower.contains('alloc') && lower.contains('fail') ||
+      lower.contains('cancelled')) {
+    sdLastNativeError = message.trim();
+  }
   _globalSendPort?.send({
     'type': 'log',
     'level': level,
-    'message': text.toDartString(),
+    'message': message,
   });
 }
 
@@ -414,6 +437,16 @@ class SdFfiBindings {
   /// without the symbol. Null = unavailable on the loaded backend.
   static SdFfiGenerateImg2Img? generateImg2Img;
   static bool get hasImg2Img => generateImg2Img != null;
+
+  /// Optional newer exports, looked up lazily like img2img: a library
+  /// without them degrades to decode-only contexts and no native
+  /// cancel, never to a broken load.
+  static SdFfiSetVaeDecodeOnly? setVaeDecodeOnly;
+  static SdFfiJob? beginGeneration;
+  static SdFfiJob? requestCancelJob;
+  static SdFfiCancelRequested? cancelRequested;
+  static bool get hasCancel =>
+      beginGeneration != null && requestCancelJob != null;
   static late SdFfiGetCores getCores;
 
   static Pointer<NativeFunction<ProgressCallbackNative>>? _progressPtr;
@@ -470,8 +503,9 @@ class SdFfiBindings {
         .lookupFunction<SdFfiGenerateNative, SdFfiGenerate>('sd_ffi_generate');
 
     try {
-      generateImg2Img = _lib!.lookupFunction<SdFfiGenerateImg2ImgNative,
-          SdFfiGenerateImg2Img>('sd_ffi_generate_img2img');
+      generateImg2Img = _lib!
+          .lookupFunction<SdFfiGenerateImg2ImgNative, SdFfiGenerateImg2Img>(
+              'sd_ffi_generate_img2img');
     } catch (e) {
       // Degrade face-fix only; txt2img load/generation must proceed.
       generateImg2Img = null;
@@ -482,6 +516,27 @@ class SdFfiBindings {
 
     getCores = _lib!
         .lookupFunction<SdFfiGetCoresNative, SdFfiGetCores>('sd_ffi_get_cores');
+
+    try {
+      setVaeDecodeOnly = _lib!
+          .lookupFunction<SdFfiSetVaeDecodeOnlyNative, SdFfiSetVaeDecodeOnly>(
+              'sd_ffi_set_vae_decode_only');
+      beginGeneration = _lib!
+          .lookupFunction<SdFfiJobNative, SdFfiJob>('sd_ffi_begin_generation');
+      requestCancelJob = _lib!
+          .lookupFunction<SdFfiJobNative, SdFfiJob>('sd_ffi_request_cancel');
+      cancelRequested = _lib!
+          .lookupFunction<SdFfiCancelRequestedNative, SdFfiCancelRequested>(
+              'sd_ffi_cancel_requested');
+    } catch (e) {
+      setVaeDecodeOnly = null;
+      beginGeneration = null;
+      requestCancelJob = null;
+      cancelRequested = null;
+      print('[SdFfiBindings] WARNING: $_currentBackendLib lacks '
+          'cancel/vae-decode-only exports ($e) — decode-only context, '
+          'no native cancel on this backend');
+    }
   }
 
   static void setupCallbacks(SendPort sendPort) {
@@ -493,6 +548,26 @@ class SdFfiBindings {
 
     setProgressCallback(_progressPtr!);
     setLogCallback(_logPtr!);
+  }
+
+  /// Request native cancellation of [jobId] from ANY isolate.
+  ///
+  /// The generation isolate is blocked inside the synchronous FFI
+  /// call and cannot receive a cancel message, so the main isolate
+  /// opens the same backend library (same process, same globals)
+  /// and sets the native atomic directly.
+  static bool requestCancel(Backend backend, int jobId) {
+    if (!Platform.isAndroid || jobId == 0) return false;
+    try {
+      final lib = DynamicLibrary.open(backend.libraryName);
+      final fn =
+          lib.lookupFunction<SdFfiJobNative, SdFfiJob>('sd_ffi_request_cancel');
+      fn(jobId);
+      return true;
+    } catch (e) {
+      print('[SdFfiBindings] requestCancel unavailable: $e');
+      return false;
+    }
   }
 
   static void clearCallbacks() {

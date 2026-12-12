@@ -106,6 +106,8 @@ jobs:
       # built by Gradle's CMake externalNativeBuild during the APK
       # build; this script builds Vulkan + OpenCL (separate CMake
       # configurations) and verifies their FFI exports.
+      - name: Apply stable-diffusion.cpp patch (cancel + encode guards)
+        run: bash scripts/apply-sd-patches.sh
       - name: Build SD GPU backends from source (Vulkan + OpenCL)
         run: bash scripts/build-sd-backends.sh
       - run: flutter pub get

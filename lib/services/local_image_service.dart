@@ -15,6 +15,19 @@ import 'image_generation_preset.dart';
 import 'model_load_gate.dart';
 import 'sd_isolate_processor.dart';
 
+/// Persist/return the finished base image BEFORE any refinement
+/// runs, then refine. A refine crash or failure can then never lose
+/// the base image: it is already in chat (device-proven loss
+/// 2026-12-13, face-refine SIGSEGV took the completed base with it).
+Future<T> persistBaseBeforeRefine<T>({
+  required T base,
+  required FutureOr<void> Function(T base)? onBaseImage,
+  required Future<T> Function() refine,
+}) async {
+  await onBaseImage?.call(base);
+  return refine();
+}
+
 class LocalImageService extends GetxService {
   final HiveService _hive = Get.find<HiveService>();
 
@@ -35,6 +48,23 @@ class LocalImageService extends GetxService {
 
   SdIsolateProcessor? _processor;
 
+  /// Honest note when a generation fell back to CPU (shown in log/UI).
+  final backendFallbackNote = ''.obs;
+
+  // Retained load configuration so generation-time recovery (CPU
+  // fallback after a GPU allocation failure, encode-capable reload
+  // when face fix is toggled on after load) can reload the same
+  // model without asking the user to load it again.
+  String? _loadedModelPath;
+  String? _loadedTaesdPath;
+  QuantizationType _loadedQuantization = QuantizationType.f16;
+  double _loadedMaxVramGb = 0.0;
+  bool _loadedIsSdxl = false;
+  bool _encodeCapable = false;
+
+  /// Whether the resident context can img2img (full VAE encoder).
+  bool get encodeCapable => _encodeCapable;
+
   String? get lastModelPath =>
       _hive.getSetting<String>(AppConstants.keyImageModelPath);
   String? get lastModelName =>
@@ -48,8 +78,7 @@ class LocalImageService extends GetxService {
         enabled: _hive.getSetting<bool>(AppConstants.keyImageFaceFixEnabled,
                 defaultValue: AppConstants.defaultImageFaceFixEnabled) ??
             AppConstants.defaultImageFaceFixEnabled,
-        strength: _hive.getSetting<double>(
-                AppConstants.keyImageFaceFixStrength,
+        strength: _hive.getSetting<double>(AppConstants.keyImageFaceFixStrength,
                 defaultValue: AppConstants.defaultImageFaceFixStrength) ??
             AppConstants.defaultImageFaceFixStrength,
         margin: _hive.getSetting<double>(AppConstants.keyImageFaceFixMargin,
@@ -84,12 +113,13 @@ class LocalImageService extends GetxService {
   /// model's preset, replaced by the user's edits only while those
   /// edits belong to this same model. The SDXL size guard is applied
   /// last and cannot be overridden by either.
-  ImageGenerationPreset effectiveGenerationSettings() {
+  ImageGenerationPreset effectiveGenerationSettings({Backend? backend}) {
     return resolveImageGenerationSettings(
       loadedModelName: loadedModelName.value,
       presetModelName:
           _hive.getSetting<String>(AppConstants.keyImageGenPresetModel),
       saved: _savedGenerationSettings,
+      backend: backend ?? currentBackend.value,
     );
   }
 
@@ -161,15 +191,22 @@ class LocalImageService extends GetxService {
     required String? taesdPath,
     required double maxVramGb,
     required QuantizationType quantization,
-    required bool freeParamsImmediately,
+    required bool vaeDecodeOnly,
   }) async {
     final isGpuBackend = backend != Backend.cpu;
     print(
-        '[LocalImageService] Creating SdIsolateProcessor (backend=${backend.displayName}, quant=${quantization.displayName}, freeParamsImmediately=$freeParamsImmediately)...');
+        '[LocalImageService] Creating SdIsolateProcessor (backend=${backend.displayName}, quant=${quantization.displayName}, vaeDecodeOnly=$vaeDecodeOnly)...');
     _processor = SdIsolateProcessor(
       modelPath: modelPath,
       nThreads: 0,
-      flashAttn: !isGpuBackend,
+      // Flash attention ON for CPU and OpenCL. It was off on GPU,
+      // which made OpenCL materialize the full self-attention
+      // score matrix: at 512x768 that is 8 heads x 6144^2 tokens x
+      // 4 B = 1152 MiB exactly — the 2026-12-13 allocation failure.
+      // ggml-opencl implements flash kernels for SD 1.5 head dims
+      // and falls back per-op where unsupported. Vulkan stays off
+      // (unproven there).
+      flashAttn: backend == Backend.cpu || backend == Backend.opencl,
       vaeTiling: true,
       taesdPath: taesdPath,
       backend: backend,
@@ -178,7 +215,15 @@ class LocalImageService extends GetxService {
       enableMmap: true,
       keepVaeOnCpu: isGpuBackend,
       maxVram: maxVramGb,
-      freeParamsImmediately: freeParamsImmediately,
+      // Never free params after each stage: sd.cpp frees the
+      // conditioner/diffusion/VAE parameter buffers after their
+      // stage and never reloads them, so the context becomes
+      // single-use — the face-refine second pass and every later
+      // generation would run on freed weights. It also did not
+      // explain Pony's slow first conditioning (2026-12-13). The
+      // pre-load memory gate is the memory protection instead.
+      freeParamsImmediately: false,
+      vaeDecodeOnly: vaeDecodeOnly,
     );
 
     _processor!.logStream.listen((log) {
@@ -335,8 +380,8 @@ class LocalImageService extends GetxService {
       // phone (device-proven 2026-12-12, RealVisXL Lightning). For
       // every user, SDXL loads CPU-only (no Vulkan graph copy of a
       // multi-GB model) and generation is capped at 384px below.
-      final isSdxl = AppConstants.isSdxlImageModel(
-          '${modelName ?? ''} $modelPath');
+      final isSdxl =
+          AppConstants.isSdxlImageModel('${modelName ?? ''} $modelPath');
       if (isSdxl && useGpu) {
         useGpu = false;
         print('[LocalImageService] SDXL model — forcing CPU backend '
@@ -376,8 +421,7 @@ class LocalImageService extends GetxService {
             fileBytes: modelFileBytes,
             // FP32 on an FP16 safetensors file doubles the weights;
             // every other combination stays at or below file size.
-            expansionFactor:
-                quantization == QuantizationType.f32 ? 2.0 : 1.0,
+            expansionFactor: quantization == QuantizationType.f32 ? 2.0 : 1.0,
             isSdxl: isSdxl,
           ),
           availableBytes: availableBytes,
@@ -437,44 +481,88 @@ class LocalImageService extends GetxService {
       print(
           '[LocalImageService] Max graph VRAM limit: ${maxVramGb.toStringAsFixed(2)}GB');
 
-      for (final backend in candidateBackends) {
-        print('[LocalImageService] Trying backend: ${backend.displayName}');
-        final modelLoaded = await _tryLoadWithBackend(
-          backend: backend,
-          modelPath: modelPath,
-          taesdPath: taesdPath,
-          maxVramGb: backend == Backend.cpu ? 0.0 : maxVramGb,
-          quantization: quantization,
-          // SDXL/CPU: free each component's params after its stage so
-          // peak memory does not linger. Proven SD 1.5 loads keep
-          // their current behaviour.
-          freeParamsImmediately: isSdxl,
-        );
-        if (!modelLoaded) {
-          print(
-              '[LocalImageService] Backend failed: ${backend.displayName}; trying fallback');
-          continue;
-        }
+      // Face fix needs an img2img-capable context: full VAE with
+      // its encoder, no decoder-only TAESD replacing it, and
+      // vae_decode_only=false. That was the 2026-12-13 SIGSEGV:
+      // TAESD decode-only context + img2img encode = null encoder.
+      // When face fix is off, keep the TAESD fast-decode path.
+      // If the encode-capable load fails everywhere (e.g. a GGUF
+      // whose VAE encoder tensors were stripped), fall back to the
+      // decode-only load so txt2img never regresses; face fix then
+      // stays off for that context and says so.
+      // SDXL face fix is skipped entirely (a second near-full CPU
+      // generation is untenable at SDXL step costs), so SDXL keeps
+      // the TAESD fast-decode load.
+      final wantEncodeCapable = faceFixSettings.enabled && !isSdxl;
+      final loadConfigs = <({bool encodeCapable, String? taesdPath})>[
+        if (wantEncodeCapable) (encodeCapable: true, taesdPath: null),
+        (encodeCapable: false, taesdPath: taesdPath),
+      ];
+      for (final config in loadConfigs) {
+        for (final backend in candidateBackends) {
+          print('[LocalImageService] Trying backend: '
+              '${backend.displayName} '
+              '(encodeCapable=${config.encodeCapable})');
+          final modelLoaded = await _tryLoadWithBackend(
+            backend: backend,
+            modelPath: modelPath,
+            taesdPath: config.taesdPath,
+            maxVramGb: backend == Backend.cpu ? 0.0 : maxVramGb,
+            quantization: quantization,
+            vaeDecodeOnly: !config.encodeCapable,
+          );
+          if (!modelLoaded) {
+            print('[LocalImageService] Backend failed: '
+                '${backend.displayName}; trying fallback');
+            continue;
+          }
 
-        currentBackend.value = backend;
-        isUsingGpu.value = backend != Backend.cpu;
-        isModelLoaded.value = true;
-        isLoadingModel.value = false;
-        loadedModelName.value = modelName ?? modelPath.split('/').last;
-        await _hive.setSetting(AppConstants.keyImageModelPath, modelPath);
-        await _hive.setSetting(
-            AppConstants.keyImageModelName, loadedModelName.value);
-        await _applyPresetForLoadedModel(loadedModelName.value);
-        await _hive.setSetting(
-            AppConstants.keyImageGenBackend, currentBackend.value.index);
-        await _hive.setSetting(AppConstants.keyImageGenQuantization,
-            currentQuantization.value.index);
-        return isSdxl
-            ? 'SDXL image model loaded on CPU at reduced size with '
-                'its native quantized weights. Warning: SDXL is very '
-                'heavy on a phone — close other apps first, and '
-                'expect generation to be slow.'
-            : 'Image model loaded successfully.';
+          currentBackend.value = backend;
+          isUsingGpu.value = backend != Backend.cpu;
+          isModelLoaded.value = true;
+          isLoadingModel.value = false;
+          loadedModelName.value = modelName ?? modelPath.split('/').last;
+          _loadedModelPath = modelPath;
+          _loadedTaesdPath = taesdPath;
+          _loadedQuantization = quantization;
+          _loadedMaxVramGb = maxVramGb;
+          _loadedIsSdxl = isSdxl;
+          _encodeCapable = _processor?.encodeCapable ?? false;
+          backendFallbackNote.value = '';
+          print('[LocalImageService] Loaded: backend='
+              '${backend.displayName}, encodeCapable=$_encodeCapable, '
+              'cancelAvailable=${_processor?.cancelAvailable}');
+          await _hive.setSetting(AppConstants.keyImageModelPath, modelPath);
+          await _hive.setSetting(
+              AppConstants.keyImageModelName, loadedModelName.value);
+          await _applyPresetForLoadedModel(loadedModelName.value);
+          await _hive.setSetting(
+              AppConstants.keyImageGenBackend, currentBackend.value.index);
+          await _hive.setSetting(AppConstants.keyImageGenQuantization,
+              currentQuantization.value.index);
+          final faceNote = wantEncodeCapable && !_encodeCapable
+              ? ' Face fix is unavailable for this load (no VAE '
+                  'encoder); images still generate normally.'
+              : '';
+          final openClNote = backend == Backend.opencl && !isSdxl
+              ? ' OpenCL size is capped at the proven 512px longest '
+                  'side; CPU keeps the full portrait preset.'
+              : '';
+          return (isSdxl
+                  ? 'SDXL image model loaded on CPU at reduced size with '
+                      'its native quantized weights. Warning: SDXL is very '
+                      'heavy on a phone — close other apps first, and '
+                      'expect generation to be slow.'
+                  : 'Image model loaded successfully.') +
+              faceNote +
+              openClNote;
+        }
+        if (config.encodeCapable) {
+          print('[LocalImageService] Encode-capable load failed on '
+              'every backend; falling back to decode-only load');
+          latestLog.value = 'Full-VAE load failed; retrying with fast decode '
+              '(face fix off for this load)';
+        }
       }
 
       isModelLoaded.value = false;
@@ -494,6 +582,75 @@ class LocalImageService extends GetxService {
     }
   }
 
+  /// Reload the retained model on [backend] with the requested
+  /// encode capability. Used by CPU fallback and by the
+  /// face-fix-toggled-on-after-load path. On failure the processor
+  /// is null and the caller decides whether to restore.
+  Future<bool> _reloadProcessor({
+    required Backend backend,
+    required bool encodeCapable,
+  }) async {
+    final modelPath = _loadedModelPath;
+    if (modelPath == null) return false;
+    await _processor?.dispose();
+    _processor = null;
+    final loaded = await _tryLoadWithBackend(
+      backend: backend,
+      modelPath: modelPath,
+      taesdPath: encodeCapable ? null : _loadedTaesdPath,
+      maxVramGb: backend == Backend.cpu ? 0.0 : _loadedMaxVramGb,
+      quantization: _loadedQuantization,
+      vaeDecodeOnly: !encodeCapable,
+    );
+    if (loaded) {
+      currentBackend.value = backend;
+      isUsingGpu.value = backend != Backend.cpu;
+      isModelLoaded.value = true;
+      _encodeCapable = _processor?.encodeCapable ?? false;
+    }
+    return loaded;
+  }
+
+  /// Face fix toggled on after a decode-only load: reload once with
+  /// the full VAE encoder before generating, instead of running
+  /// img2img on a context that cannot encode. If that reload fails,
+  /// restore the decode-only context and let generation proceed
+  /// without face fix (honest log, base image still generated).
+  Future<void> _ensureEncodeCapableForFaceFix() async {
+    if (Platform.isIOS ||
+        !faceFixSettings.enabled ||
+        _encodeCapable ||
+        _loadedModelPath == null) {
+      return;
+    }
+    final originalBackend = currentBackend.value;
+    final candidates = <Backend>[
+      originalBackend,
+      if (originalBackend != Backend.cpu) Backend.cpu,
+    ];
+    latestLog.value = 'Face fix on — reloading model with full VAE encoder…';
+    print('[LocalImageService] Encode-capable reload '
+        'for face fix (backend=${originalBackend.displayName})');
+    for (final backend in candidates) {
+      if (await _reloadProcessor(backend: backend, encodeCapable: true) &&
+          _encodeCapable) {
+        latestLog.value = 'Model reloaded with VAE encoder for face fix';
+        return;
+      }
+      if (_processor != null) break; // loaded but not encode-capable
+    }
+    print('[LocalImageService] Encode-capable reload failed; '
+        'restoring decode-only context, face fix will skip');
+    latestLog.value =
+        'Could not load VAE encoder — generating without face fix';
+    for (final backend in candidates) {
+      if (await _reloadProcessor(backend: backend, encodeCapable: false)) {
+        return;
+      }
+    }
+    isModelLoaded.value = false;
+  }
+
   Future<void> unloadModel() async {
     // Tearing down the isolate while sd.cpp is mid-render leaks the native
     // context (GBs) and can crash, so wait until the job has finished.
@@ -509,6 +666,10 @@ class LocalImageService extends GetxService {
     isModelLoaded.value = false;
     loadedModelName.value = '';
     latestLog.value = '';
+    _loadedModelPath = null;
+    _loadedTaesdPath = null;
+    _encodeCapable = false;
+    backendFallbackNote.value = '';
     if (Platform.isIOS) {
       if (currentBackend.value == Backend.metal) {
         const coreMlChannel = MethodChannel('coreml_stable_diffusion');
@@ -541,9 +702,11 @@ class LocalImageService extends GetxService {
     _hive.setSetting(AppConstants.keyImageGenQuantization, type.index);
   }
 
-  // stable-diffusion.cpp can't abort a running job, so a cancelled job keeps
-  // rendering natively. Track it so its progress is ignored and a new request
-  // gets a clear message instead of a generic failure.
+  // Native work runs synchronously in the generation isolate.
+  // Cancel sets a native atomic (checked between stages/steps and,
+  // on CPU, inside ggml graph compute); _nativeJobRunning stays
+  // true until the native call actually returns, so a new job or
+  // unload cannot race a still-stopping render.
   bool _nativeJobRunning = false;
   bool _faceFixRunning = false;
   int _jobId = 0;
@@ -552,9 +715,16 @@ class LocalImageService extends GetxService {
   String? lastFailureReason;
 
   void cancelGeneration() {
+    final jobId = _jobId;
     _jobId++;
+    final sent = _processor?.cancelActiveGeneration(jobId) ?? false;
     if (isGenerating.value) {
-      print('[LocalImageService] Generation cancelled by user');
+      print('[LocalImageService] Generation cancel requested '
+          '(job=$jobId, nativeCancelSent=$sent)');
+      latestLog.value = sent
+          ? 'Cancelling generation…'
+          : 'Cancelling — native cancel unavailable on this backend, '
+              'waiting for the current step to finish';
       isGenerating.value = false;
     }
   }
@@ -562,6 +732,7 @@ class LocalImageService extends GetxService {
   Future<Uint8List?> generateImage({
     required String prompt,
     void Function(int step, int totalSteps)? onProgress,
+    FutureOr<void> Function(Uint8List basePngBytes)? onBaseImage,
   }) async {
     lastFailureReason = null;
     if (_nativeJobRunning) {
@@ -574,9 +745,11 @@ class LocalImageService extends GetxService {
     try {
       final bytes = await _generateImage(
         prompt: prompt,
+        jobId: jobId,
         onProgress: (step, total) {
           if (jobId == _jobId) onProgress?.call(step, total);
         },
+        onBaseImage: onBaseImage,
       );
       return jobId == _jobId ? bytes : null;
     } finally {
@@ -586,7 +759,9 @@ class LocalImageService extends GetxService {
 
   Future<Uint8List?> _generateImage({
     required String prompt,
+    required int jobId,
     void Function(int step, int totalSteps)? onProgress,
+    FutureOr<void> Function(Uint8List basePngBytes)? onBaseImage,
   }) async {
     if (!isModelLoaded.value) return null;
     if (!Platform.isIOS && _processor == null) return null;
@@ -596,8 +771,57 @@ class LocalImageService extends GetxService {
     StreamSubscription? progressSub;
     StreamSubscription? logSub;
 
+    Future<GenerationResult> runBaseGeneration(
+      ImageGenerationPreset generation,
+    ) async {
+      // Subscribe to progress and log streams. During the face-fix
+      // pass the refine steps are not forwarded: the chat progress
+      // UI is step/total for the base image and would jump
+      // backwards; latestLog carries the face-fix status instead.
+      await progressSub?.cancel();
+      await logSub?.cancel();
+      progressSub = _processor!.progressStream.listen((update) {
+        print('[LocalImageService] Progress: step '
+            '${update.step}/${update.totalSteps}');
+        if (!_faceFixRunning) {
+          onProgress?.call(update.step, update.totalSteps);
+        }
+      });
+      logSub = _processor!.logStream.listen((log) {
+        print('[LocalImageService] Log [L${log.level}]: ${log.message}');
+        latestLog.value = log.message;
+      });
+      return _processor!.generate(
+        prompt: prompt,
+        negativePrompt: generation.negativePrompt,
+        width: generation.width,
+        height: generation.height,
+        steps: generation.steps,
+        cfgScale: generation.cfgScale,
+        sampleMethod: generation.sampleMethod,
+        schedule: generation.schedule,
+        vaeTiling: true,
+        jobId: jobId,
+      );
+    }
+
     try {
-      final generation = effectiveGenerationSettings();
+      // Face fix toggled on after a decode-only load reloads with
+      // the full VAE encoder first; never img2img a decode-only
+      // context.
+      await _ensureEncodeCapableForFaceFix();
+      if (jobId != _jobId) {
+        isGenerating.value = false;
+        lastFailureReason = 'Image generation cancelled.';
+        return null;
+      }
+      if (!Platform.isIOS && _processor == null) {
+        isGenerating.value = false;
+        lastFailureReason = 'Image model could not be reloaded. Load it again.';
+        return null;
+      }
+
+      var generation = effectiveGenerationSettings();
       final effectiveSteps = generation.steps;
 
       int availableRamMb = 0;
@@ -614,14 +838,20 @@ class LocalImageService extends GetxService {
       final imageWidth = Platform.isIOS ? 512 : generation.width;
       final imageHeight = Platform.isIOS ? 512 : generation.height;
 
-      print(
-          '[LocalImageService] generateImage start: prompt="$prompt", backend=${currentBackend.value.displayName}, size=${imageWidth}x$imageHeight, steps=$effectiveSteps, cfg=${generation.cfgScale}, sampler=${generation.sampleMethod.name}, schedule=${generation.schedule.name}, negativeChars=${generation.negativePrompt.length}, availableRam=${availableRamMb}MB');
+      print('[LocalImageService] generateImage start: prompt="$prompt", '
+          'backend=${currentBackend.value.displayName}, '
+          'size=${imageWidth}x$imageHeight, steps=$effectiveSteps, '
+          'cfg=${generation.cfgScale}, '
+          'sampler=${generation.sampleMethod.name}, '
+          'schedule=${generation.schedule.name}, '
+          'negativeChars=${generation.negativePrompt.length}, '
+          'encodeCapable=$_encodeCapable, '
+          'availableRam=${availableRamMb}MB');
 
       GenerationResult? result;
 
       if (Platform.isIOS) {
         if (currentBackend.value == Backend.metal) {
-          // CoreML Route
           const coreMlChannel = MethodChannel('coreml_stable_diffusion');
           coreMlChannel.setMethodCallHandler((call) async {
             if (call.method == 'onProgress') {
@@ -630,27 +860,23 @@ class LocalImageService extends GetxService {
                   (args['total'] as num).toInt());
             }
           });
-
           final bytes =
               await coreMlChannel.invokeMethod<Uint8List>('generateImage', {
             'prompt': prompt,
             'steps': effectiveSteps,
           });
-
           coreMlChannel.setMethodCallHandler(null);
-
           if (bytes != null) {
+            await onBaseImage?.call(bytes);
             isGenerating.value = false;
             return bytes; // CoreML returns PNG directly
-          } else {
-            result = GenerationResult(
-                rgbBytes: null,
-                width: imageWidth,
-                height: imageHeight,
-                error: 'Failed to generate on CoreML');
           }
+          result = GenerationResult(
+              rgbBytes: null,
+              width: imageWidth,
+              height: imageHeight,
+              error: 'Failed to generate on CoreML');
         } else {
-          // Standard C++ Metal Route
           final bytes = await SdFlutterAndroid.generateImage(
             prompt,
             steps: effectiveSteps,
@@ -663,91 +889,127 @@ class LocalImageService extends GetxService {
             error: bytes == null ? 'Failed to generate on iOS' : null,
           );
         }
+      } else if (jobId != _jobId) {
+        isGenerating.value = false;
+        lastFailureReason = 'Image generation cancelled.';
+        return null;
       } else {
-        // Subscribe to progress and log streams. During the face-fix
-        // pass the refine steps are not forwarded: the chat progress
-        // UI is step/total for the base image and would jump
-        // backwards; latestLog carries the face-fix status instead.
-        progressSub = _processor!.progressStream.listen((update) {
-          print(
-              '[LocalImageService] Progress: step ${update.step}/${update.totalSteps}');
-          if (!_faceFixRunning) {
-            onProgress?.call(update.step, update.totalSteps);
-          }
-        });
-        logSub = _processor!.logStream.listen((log) {
-          print('[LocalImageService] Log [L${log.level}]: ${log.message}');
-          latestLog.value = log.message;
-        });
+        result = await runBaseGeneration(generation);
 
-        result = await _processor!.generate(
-          prompt: prompt,
-          negativePrompt: generation.negativePrompt,
-          width: imageWidth,
-          height: imageHeight,
-          steps: effectiveSteps,
-          cfgScale: generation.cfgScale,
-          sampleMethod: generation.sampleMethod,
-          schedule: generation.schedule,
-        );
-        // Subscriptions stay alive through the face-fix pass below
-        // (its log lines land in latestLog); cancelled after encode.
+        // Generation-time GPU allocation failure: reload on CPU and
+        // retry the same request once, at the CPU (uncapped) size.
+        // Device-proven need: OpenCL 512x768 died allocating a
+        // 1152 MiB compute buffer with no fallback (2026-12-13).
+        if ((result.error != null || result.rgbBytes == null) &&
+            jobId == _jobId &&
+            shouldFallbackToCpuAfterGenerationFailure(
+              backend: currentBackend.value,
+              error: result.error,
+            )) {
+          final failedBackend = currentBackend.value;
+          final note = '${failedBackend.displayName} ran out of '
+              'compute memory — retrying on CPU (slower, full size)';
+          print('[LocalImageService] $note. Error: ${result.error}');
+          latestLog.value = note;
+          backendFallbackNote.value = note;
+          final reloaded = await _reloadProcessor(
+            backend: Backend.cpu,
+            encodeCapable: _encodeCapable,
+          );
+          if (reloaded && jobId == _jobId) {
+            generation = effectiveGenerationSettings(backend: Backend.cpu);
+            print('[LocalImageService] CPU retry at '
+                '${generation.sizeLabel}, steps=${generation.steps}');
+            result = await runBaseGeneration(generation);
+          } else if (jobId == _jobId) {
+            // Restore the GPU context so the model stays loaded.
+            await _reloadProcessor(
+              backend: failedBackend,
+              encodeCapable: _encodeCapable,
+            );
+            lastFailureReason =
+                '$note, but the CPU reload failed. Try again or '
+                'choose a smaller size.';
+          }
+        }
       }
 
-      print(
-          '[LocalImageService] Generation result: error=${result.error}, bytes=${result.rgbBytes?.length}, ${result.width}x${result.height}');
+      print('[LocalImageService] Generation result: '
+          'error=${result.error}, bytes=${result.rgbBytes?.length}, '
+          '${result.width}x${result.height}');
 
-      if (result.error != null || result.rgbBytes == null) {
+      if (result.error != null ||
+          result.rgbBytes == null ||
+          result.rgbBytes!.length != result.width * result.height * 3) {
         await progressSub?.cancel();
         await logSub?.cancel();
         print('[LocalImageService] Generation failed: ${result.error}');
-        Get.find<AppLogService>().error(
-          'Local image generation failed',
-          details:
-              'backend=${currentBackend.value.displayName}, model=${loadedModelName.value}, error=${result.error ?? "empty image bytes"}',
-        );
+        if ((result.error ?? '').toLowerCase().contains('cancel')) {
+          lastFailureReason = 'Image generation cancelled.';
+          latestLog.value = 'Generation cancelled';
+        } else {
+          Get.find<AppLogService>().error(
+            'Local image generation failed',
+            details: 'backend=${currentBackend.value.displayName}, '
+                'model=${loadedModelName.value}, '
+                'error=${result.error ?? "empty/bad image bytes"}',
+          );
+          lastFailureReason ??=
+              'Image generation failed: ${result.error ?? 'empty image'}';
+        }
         isGenerating.value = false;
         return null;
       }
 
-      // Convert raw RGB to PNG
-      // TODO: switch to ui.decodeImageFromPixels for GPU-accelerated decode
-      print(
-          '[LocalImageService] Encoding ${result.width}x${result.height} RGB to PNG...');
+      print('[LocalImageService] Encoding '
+          '${result.width}x${result.height} RGB to PNG...');
 
       Uint8List pngBytes;
       if (Platform.isIOS) {
-        // iOS wrapper already returns RGB data. Wait, actually `SdIosWrapper.mm` returns raw RGB bytes.
-        // We still need to encode it to PNG.
         final image = img.Image.fromBytes(
-          width: 512, // iOS wrapper hardcodes 512x512 currently
+          width: 512,
           height: 512,
           bytes: result.rgbBytes!.buffer,
           numChannels: 3,
         );
         pngBytes = Uint8List.fromList(img.encodePng(image));
+        await onBaseImage?.call(pngBytes);
       } else {
-        var image = img.Image.fromBytes(
+        final baseImage = img.Image.fromBytes(
           width: result.width,
           height: result.height,
           bytes: result.rgbBytes!.buffer,
           numChannels: 3,
         );
-        // Face-fix second pass (Android FFI path only; the iOS
-        // wrappers cannot img2img). runFaceFix returns the original
-        // image on any failure, so generation cannot break here.
-        image = await _runFaceFixPass(
-          image,
-          generation: generation,
-          onProgress: onProgress,
-        );
-        pngBytes = Uint8List.fromList(img.encodePng(image));
+        final basePng = Uint8List.fromList(img.encodePng(baseImage));
+        // Base image goes to chat FIRST; only then does face fix
+        // run. Any refine failure returns the base PNG untouched.
+        try {
+          pngBytes = await persistBaseBeforeRefine<Uint8List>(
+            base: basePng,
+            onBaseImage: onBaseImage,
+            refine: () async {
+              final refined = await _runFaceFixPass(
+                baseImage,
+                generation: generation,
+                jobId: jobId,
+                onProgress: onProgress,
+              );
+              return identical(refined, baseImage)
+                  ? basePng
+                  : Uint8List.fromList(img.encodePng(refined));
+            },
+          );
+        } catch (e) {
+          print('[LocalImageService] Base/refine handoff failed ($e); '
+              'keeping base image');
+          pngBytes = basePng;
+        }
       }
 
       await progressSub?.cancel();
       await logSub?.cancel();
       print('[LocalImageService] PNG encoded: ${pngBytes.length} bytes');
-
       isGenerating.value = false;
       return pngBytes;
     } catch (e, stack) {
@@ -757,8 +1019,8 @@ class LocalImageService extends GetxService {
       print('[LocalImageService] Native Generation Error: $e');
       print('[LocalImageService] Stack: $stack');
       Get.find<AppLogService>().error('Local image generation exception',
-          details:
-              'backend=${currentBackend.value.displayName}, model=${loadedModelName.value}, error=$e');
+          details: 'backend=${currentBackend.value.displayName}, '
+              'model=${loadedModelName.value}, error=$e');
       return null;
     }
   }
@@ -774,6 +1036,7 @@ class LocalImageService extends GetxService {
   Future<img.Image> _runFaceFixPass(
     img.Image image, {
     required ImageGenerationPreset generation,
+    required int jobId,
     void Function(int step, int totalSteps)? onProgress,
   }) async {
     final settings = faceFixSettings;
@@ -781,7 +1044,22 @@ class LocalImageService extends GetxService {
       print('[LocalImageService] Face fix off — skipping');
       return image;
     }
-    final jobId = _jobId;
+    if (_loadedIsSdxl) {
+      print('[LocalImageService] Face fix skipped for SDXL: refine '
+          'would be a second near-full CPU generation');
+      latestLog.value =
+          'Face fix skipped for SDXL (too slow on phone CPU)';
+      return image;
+    }
+    if (!_encodeCapable) {
+      // Hard stop, not a preference: img2img on a decode-only
+      // context is the 2026-12-13 SIGSEGV. Keep the base image.
+      print('[LocalImageService] Face fix skipped: resident context '
+          'is decode-only (no VAE encoder)');
+      latestLog.value = 'Face fix skipped — this load has no VAE encoder; '
+          'base image kept';
+      return image;
+    }
     _faceFixRunning = true;
     try {
       // Hold the chat progress UI at its finishing state while the
@@ -792,13 +1070,14 @@ class LocalImageService extends GetxService {
         settings: settings,
         detector: MlKitFaceDetector(),
         negativePrompt: generation.negativePrompt,
-        isSdxl: AppConstants.isSdxlImageModel(loadedModelName.value),
+        isSdxl: _loadedIsSdxl,
+        maxRefineSide: currentBackend.value == Backend.opencl ? 512 : null,
         isCancelled: () => jobId != _jobId,
         log: (message) {
           print('[LocalImageService] $message');
           latestLog.value = message;
         },
-        memoryGateAllows: () async {
+        memoryGateAllows: (width, height) async {
           if (!Platform.isAndroid) return true;
           var availableBytes = 0;
           try {
@@ -807,8 +1086,18 @@ class LocalImageService extends GetxService {
           } catch (e) {
             print('[LocalImageService] Face-fix memory check failed: $e');
           }
+          // Fail closed when RAM is unmeasured: skipping refine is
+          // always safe (base image is already in chat).
+          if (availableBytes <= 0) {
+            print('[LocalImageService] Face-fix memory gate: '
+                'available RAM unmeasured — refusing refine');
+            return false;
+          }
+          // Estimate scales with refine pixels (full-VAE encode +
+          // sampler + decode activations), not a flat guess.
+          final estimatedBytes = (300 * 1024 * 1024) + width * height * 1200;
           final gate = evaluateLoadGate(
-            estimatedBytes: 500 * 1024 * 1024,
+            estimatedBytes: estimatedBytes,
             availableBytes: availableBytes,
           );
           print('[LocalImageService] Face-fix memory gate: estimated '
@@ -826,6 +1115,8 @@ class LocalImageService extends GetxService {
             cfgScale: generation.cfgScale,
             sampleMethod: generation.sampleMethod,
             schedule: generation.schedule,
+            vaeTiling: true,
+            jobId: jobId,
             initRgba: request.initRgba,
             initWidth: request.width,
             initHeight: request.height,
@@ -834,8 +1125,14 @@ class LocalImageService extends GetxService {
             maskHeight: request.height,
             strength: request.strength,
           );
-          if (result.error != null || result.rgbBytes == null) {
-            print('[LocalImageService] Face refine failed: ${result.error}');
+          if (result.error != null ||
+              result.rgbBytes == null ||
+              result.rgbBytes!.length != result.width * result.height * 3 ||
+              result.width != request.width ||
+              result.height != request.height) {
+            print('[LocalImageService] Face refine failed: '
+                '${result.error} (${result.width}x${result.height}, '
+                '${result.rgbBytes?.length} bytes)');
             return null;
           }
           return img.Image.fromBytes(

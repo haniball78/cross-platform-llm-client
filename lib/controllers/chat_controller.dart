@@ -1101,6 +1101,11 @@ class ChatController extends GetxController {
       }
 
       String rawResponse;
+      // Base image message saved BEFORE face refinement runs, so a
+      // refine crash/failure can never lose the finished base
+      // image. The refined result updates this same message.
+      String? baseImageMessageId;
+      var imageMessageAlreadySaved = false;
 
       // Build conversation history
       final history = messages
@@ -1258,6 +1263,32 @@ class ChatController extends GetxController {
               );
               _scrollToBottom();
             },
+            onBaseImage: (basePngBytes) {
+              if (generationId != _generationSerial) return;
+              final baseMsg = ChatMessage(
+                id: _uuid.v4(),
+                chatId: currentSessionId.value,
+                role: 'assistant',
+                content: 'Here is your generated image:',
+                imageBase64: base64Encode(basePngBytes),
+              );
+              baseImageMessageId = baseMsg.id;
+              messages.add(baseMsg);
+              _hive.saveMessage(baseMsg.id, baseMsg.toMap());
+              final session = sessions.firstWhereOrNull(
+                  (s) => s.id == currentSessionId.value);
+              if (session != null) {
+                final updated =
+                    session.copyWith(lastMessage: baseMsg.content);
+                _hive.saveSession(updated.id, updated.toMap());
+                final idx =
+                    sessions.indexWhere((s) => s.id == updated.id);
+                if (idx >= 0) sessions[idx] = updated;
+              }
+              print('[ChatController] Base image saved to chat '
+                  'before face refinement');
+              _scrollToBottom();
+            },
           );
           // Calculate total generation time
           final genDurationMs = imageGenStartTime.value != null
@@ -1272,7 +1303,30 @@ class ChatController extends GetxController {
           if (generationId != _generationSerial) return;
           if (pngBytes != null) {
             await imageNotifications.complete(durationMs: genDurationMs ?? 0);
-            rawResponse = '[IMAGE_BASE64]${base64Encode(pngBytes)}';
+            if (baseImageMessageId != null) {
+              // Update the already-saved base message with the
+              // refined result; never add a duplicate.
+              final idx =
+                  messages.indexWhere((m) => m.id == baseImageMessageId);
+              if (idx >= 0) {
+                final updated = messages[idx].copyWith(
+                  imageBase64: base64Encode(pngBytes),
+                  imageGenDurationMs: genDurationMs,
+                );
+                messages[idx] = updated;
+                _hive.saveMessage(updated.id, updated.toMap());
+              }
+              imageMessageAlreadySaved = true;
+              rawResponse = 'Here is your generated image:';
+            } else {
+              rawResponse = '[IMAGE_BASE64]${base64Encode(pngBytes)}';
+            }
+          } else if (baseImageMessageId != null) {
+            // Refine/final step failed after the base image was
+            // saved: the base image stays, no failure message.
+            await imageNotifications.complete(durationMs: genDurationMs ?? 0);
+            imageMessageAlreadySaved = true;
+            rawResponse = 'Here is your generated image:';
           } else {
             await imageNotifications.failed();
             final reason = localImage.lastFailureReason;
@@ -1358,7 +1412,11 @@ class ChatController extends GetxController {
           ? DateTime.now().difference(imageGenStartTime.value!).inMilliseconds
           : null;
 
-      // Display response directly (no command processing)
+      // Display response directly (no command processing), unless
+      // the base image message was already saved before refinement.
+      if (imageMessageAlreadySaved) {
+        imageGenStartTime.value = null;
+      } else {
       final aiMsg = ChatMessage(
         id: _uuid.v4(),
         chatId: currentSessionId.value,
@@ -1381,6 +1439,7 @@ class ChatController extends GetxController {
         _hive.saveSession(updated.id, updated.toMap());
         final idx = sessions.indexWhere((s) => s.id == updated.id);
         if (idx >= 0) sessions[idx] = updated;
+      }
       }
     } catch (e) {
       if (generationId != _generationSerial) return;

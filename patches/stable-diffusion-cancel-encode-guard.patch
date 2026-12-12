@@ -1,0 +1,316 @@
+diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
+index c4c1494..f9b289c 100644
+--- a/include/stable-diffusion.h
++++ b/include/stable-diffusion.h
+@@ -374,6 +374,13 @@ typedef void (*sd_preview_cb_t)(int step, int frame_count, sd_image_t* frames, b
+ SD_API void sd_set_log_callback(sd_log_cb_t sd_log_cb, void* data);
+ SD_API void sd_set_progress_callback(sd_progress_cb_t cb, void* data);
+ SD_API void sd_set_preview_callback(sd_preview_cb_t cb, enum preview_t mode, int interval, bool denoised, bool noisy, void* data);
++// Cooperative cancellation for image generation. The flag is checked
++// between conditioning/sampling stages and, on the CPU backend, from
++// ggml's abort callback during graph compute. Requesting cancel makes
++// generate_image return NULL; callers clear it before the next job.
++SD_API void sd_request_cancel(void);
++SD_API void sd_clear_cancel(void);
++SD_API bool sd_cancel_requested(void);
+ SD_API int32_t sd_get_num_physical_cores();
+ SD_API const char* sd_get_system_info();
+ SD_API bool sd_ctx_supports_image_generation(const sd_ctx_t* sd_ctx);
+diff --git a/src/auto_encoder_kl.hpp b/src/auto_encoder_kl.hpp
+index 4fb28a1..71ec95f 100644
+--- a/src/auto_encoder_kl.hpp
++++ b/src/auto_encoder_kl.hpp
+@@ -738,7 +738,10 @@ struct AutoEncoderKL : public VAE {
+     sd::Tensor<float> _compute(const int n_threads,
+                                const sd::Tensor<float>& z,
+                                bool decode_graph) override {
+-        GGML_ASSERT(!decode_only || decode_graph);
++        if (decode_only && !decode_graph) {
++            LOG_ERROR("VAE encode requested on a decode-only context");
++            return {};
++        }
+         auto get_graph = [&]() -> ggml_cgraph* {
+             return build_graph(z, decode_graph);
+         };
+diff --git a/src/conditioner.hpp b/src/conditioner.hpp
+index 4907938..c446653 100644
+--- a/src/conditioner.hpp
++++ b/src/conditioner.hpp
+@@ -514,7 +514,12 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
+                                                                max_token_idx,
+                                                                false,
+                                                                clip_skip);
+-                GGML_ASSERT(!chunk_hidden_states.empty());
++                if (chunk_hidden_states.empty()) {
++                    // Cancelled (ggml abort) or compute failure:
++                    // return empty instead of aborting the process.
++                    LOG_ERROR("conditioner compute returned empty (cancelled?)");
++                    return {};
++                }
+                 if (sd_version_is_sdxl(version)) {
+                     auto chunk_hidden_states2 = text_model2->compute(n_threads,
+                                                                      input_ids2,
+@@ -523,7 +528,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
+                                                                      max_token_idx,
+                                                                      false,
+                                                                      clip_skip);
+-                    GGML_ASSERT(!chunk_hidden_states2.empty());
++                    if (chunk_hidden_states2.empty()) {
++                        LOG_ERROR("conditioner2 compute returned empty (cancelled?)");
++                        return {};
++                    }
+                     chunk_hidden_states = sd::ops::concat(chunk_hidden_states, chunk_hidden_states2, 0);
+ 
+                     if (chunk_idx == 0) {
+@@ -534,7 +542,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
+                                                       max_token_idx,
+                                                       true,
+                                                       clip_skip);
+-                        GGML_ASSERT(!pooled.empty());
++                        if (pooled.empty()) {
++                            LOG_ERROR("pooled compute returned empty (cancelled?)");
++                            return {};
++                        }
+                     }
+                 }
+                 int64_t t1 = ggml_time_ms();
+@@ -556,7 +567,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
+         sd::Tensor<float> vec;
+         if (sd_version_is_sdxl(version)) {
+             int out_dim = 256;
+-            GGML_ASSERT(!pooled.empty());
++            if (pooled.empty()) {
++                LOG_ERROR("pooled embedding empty (cancelled?)");
++                return {};
++            }
+             vec = sd::Tensor<float>({adm_in_channels});
+             vec.fill_(0.0f);
+             size_t offset = 0;
+diff --git a/src/ggml_extend.hpp b/src/ggml_extend.hpp
+index 3623032..90b12af 100644
+--- a/src/ggml_extend.hpp
++++ b/src/ggml_extend.hpp
+@@ -2406,6 +2406,10 @@ protected:
+         int64_t t_copy_end = ggml_time_ms();
+         if (ggml_backend_is_cpu(runtime_backend)) {
+             ggml_backend_cpu_set_n_threads(runtime_backend, n_threads);
++            ggml_backend_cpu_set_abort_callback(
++                runtime_backend,
++                [](void*) { return sd_cancel_requested(); },
++                nullptr);
+         }
+ 
+         int64_t t_compute_begin = ggml_time_ms();
+@@ -2470,6 +2474,13 @@ protected:
+ 
+         std::optional<sd::Tensor<T>> output = sd::Tensor<T>();
+         for (size_t seg_idx = 0; seg_idx < plan.segments.size(); ++seg_idx) {
++            if (sd_cancel_requested()) {
++                LOG_INFO("%s compute cancelled", get_desc().c_str());
++                free_cache_ctx_and_buffer();
++                free_compute_buffer();
++                free_compute_ctx();
++                return std::nullopt;
++            }
+             int64_t t_segment_begin = ggml_time_ms();
+             const auto& segment     = plan.segments[seg_idx];
+             auto future_cut_names   = sd::ggml_graph_cut::collect_future_input_names(gf, plan, seg_idx);
+diff --git a/src/stable-diffusion.cpp b/src/stable-diffusion.cpp
+index fd439ff..1da7b27 100644
+--- a/src/stable-diffusion.cpp
++++ b/src/stable-diffusion.cpp
+@@ -1615,6 +1615,10 @@ public:
+         SamplePreviewContext preview = prepare_sample_preview_context();
+ 
+         auto denoise = [&](const sd::Tensor<float>& x, float sigma, int step) -> sd::Tensor<float> {
++            if (sd_cancel_requested()) {
++                LOG_INFO("sampling cancelled");
++                return {};
++            }
+             if (step == 1 || step == -1) {
+                 pretty_progress(0, (int)steps, 0);
+             }
+@@ -1715,6 +1719,10 @@ public:
+                 }
+             }
+ 
++            if (sd_cancel_requested()) {
++                LOG_INFO("sampling cancelled");
++                return {};
++            }
+             if (!uncond.empty()) {
+                 if (!step_cache.is_step_skipped()) {
+                     compute_sample_controls(control_image,
+@@ -1728,6 +1736,10 @@ public:
+                     return {};
+                 }
+             }
++            if (sd_cancel_requested()) {
++                LOG_INFO("sampling cancelled");
++                return {};
++            }
+             if (!img_cond.empty()) {
+                 img_cond_out = run_condition(img_cond,
+                                              cond.c_concat.empty() ? nullptr : &cond.c_concat);
+@@ -3147,6 +3159,11 @@ static std::optional<ImageGenerationEmbeds> prepare_image_generation_embeds(sd_c
+         cond.c_concat = latents->concat_latent;  // TODO: optimize
+     }
+ 
++    if (sd_cancel_requested()) {
++        LOG_INFO("conditioning cancelled");
++        return std::nullopt;
++    }
++
+     SDCondition uncond;
+     if (request->use_uncond || request->use_high_noise_uncond) {
+         bool zero_out_masked = false;
+@@ -3373,6 +3390,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
+ 
+     ImageVaeAxesGuard axes_guard(sd_ctx, sd_img_gen_params, request);
+ 
++    if (sd_cancel_requested()) {
++        LOG_INFO("generate_image cancelled before latent preparation");
++        return nullptr;
++    }
++
+     SamplePlan plan(sd_ctx, sd_img_gen_params, request);
+     auto latents_opt = prepare_image_generation_latents(sd_ctx,
+                                                         sd_img_gen_params,
+@@ -3383,6 +3405,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
+     }
+     ImageGenerationLatents latents = std::move(*latents_opt);
+ 
++    if (sd_cancel_requested()) {
++        LOG_INFO("generate_image cancelled before conditioning");
++        return nullptr;
++    }
++
+     auto embeds_opt = prepare_image_generation_embeds(sd_ctx,
+                                                       sd_img_gen_params,
+                                                       &request,
+@@ -3393,6 +3420,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
+     }
+     ImageGenerationEmbeds embeds = std::move(*embeds_opt);
+ 
++    if (sd_cancel_requested()) {
++        LOG_INFO("generate_image cancelled before sampling");
++        return nullptr;
++    }
++
+     std::vector<sd::Tensor<float>> final_latents;
+     int64_t denoise_start = ggml_time_ms();
+     for (int b = 0; b < request.batch_count; b++) {
+@@ -3580,6 +3612,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
+         final_latents = std::move(hires_final_latents);
+     }
+ 
++    if (sd_cancel_requested()) {
++        LOG_INFO("generate_image cancelled before VAE decode");
++        return nullptr;
++    }
++
+     auto result = decode_image_outputs(sd_ctx, request, final_latents);
+     if (result == nullptr) {
+         return nullptr;
+diff --git a/src/tae.hpp b/src/tae.hpp
+index 0a0ca68..d34c272 100644
+--- a/src/tae.hpp
++++ b/src/tae.hpp
+@@ -521,6 +521,10 @@ public:
+ 
+     ggml_tensor* decode(GGMLRunnerContext* ctx, ggml_tensor* z) {
+         auto decoder = std::dynamic_pointer_cast<TinyDecoder>(blocks["decoder.layers"]);
++        if (!decoder) {
++            LOG_ERROR("TAESD decoder is not available in this context");
++            return nullptr;
++        }
+         if (taef2) {
+             z = unpatchify(ctx->ggml_ctx, z, 2);
+         }
+@@ -529,7 +533,11 @@ public:
+ 
+     ggml_tensor* encode(GGMLRunnerContext* ctx, ggml_tensor* x) {
+         auto encoder = std::dynamic_pointer_cast<TinyEncoder>(blocks["encoder.layers"]);
+-        auto z       = encoder->forward(ctx, x);
++        if (!encoder) {
++            LOG_ERROR("TAESD encoder is not available in this decode-only context");
++            return nullptr;
++        }
++        auto z = encoder->forward(ctx, x);
+         if (taef2) {
+             z = patchify(ctx->ggml_ctx, z, 2);
+         }
+@@ -584,6 +592,9 @@ struct TinyImageAutoEncoder : public VAE {
+         ggml_tensor* z   = make_input(z_tensor);
+         auto runner_ctx  = get_context();
+         ggml_tensor* out = decode_graph ? taesd.decode(&runner_ctx, z) : taesd.encode(&runner_ctx, z);
++        if (out == nullptr) {
++            return nullptr;
++        }
+         ggml_build_forward_expand(gf, out);
+         return gf;
+     }
+@@ -591,6 +602,10 @@ struct TinyImageAutoEncoder : public VAE {
+     sd::Tensor<float> _compute(const int n_threads,
+                                const sd::Tensor<float>& z_tensor,
+                                bool decode_graph) override {
++        if (decode_only && !decode_graph) {
++            LOG_ERROR("TAE encode requested on a decode-only context");
++            return {};
++        }
+         auto get_graph = [&]() -> ggml_cgraph* {
+             return build_graph(z_tensor, decode_graph);
+         };
+@@ -646,6 +661,9 @@ struct TinyVideoAutoEncoder : public VAE {
+         ggml_tensor* z   = make_input(z_tensor);
+         auto runner_ctx  = get_context();
+         ggml_tensor* out = decode_graph ? taehv.decode(&runner_ctx, z) : taehv.encode(&runner_ctx, z);
++        if (out == nullptr) {
++            return nullptr;
++        }
+         ggml_build_forward_expand(gf, out);
+         return gf;
+     }
+@@ -653,6 +671,10 @@ struct TinyVideoAutoEncoder : public VAE {
+     sd::Tensor<float> _compute(const int n_threads,
+                                const sd::Tensor<float>& z_tensor,
+                                bool decode_graph) override {
++        if (decode_only && !decode_graph) {
++            LOG_ERROR("TAE encode requested on a decode-only context");
++            return {};
++        }
+         auto get_graph = [&]() -> ggml_cgraph* {
+             return build_graph(z_tensor, decode_graph);
+         };
+diff --git a/src/util.cpp b/src/util.cpp
+index 0b514bb..02bc417 100644
+--- a/src/util.cpp
++++ b/src/util.cpp
+@@ -1,5 +1,6 @@
+ #include "util.h"
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
+ #include <codecvt>
+ #include <cstdarg>
+@@ -268,6 +269,20 @@ int32_t sd_get_num_physical_cores() {
+     return n_threads > 0 ? (n_threads <= 4 ? n_threads : n_threads / 2) : 4;
+ }
+ 
++static std::atomic<bool> sd_cancel_flag{false};
++
++void sd_request_cancel() {
++    sd_cancel_flag.store(true);
++}
++
++void sd_clear_cancel() {
++    sd_cancel_flag.store(false);
++}
++
++bool sd_cancel_requested() {
++    return sd_cancel_flag.load();
++}
++
+ static sd_progress_cb_t sd_progress_cb = nullptr;
+ void* sd_progress_cb_data              = nullptr;
+ 

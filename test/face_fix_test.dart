@@ -91,6 +91,15 @@ void main() {
       expect(big.width, lessThanOrEqualTo(384));
       expect(big.height, 384);
     });
+
+    test('OpenCL maxSide caps refine at proven 512 longest side', () {
+      final size =
+          faceRefineSize(489, 512, isSdxl: false, maxSide: 512);
+      expect(size.width, lessThanOrEqualTo(512));
+      expect(size.height, lessThanOrEqualTo(512));
+      expect(size.width % 8, 0);
+      expect(size.height % 8, 0);
+    });
   });
 
   group('paste-back feather blending', () {
@@ -118,7 +127,7 @@ void main() {
       FaceFixSettings settings = const FaceFixSettings(),
       required FaceDetectorPort detector,
       FaceRefinePort? refine,
-      Future<bool> Function()? gate,
+      Future<bool> Function(int, int)? gate,
     }) {
       return runFaceFix(
         original: original,
@@ -185,11 +194,27 @@ void main() {
       );
     });
 
-    test('memory gate refuses: original, detector never runs', () async {
+    test('memory gate refuses per face at refine size: original kept',
+        () async {
       final detector = FakeDetector([face]);
-      final out = await run(detector: detector, gate: () async => false);
+      var refineCalls = 0;
+      final gateSizes = <(int, int)>[];
+      final out = await run(
+        detector: detector,
+        refine: (req) async {
+          refineCalls++;
+          return solid(req.width, req.height, 255, 0, 0);
+        },
+        gate: (w, h) async {
+          gateSizes.add((w, h));
+          return false;
+        },
+      );
       expect(identical(out, original), isTrue);
-      expect(detector.calls, 0);
+      expect(refineCalls, 0);
+      expect(gateSizes, hasLength(1));
+      expect(gateSizes.single.$1, greaterThan(0));
+      expect(gateSizes.single.$2, greaterThan(0));
     });
 
     test('success: refined face pasted, rest untouched', () async {

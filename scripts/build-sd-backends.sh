@@ -26,6 +26,9 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_ANDROID="$REPO_ROOT/local_plugins/sd_flutter_android/android"
+# Cooperative cancel + decode-only encode guards live as a patch over the
+# pinned sd.cpp submodule; apply before configuring any variant.
+bash "$REPO_ROOT/scripts/apply-sd-patches.sh"
 OUT_DIR="$PLUGIN_ANDROID/src/main/jniLibs/arm64-v8a"
 # Build dir under the repo's gitignored build/ — /tmp may be a small
 # tmpfs (512 MB here) and the two variants need gigabytes of objects.
@@ -176,7 +179,7 @@ build_variant opencl \
 # looks up. A missing export here is exactly the 2026-12-12 breakage.
 for lib in libsd_jni_vulkan.so libsd_jni_opencl.so; do
     exports="$("$LLVM_BIN/llvm-nm" -D --defined-only "$OUT_DIR/$lib")"
-    for sym in sd_ffi_init_ex sd_ffi_generate sd_ffi_generate_img2img; do
+    for sym in sd_ffi_init_ex sd_ffi_generate sd_ffi_generate_img2img sd_ffi_set_vae_decode_only sd_ffi_begin_generation sd_ffi_request_cancel sd_ffi_cancel_requested; do
         printf '%s\n' "$exports" | grep -q " T $sym\$" \
             || { echo "build-sd-backends: $lib MISSING export $sym" >&2; exit 1; }
     done

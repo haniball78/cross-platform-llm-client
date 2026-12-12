@@ -199,6 +199,7 @@ FaceCropRect faceCropRect(
   int cropWidth,
   int cropHeight, {
   required bool isSdxl,
+  int? maxSide,
 }) {
   int mult8(num v) => math.max(64, (v / 8).round() * 8);
   if (isSdxl) {
@@ -214,11 +215,19 @@ FaceCropRect faceCropRect(
   }
   final short = math.min(cropWidth, cropHeight);
   var scale = faceFixTargetShortSide / short;
+  // Backend cap (OpenCL: proven 512px longest side) wins over the
+  // generic long-side cap, exactly like the base-generation guard.
+  final longCap = maxSide == null
+      ? faceFixMaxLongSide
+      : math.min(faceFixMaxLongSide, maxSide);
   final longAfter = math.max(cropWidth, cropHeight) * scale;
-  if (longAfter > faceFixMaxLongSide) {
-    scale *= faceFixMaxLongSide / longAfter;
+  if (longAfter > longCap) {
+    scale *= longCap / longAfter;
   }
-  return (width: mult8(cropWidth * scale), height: mult8(cropHeight * scale));
+  return (
+    width: math.min(longCap, mult8(cropWidth * scale)),
+    height: math.min(longCap, mult8(cropHeight * scale)),
+  );
 }
 
 /// Elliptical inpaint mask over the face inside a refine-sized crop.
@@ -297,7 +306,8 @@ Future<img.Image> runFaceFix({
   required FaceRefinePort refine,
   required String negativePrompt,
   required bool isSdxl,
-  Future<bool> Function()? memoryGateAllows,
+  int? maxRefineSide,
+  Future<bool> Function(int width, int height)? memoryGateAllows,
   bool Function()? isCancelled,
   void Function(String message)? log,
 }) async {
@@ -308,10 +318,6 @@ Future<img.Image> runFaceFix({
     return original;
   }
   try {
-    if (memoryGateAllows != null && !await memoryGateAllows()) {
-      say('Face fix skipped: memory gate refused the refine pass');
-      return original;
-    }
     say('Face fix: detecting faces…');
     final detected = await detector.detect(original);
     final faces = detected
@@ -348,7 +354,17 @@ Future<img.Image> runFaceFix({
         width: rect.width,
         height: rect.height,
       );
-      final size = faceRefineSize(rect.width, rect.height, isSdxl: isSdxl);
+      final size = faceRefineSize(rect.width, rect.height,
+          isSdxl: isSdxl, maxSide: maxRefineSide);
+      // Re-check memory per face at the actual refine size: a phone
+      // that survived the base generation (and face 1) must not be
+      // tipped into LMK by face 2.
+      if (memoryGateAllows != null &&
+          !await memoryGateAllows(size.width, size.height)) {
+        say('Face fix skipped: memory gate refused refine '
+            '${size.width}x${size.height}');
+        return original;
+      }
       final upscaled = (size.width == rect.width && size.height == rect.height)
           ? crop
           : img.copyResize(
@@ -387,15 +403,15 @@ Future<img.Image> runFaceFix({
         say('Face fix: refine failed for face ${i + 1} — keeping original');
         return original;
       }
-      final backToCrop = (size.width == rect.width &&
-              size.height == rect.height)
-          ? refined
-          : img.copyResize(
-              refined,
-              width: rect.width,
-              height: rect.height,
-              interpolation: img.Interpolation.cubic,
-            );
+      final backToCrop =
+          (size.width == rect.width && size.height == rect.height)
+              ? refined
+              : img.copyResize(
+                  refined,
+                  width: rect.width,
+                  height: rect.height,
+                  interpolation: img.Interpolation.cubic,
+                );
       composite = pasteFeathered(composite, backToCrop, rect);
     }
     say('Face fix: done (${queue.length} face(s) refined)');

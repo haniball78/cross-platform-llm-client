@@ -44,7 +44,7 @@ with zipfile.ZipFile(apk) as z:
             print(dest)
 PYEOF
 
-REQUIRED="sd_ffi_init_ex sd_ffi_generate sd_ffi_generate_img2img"
+REQUIRED="sd_ffi_init_ex sd_ffi_generate sd_ffi_generate_img2img sd_ffi_set_vae_decode_only sd_ffi_begin_generation sd_ffi_request_cancel sd_ffi_cancel_requested"
 fail=0
 found=0
 for lib in "$TMP"/*.so; do

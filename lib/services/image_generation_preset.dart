@@ -70,17 +70,41 @@ class ImageGenerationPreset {
   /// The memory guard always wins over a preset or a user edit.
   /// SDXL generation is scaled down (aspect preserved) so neither
   /// side exceeds 384px; steps/CFG/negative are left alone.
-  ImageGenerationPreset guarded({required bool isSdxl}) {
+  ///
+  /// OpenCL SD 1.5 is capped at the device-proven 512px longest side:
+  /// 512x512 generated fine on the S24 Ultra, while the 512x768
+  /// portrait preset died allocating a 1152 MiB ggml OpenCL compute
+  /// buffer (2026-12-13). Aspect is preserved, so the portrait
+  /// preset runs 336x512 on OpenCL and keeps 512x768 on CPU (and on
+  /// the automatic CPU retry after an allocation failure). Until a
+  /// larger OpenCL size is proven on device, this cap stays.
+  ImageGenerationPreset guarded({
+    required bool isSdxl,
+    Backend backend = Backend.cpu,
+  }) {
     final base = normalized;
-    if (!isSdxl) return base;
-    final longest = base.width > base.height ? base.width : base.height;
-    if (longest <= 384) return base;
-    final scale = 384 / longest;
-    int scaled(int value) => (((value * scale) ~/ 8) * 8).clamp(256, 384);
-    return base.copyWith(
-      width: scaled(base.width),
-      height: scaled(base.height),
-    );
+    if (isSdxl) {
+      final longest = base.width > base.height ? base.width : base.height;
+      if (longest <= 384) return base;
+      final scale = 384 / longest;
+      int scaled(int value) => (((value * scale) ~/ 8) * 8).clamp(256, 384);
+      return base.copyWith(
+        width: scaled(base.width),
+        height: scaled(base.height),
+      );
+    }
+    if (backend == Backend.opencl) {
+      final longest = base.width > base.height ? base.width : base.height;
+      if (longest <= 512) return base;
+      final scale = 512 / longest;
+      int scaled(int value) =>
+          (((value * scale) ~/ 8) * 8).clamp(256, 512).toInt();
+      return base.copyWith(
+        width: scaled(base.width),
+        height: scaled(base.height),
+      );
+    }
+    return base;
   }
 
   @override
@@ -155,7 +179,10 @@ ImageGenerationPreset _heuristicPreset(String identity) {
     return ImageGenerationPreset(
       width: 384,
       height: 384,
-      steps: distilled ? 6 : 28,
+      // Non-distilled SDXL runs CPU-only at 384px on a phone; 28
+      // steps was unusably slow on device (2026-12-13). 20 is the
+      // honest default — the user can raise it in Settings.
+      steps: distilled ? 6 : 20,
       cfgScale: distilled ? 1.5 : 7,
       sampleMethod: distilled ? SampleMethod.euler : SampleMethod.dpmpp2m,
       schedule: distilled ? Schedule.discrete : Schedule.karras,
@@ -272,11 +299,36 @@ ImageGenerationPreset resolveImageGenerationSettings({
   required String loadedModelName,
   required String? presetModelName,
   required ImageGenerationPreset saved,
+  Backend backend = Backend.cpu,
 }) {
   final resolved = presetModelName == loadedModelName
       ? saved
       : imageGenerationPresetForModel(loadedModelName);
   return resolved.guarded(
     isSdxl: AppConstants.isSdxlImageModel(loadedModelName),
+    backend: backend,
   );
+}
+
+/// Whether a failed generation should be retried once on CPU.
+///
+/// Only a GPU compute-buffer allocation failure qualifies: that is
+/// the device-proven OpenCL failure (1152 MiB buffer at 512x768,
+/// 2026-12-13), and the same request fits in system RAM on CPU.
+/// Other failures (cancel, bad prompt, missing img2img) must not
+/// silently reload the model and burn minutes retrying.
+bool shouldFallbackToCpuAfterGenerationFailure({
+  required Backend backend,
+  required String? error,
+}) {
+  if (backend == Backend.cpu || backend == Backend.metal) return false;
+  final text = (error ?? '').toLowerCase();
+  if (text.contains('cancel')) return false;
+  final allocation = text.contains('alloc') &&
+      (text.contains('fail') || text.contains('buffer'));
+  final computeBuffer = text.contains('compute buffer');
+  final outOfMemory = text.contains('out of memory') ||
+      text.contains('out-of-memory') ||
+      text.contains('oom');
+  return allocation || computeBuffer || outOfMemory;
 }

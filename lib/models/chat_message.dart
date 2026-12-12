@@ -29,7 +29,6 @@ class ChatMessage {
   }
 
   ChatMessage({
-
     required this.id,
     required this.chatId,
     required this.role,
@@ -48,6 +47,35 @@ class ChatMessage {
     this.imageGenDurationMs,
     DateTime? timestamp,
   }) : timestamp = timestamp ?? DateTime.now();
+
+  ChatMessage copyWith({
+    String? content,
+    String? imageBase64,
+    double? tokensPerSec,
+    int? thoughtDurationSeconds,
+    int? imageGenDurationMs,
+  }) {
+    return ChatMessage(
+      id: id,
+      chatId: chatId,
+      role: role,
+      content: content ?? this.content,
+      imageBase64: imageBase64 ?? this.imageBase64,
+      imagePath: imagePath,
+      fileName: fileName,
+      fileContent: fileContent,
+      filePath: filePath,
+      fileType: fileType,
+      fileSize: fileSize,
+      cmdOutput: cmdOutput,
+      isCommand: isCommand,
+      tokensPerSec: tokensPerSec ?? this.tokensPerSec,
+      thoughtDurationSeconds:
+          thoughtDurationSeconds ?? this.thoughtDurationSeconds,
+      imageGenDurationMs: imageGenDurationMs ?? this.imageGenDurationMs,
+      timestamp: timestamp,
+    );
+  }
 
   Map<String, dynamic> toMap() => {
         'id': id,

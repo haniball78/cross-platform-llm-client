@@ -32,6 +32,20 @@ endif()
 # This gives 2-4x CPU speedup for matrix operations in ggml
 set(GGML_OPENMP ON CACHE BOOL "Enable OpenMP for CPU parallelization")
 
+# Apply MindLoca's sd.cpp patch (cooperative cancel + decode-only
+# VAE/TAE encode guards) to the pinned submodule before configuring it.
+# Idempotent; fails configure loudly if the submodule drifted.
+execute_process(
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/../../../scripts/apply-sd-patches.sh"
+    RESULT_VARIABLE SD_PATCH_RESULT
+    OUTPUT_VARIABLE SD_PATCH_OUTPUT
+    ERROR_VARIABLE SD_PATCH_ERROR
+)
+if(NOT SD_PATCH_RESULT EQUAL 0)
+    message(FATAL_ERROR "apply-sd-patches failed: ${SD_PATCH_OUTPUT} ${SD_PATCH_ERROR}")
+endif()
+message(STATUS "${SD_PATCH_OUTPUT}")
+
 # Add stable-diffusion.cpp
 set(SD_BUILD_EXAMPLES OFF CACHE BOOL "Disable SD examples")
 set(SD_BUILD_SHARED_LIBS OFF CACHE BOOL "Build SD as static")

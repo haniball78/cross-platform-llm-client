@@ -2,6 +2,8 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <android/log.h>
 #ifdef SD_JNI_HAVE_VULKAN
 #include <vulkan/vulkan.h>
@@ -262,12 +264,15 @@ Java_com_example_sd_1flutter_1android_SdFlutterAndroidPlugin_initModel(
     int cores = sd_get_num_physical_cores();
     params.n_threads = (cores > 4) ? 4 : cores;
 
-    // Free each component's params after its stage (sd.cpp default):
-    // keeping buffers alive between generations is what lets a heavy
-    // model's peak memory linger until LMK kills other apps.
+    // free_params_immediately makes the context single-use: sd.cpp
+    // frees each component's parameter buffer after its stage and
+    // never reloads it, so a second generation (or face refine)
+    // would run with freed weights. Keep params; the Dart-side
+    // memory gate is the LMK protection.
     // wtype stays at the sd_ctx_params_init default SD_TYPE_COUNT, so
     // tensors keep their file types — never force FP16 here.
-    params.free_params_immediately = true;
+    params.free_params_immediately = false;
+    params.vae_decode_only = true;
 
     LOGI("Initializing SD model from: %s (threads=%d, useGpu=%d)", path, params.n_threads, use_gpu == JNI_TRUE ? 1 : 0);
     g_sd_ctx = new_sd_ctx(&params);
@@ -384,6 +389,18 @@ Java_com_example_sd_1flutter_1android_SdFlutterAndroidPlugin_unloadModel(
 // during the transition period.
 static sd_ctx_t* g_ffi_sd_ctx = nullptr;
 static std::string g_ffi_model_path;
+// Whether the NEXT context is decode-only. sd.cpp defaults
+// vae_decode_only=true; a decode-only context has no VAE/TAE encoder,
+// so img2img (face-fix refine) must never run on it — that null
+// encoder SIGSEGV'd on device 2026-12-13. Dart sets this before
+// sd_ffi_init_ex: false (full VAE, encode-capable) when face fix is
+// on, true (TAESD fast decode) when it is off.
+static std::atomic<bool> g_ffi_vae_decode_only{true};
+// Cooperative cancel, keyed by Dart job id so a cancel that lands
+// before the generation isolate starts the native call still cancels
+// that job, and a stale cancel can never kill the next job.
+static std::atomic<int64_t> g_ffi_active_job{0};
+static std::atomic<int64_t> g_ffi_cancel_job{0};
 
 // FFI callback function pointers (C-style, no JVM involved)
 typedef void (*sd_ffi_progress_fn)(int step, int steps, float time);
@@ -425,6 +442,39 @@ SD_FFI_API void sd_ffi_set_progress_callback(sd_ffi_progress_fn cb) {
 SD_FFI_API void sd_ffi_set_log_callback(sd_ffi_log_fn cb) {
     g_ffi_log = cb;
     sd_set_log_callback(cb ? sd_ffi_log_trampoline : nullptr, nullptr);
+}
+
+// Set whether the next sd_ffi_init_ex context is decode-only.
+// Must be called before init; changing it does not affect a live
+// context (vae_decode_only is a context-creation parameter).
+SD_FFI_API void sd_ffi_set_vae_decode_only(bool decode_only) {
+    g_ffi_vae_decode_only.store(decode_only);
+}
+
+// Mark job_id as the active generation. A cancel already requested
+// for this job stays in force; any other job's stale cancel clears.
+SD_FFI_API void sd_ffi_begin_generation(int64_t job_id) {
+    g_ffi_active_job.store(job_id);
+    if (g_ffi_cancel_job.load() == job_id && job_id != 0) {
+        sd_request_cancel();
+    } else {
+        sd_clear_cancel();
+    }
+}
+
+// Request cancellation of job_id. Safe to call from any thread /
+// isolate: it only sets atomics that sd.cpp checks between stages,
+// between sampler conditions, and (CPU) inside ggml graph compute.
+SD_FFI_API void sd_ffi_request_cancel(int64_t job_id) {
+    if (job_id == 0) return;
+    g_ffi_cancel_job.store(job_id);
+    if (g_ffi_active_job.load() == job_id) {
+        sd_request_cancel();
+    }
+}
+
+SD_FFI_API bool sd_ffi_cancel_requested(int64_t job_id) {
+    return job_id != 0 && g_ffi_cancel_job.load() == job_id;
 }
 
 // Extended init with full stable-diffusion.cpp parameter exposure.
@@ -479,6 +529,9 @@ SD_FFI_API void* sd_ffi_init_ex(const char* model_path,
     // forcing FP16 on a quantized GGUF expands weights in RAM and got
     // the phone LMK-killed (2026-12-12).
     params.free_params_immediately = free_params_immediately;
+    // Explicit, never sd.cpp's decode-only default by accident: the
+    // Dart side chose this based on whether img2img must work.
+    params.vae_decode_only = g_ffi_vae_decode_only.load();
     params.wtype = (sd_type_t)wtype;
     params.offload_params_to_cpu = offload_params_to_cpu;
     params.enable_mmap = enable_mmap;
@@ -506,9 +559,10 @@ SD_FFI_API void* sd_ffi_init_ex(const char* model_path,
         LOGI("[FFI] Using TAESD for fast decode: %s", taesd_path);
     }
 
-    LOGI("[FFI] Initializing SD model: %s (threads=%d, flash_attn=%d, wtype=%d, backend=%d, offload=%d, mmap=%d, keep_vae_cpu=%d)",
+    LOGI("[FFI] Initializing SD model: %s (threads=%d, flash_attn=%d, wtype=%d, backend=%d, offload=%d, mmap=%d, keep_vae_cpu=%d, vae_decode_only=%d, free_params_immediately=%d)",
          model_path, params.n_threads, flash_attn, wtype, backend,
-         offload_params_to_cpu, enable_mmap, keep_vae_on_cpu);
+         offload_params_to_cpu, enable_mmap, keep_vae_on_cpu,
+         params.vae_decode_only, params.free_params_immediately);
 
     g_ffi_sd_ctx = new_sd_ctx(&params);
     return g_ffi_sd_ctx;
@@ -516,7 +570,7 @@ SD_FFI_API void* sd_ffi_init_ex(const char* model_path,
 
 // Convenience wrapper around sd_ffi_init_ex with defaults for optional params.
 SD_FFI_API void* sd_ffi_init(const char* model_path, int n_threads, bool flash_attn, bool vae_tiling, const char* taesd_path, int wtype, int backend) {
-    return sd_ffi_init_ex(model_path, n_threads, flash_attn, vae_tiling, taesd_path, nullptr, nullptr, wtype, backend, false, false, false, 0.0f, true);
+    return sd_ffi_init_ex(model_path, n_threads, flash_attn, vae_tiling, taesd_path, nullptr, nullptr, wtype, backend, false, false, false, 0.0f, false);
 }
 
 // Free model context.
@@ -641,11 +695,15 @@ static uint8_t* sd_ffi_generate_impl(void* ctx,
     free(init_rgb);
 
     if (!result) {
-        LOGE("[FFI] generate_image returned null");
+        LOGE("[FFI] generate_image returned null%s",
+             sd_cancel_requested() ? " (cancelled)" : "");
         return nullptr;
     }
-    if (result->channel != 3) {
-        LOGE("[FFI] Unexpected channel count: %d", result->channel);
+    if (result->data == nullptr || result->width == 0 ||
+        result->height == 0 || result->channel != 3) {
+        LOGE("[FFI] Invalid result image: data=%p %ux%u channels=%u",
+             (void*)result->data, result->width, result->height,
+             result->channel);
         free(result->data);
         free(result);
         return nullptr;
@@ -718,6 +776,13 @@ SD_FFI_API uint8_t* sd_ffi_generate_img2img(void* ctx,
                          size_t* out_size) {
     if (!init_rgba || init_width <= 0 || init_height <= 0) {
         LOGE("[FFI] img2img called without a valid init image");
+        if (out_size) *out_size = 0;
+        return nullptr;
+    }
+    if (init_width != width || init_height != height ||
+        (mask && (mask_width != width || mask_height != height))) {
+        LOGE("[FFI] img2img dimension mismatch: out %dx%d init %dx%d mask %dx%d",
+             width, height, init_width, init_height, mask_width, mask_height);
         if (out_size) *out_size = 0;
         return nullptr;
     }
