@@ -309,6 +309,53 @@ typedef SdFfiGenerate = Pointer<Uint8> Function(
   Pointer<IntPtr> outSize,
 );
 
+/// img2img/inpaint: init image as RGBA bytes (initWidth x initHeight
+/// x 4; the wrapper converts to the 3 channels sd.cpp's VAE encoder
+/// expects), optional single-channel mask (255 = regenerate,
+/// 0 = keep; nullptr = regenerate everywhere), denoising strength.
+typedef SdFfiGenerateImg2ImgNative = Pointer<Uint8> Function(
+  Pointer<Void> ctx,
+  Pointer<Utf8> prompt,
+  Pointer<Utf8> negativePrompt,
+  Int32 width,
+  Int32 height,
+  Int32 steps,
+  Int64 seed,
+  Float cfgScale,
+  Int32 sampleMethod,
+  Int32 schedule,
+  Bool vaeTiling,
+  Pointer<Uint8> initRgba,
+  Int32 initWidth,
+  Int32 initHeight,
+  Pointer<Uint8> mask,
+  Int32 maskWidth,
+  Int32 maskHeight,
+  Float strength,
+  Pointer<IntPtr> outSize,
+);
+typedef SdFfiGenerateImg2Img = Pointer<Uint8> Function(
+  Pointer<Void> ctx,
+  Pointer<Utf8> prompt,
+  Pointer<Utf8> negativePrompt,
+  int width,
+  int height,
+  int steps,
+  int seed,
+  double cfgScale,
+  int sampleMethod,
+  int schedule,
+  bool vaeTiling,
+  Pointer<Uint8> initRgba,
+  int initWidth,
+  int initHeight,
+  Pointer<Uint8> mask,
+  int maskWidth,
+  int maskHeight,
+  double strength,
+  Pointer<IntPtr> outSize,
+);
+
 typedef SdFfiGetCoresNative = Int32 Function();
 typedef SdFfiGetCores = int Function();
 
@@ -359,6 +406,7 @@ class SdFfiBindings {
   static late SdFfiInitEx initEx;
   static late SdFfiFree freeCtx;
   static late SdFfiGenerate generate;
+  static late SdFfiGenerateImg2Img generateImg2Img;
   static late SdFfiGetCores getCores;
 
   static Pointer<NativeFunction<ProgressCallbackNative>>? _progressPtr;
@@ -413,6 +461,9 @@ class SdFfiBindings {
 
     generate = _lib!
         .lookupFunction<SdFfiGenerateNative, SdFfiGenerate>('sd_ffi_generate');
+
+    generateImg2Img = _lib!.lookupFunction<SdFfiGenerateImg2ImgNative,
+        SdFfiGenerateImg2Img>('sd_ffi_generate_img2img');
 
     getCores = _lib!
         .lookupFunction<SdFfiGetCoresNative, SdFfiGetCores>('sd_ffi_get_cores');

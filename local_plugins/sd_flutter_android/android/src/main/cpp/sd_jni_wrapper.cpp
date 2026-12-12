@@ -529,10 +529,23 @@ SD_FFI_API void sd_ffi_free(void* ctx) {
     }
 }
 
-// Generate image. Returns malloc'd RGB buffer (caller must free).
-// out_size: receives buffer size in bytes (width * height * 3).
-// Returns NULL on failure.
-SD_FFI_API uint8_t* sd_ffi_generate(void* ctx,
+// Shared generation core for txt2img and img2img/inpaint.
+//
+// init_rgba: optional RGBA init image (init_width x init_height x 4).
+//   sd.cpp's VAE encoder expects a 3-channel image, so the wrapper
+//   converts RGBA -> RGB into its own malloc'd buffer (alpha dropped;
+//   generated images are opaque), points params.init_image at it for
+//   the duration of generate_image(), and frees it exactly once after.
+// mask: optional single-channel inpaint mask (mask_width x
+//   mask_height bytes, 255 = regenerate, 0 = keep; sd.cpp rounds it
+//   to binary). It points straight into the caller's buffer, which
+//   the caller keeps alive until this call returns — sd.cpp copies
+//   both images into tensors synchronously and retains neither.
+// strength: img2img denoising strength, clamped to [0, 1].
+// With init_rgba == NULL this is exactly the old txt2img path:
+// sd_img_gen_params_init leaves init_image/mask_image zeroed and
+// sd.cpp substitutes a full-regenerate mask itself.
+static uint8_t* sd_ffi_generate_impl(void* ctx,
                          const char* prompt,
                          const char* negative_prompt,
                          int width,
@@ -543,6 +556,13 @@ SD_FFI_API uint8_t* sd_ffi_generate(void* ctx,
                          int sample_method,
                          int schedule,
                          bool vae_tiling,
+                         const uint8_t* init_rgba,
+                         int init_width,
+                         int init_height,
+                         const uint8_t* mask,
+                         int mask_width,
+                         int mask_height,
+                         float strength,
                          size_t* out_size) {
     if (!ctx || !out_size) return nullptr;
     *out_size = 0;
@@ -572,6 +592,37 @@ SD_FFI_API uint8_t* sd_ffi_generate(void* ctx,
     // models get low CFG there) or the user's Settings edit is the
     // value that must reach sd.cpp.
 
+    uint8_t* init_rgb = nullptr;
+    if (init_rgba && init_width > 0 && init_height > 0) {
+        size_t pixels = (size_t)init_width * (size_t)init_height;
+        init_rgb = (uint8_t*)malloc(pixels * 3);
+        if (!init_rgb) {
+            LOGE("[FFI] malloc failed for init image RGB conversion");
+            return nullptr;
+        }
+        for (size_t i = 0; i < pixels; i++) {
+            init_rgb[i * 3 + 0] = init_rgba[i * 4 + 0];
+            init_rgb[i * 3 + 1] = init_rgba[i * 4 + 1];
+            init_rgb[i * 3 + 2] = init_rgba[i * 4 + 2];
+        }
+        params.init_image.width = (uint32_t)init_width;
+        params.init_image.height = (uint32_t)init_height;
+        params.init_image.channel = 3;
+        params.init_image.data = init_rgb;
+        params.strength = strength < 0.0f ? 0.0f
+                          : strength > 1.0f ? 1.0f : strength;
+        if (mask && mask_width > 0 && mask_height > 0) {
+            params.mask_image.width = (uint32_t)mask_width;
+            params.mask_image.height = (uint32_t)mask_height;
+            params.mask_image.channel = 1;
+            // Caller-owned; sd.cpp only reads it during generate_image.
+            params.mask_image.data = (uint8_t*)mask;
+        }
+        LOGI("[FFI] img2img: init %dx%d, mask %s, strength=%.2f",
+             init_width, init_height,
+             params.mask_image.data ? "yes" : "no", params.strength);
+    }
+
     LOGI("[FFI] Generating: %s (%dx%d, steps=%d, seed=%ld, cfg=%.1f, method=%d, sched=%d)",
          params.prompt, params.width, params.height, steps, (long)seed, cfg_scale,
          sample_method, schedule);
@@ -584,6 +635,10 @@ SD_FFI_API uint8_t* sd_ffi_generate(void* ctx,
     LOGI("[FFI] [PHASE] Calling generate_image()...");
     sd_image_t* result = generate_image((sd_ctx_t*)ctx, &params);
     LOGI("[FFI] [PHASE] generate_image() returned");
+
+    // sd.cpp copied init/mask into tensors during the call; the
+    // wrapper-owned RGB conversion buffer dies here, exactly once.
+    free(init_rgb);
 
     if (!result) {
         LOGE("[FFI] generate_image returned null");
@@ -612,6 +667,66 @@ SD_FFI_API uint8_t* sd_ffi_generate(void* ctx,
     free(result);
     LOGI("[FFI] [PHASE] Returning buffer to Dart");
     return buf;
+}
+
+// Generate image from text. Returns malloc'd RGB buffer (caller must
+// free). out_size receives width * height * 3. NULL on failure.
+SD_FFI_API uint8_t* sd_ffi_generate(void* ctx,
+                         const char* prompt,
+                         const char* negative_prompt,
+                         int width,
+                         int height,
+                         int steps,
+                         int64_t seed,
+                         float cfg_scale,
+                         int sample_method,
+                         int schedule,
+                         bool vae_tiling,
+                         size_t* out_size) {
+    return sd_ffi_generate_impl(ctx, prompt, negative_prompt, width, height,
+                                steps, seed, cfg_scale, sample_method,
+                                schedule, vae_tiling,
+                                nullptr, 0, 0, nullptr, 0, 0, 0.0f,
+                                out_size);
+}
+
+// img2img / inpaint generation (face-fix refine pass).
+// init_rgba: init_width x init_height x 4 bytes, required.
+// mask: optional mask_width x mask_height single-channel bytes
+//   (255 = regenerate, 0 = keep); NULL means regenerate everywhere.
+// strength: denoising strength in [0, 1].
+// Same return contract as sd_ffi_generate. The caller keeps
+// init_rgba/mask alive until the call returns.
+SD_FFI_API uint8_t* sd_ffi_generate_img2img(void* ctx,
+                         const char* prompt,
+                         const char* negative_prompt,
+                         int width,
+                         int height,
+                         int steps,
+                         int64_t seed,
+                         float cfg_scale,
+                         int sample_method,
+                         int schedule,
+                         bool vae_tiling,
+                         const uint8_t* init_rgba,
+                         int init_width,
+                         int init_height,
+                         const uint8_t* mask,
+                         int mask_width,
+                         int mask_height,
+                         float strength,
+                         size_t* out_size) {
+    if (!init_rgba || init_width <= 0 || init_height <= 0) {
+        LOGE("[FFI] img2img called without a valid init image");
+        if (out_size) *out_size = 0;
+        return nullptr;
+    }
+    return sd_ffi_generate_impl(ctx, prompt, negative_prompt, width, height,
+                                steps, seed, cfg_scale, sample_method,
+                                schedule, vae_tiling,
+                                init_rgba, init_width, init_height,
+                                mask, mask_width, mask_height, strength,
+                                out_size);
 }
 
 // Get number of physical CPU cores.

@@ -212,6 +212,15 @@ class SdIsolateProcessor {
     SampleMethod sampleMethod = SampleMethod.dpmpp2m,
     Schedule schedule = Schedule.karras,
     bool vaeTiling = false,
+    // img2img/inpaint (face-fix refine). All null/0 = plain txt2img,
+    // byte-identical to the message before img2img existed.
+    Uint8List? initRgba,
+    int initWidth = 0,
+    int initHeight = 0,
+    Uint8List? mask,
+    int maskWidth = 0,
+    int maskHeight = 0,
+    double strength = 0.0,
   }) {
     return {
       'command': 'generate',
@@ -225,6 +234,13 @@ class SdIsolateProcessor {
       'sampleMethod': sampleMethod.index,
       'schedule': schedule.index,
       'vaeTiling': vaeTiling,
+      'initRgba': initRgba,
+      'initWidth': initWidth,
+      'initHeight': initHeight,
+      'mask': mask,
+      'maskWidth': maskWidth,
+      'maskHeight': maskHeight,
+      'strength': strength,
     };
   }
 
@@ -239,6 +255,13 @@ class SdIsolateProcessor {
     SampleMethod sampleMethod = SampleMethod.dpmpp2m,
     Schedule schedule = Schedule.karras,
     bool vaeTiling = false,
+    Uint8List? initRgba,
+    int initWidth = 0,
+    int initHeight = 0,
+    Uint8List? mask,
+    int maskWidth = 0,
+    int maskHeight = 0,
+    double strength = 0.0,
   }) async {
     if (_disposed) {
       return GenerationResult(error: 'Processor is disposed');
@@ -267,6 +290,13 @@ class SdIsolateProcessor {
       sampleMethod: sampleMethod,
       schedule: schedule,
       vaeTiling: vaeTiling,
+      initRgba: initRgba,
+      initWidth: initWidth,
+      initHeight: initHeight,
+      mask: mask,
+      maskWidth: maskWidth,
+      maskHeight: maskHeight,
+      strength: strength,
     ));
 
     return _activeCompleter!.future;
@@ -450,22 +480,72 @@ class SdIsolateProcessor {
     final negPtr = negativePrompt.toNativeUtf8();
     final outSizePtr = calloc<IntPtr>(1);
 
+    // img2img inputs (face-fix refine). Buffers are copied into
+    // native memory, kept alive across the synchronous FFI call
+    // (sd.cpp copies them into tensors and retains neither), and
+    // freed exactly once in the finally below.
+    final initRgba = message['initRgba'] as Uint8List?;
+    final initWidth = (message['initWidth'] as num?)?.toInt() ?? 0;
+    final initHeight = (message['initHeight'] as num?)?.toInt() ?? 0;
+    final mask = message['mask'] as Uint8List?;
+    final maskWidth = (message['maskWidth'] as num?)?.toInt() ?? 0;
+    final maskHeight = (message['maskHeight'] as num?)?.toInt() ?? 0;
+    final strength = (message['strength'] as num?)?.toDouble() ?? 0.0;
+    Pointer<Uint8>? initPtr;
+    Pointer<Uint8>? maskPtr;
+    if (initRgba != null &&
+        initWidth > 0 &&
+        initHeight > 0 &&
+        initRgba.length == initWidth * initHeight * 4) {
+      initPtr = calloc<Uint8>(initRgba.length);
+      initPtr.asTypedList(initRgba.length).setAll(0, initRgba);
+      if (mask != null &&
+          maskWidth > 0 &&
+          maskHeight > 0 &&
+          mask.length == maskWidth * maskHeight) {
+        maskPtr = calloc<Uint8>(mask.length);
+        maskPtr.asTypedList(mask.length).setAll(0, mask);
+      }
+    }
+
     try {
       print('[Isolate] Calling FFI generate()...');
-      final resultPtr = SdFfiBindings.generate(
-        ctx,
-        promptPtr,
-        negPtr,
-        width,
-        height,
-        steps,
-        seed,
-        cfgScale,
-        sampleMethod,
-        schedule,
-        vaeTiling,
-        outSizePtr,
-      );
+      final resultPtr = initPtr != null
+          ? SdFfiBindings.generateImg2Img(
+              ctx,
+              promptPtr,
+              negPtr,
+              width,
+              height,
+              steps,
+              seed,
+              cfgScale,
+              sampleMethod,
+              schedule,
+              vaeTiling,
+              initPtr,
+              initWidth,
+              initHeight,
+              maskPtr ?? nullptr,
+              maskPtr != null ? maskWidth : 0,
+              maskPtr != null ? maskHeight : 0,
+              strength,
+              outSizePtr,
+            )
+          : SdFfiBindings.generate(
+              ctx,
+              promptPtr,
+              negPtr,
+              width,
+              height,
+              steps,
+              seed,
+              cfgScale,
+              sampleMethod,
+              schedule,
+              vaeTiling,
+              outSizePtr,
+            );
       print(
           '[Isolate] FFI generate() returned, resultPtr=${resultPtr.address}');
 
@@ -510,6 +590,8 @@ class SdIsolateProcessor {
       calloc.free(promptPtr);
       calloc.free(negPtr);
       calloc.free(outSizePtr);
+      if (initPtr != null) calloc.free(initPtr);
+      if (maskPtr != null) calloc.free(maskPtr);
       print('[Isolate] _runGeneration finished');
     }
   }

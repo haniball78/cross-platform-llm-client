@@ -8,6 +8,8 @@ import '../core/constants.dart';
 import '../core/ui.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import 'app_log_service.dart';
+import 'face_detector_mlkit.dart';
+import 'face_fix.dart';
 import 'hive_service.dart';
 import 'image_generation_preset.dart';
 import 'model_load_gate.dart';
@@ -37,6 +39,23 @@ class LocalImageService extends GetxService {
       _hive.getSetting<String>(AppConstants.keyImageModelPath);
   String? get lastModelName =>
       _hive.getSetting<String>(AppConstants.keyImageModelName);
+
+  /// Face-fix user settings, read fresh each generation so a toggle
+  /// flip applies to the very next image. Defaults make existing
+  /// users get face fix ON without touching Settings; a model
+  /// preset never overwrites these keys.
+  FaceFixSettings get faceFixSettings => FaceFixSettings(
+        enabled: _hive.getSetting<bool>(AppConstants.keyImageFaceFixEnabled,
+                defaultValue: AppConstants.defaultImageFaceFixEnabled) ??
+            AppConstants.defaultImageFaceFixEnabled,
+        strength: _hive.getSetting<double>(
+                AppConstants.keyImageFaceFixStrength,
+                defaultValue: AppConstants.defaultImageFaceFixStrength) ??
+            AppConstants.defaultImageFaceFixStrength,
+        margin: _hive.getSetting<double>(AppConstants.keyImageFaceFixMargin,
+                defaultValue: AppConstants.defaultImageFaceFixMargin) ??
+            AppConstants.defaultImageFaceFixMargin,
+      ).normalized;
 
   ImageGenerationPreset get _savedGenerationSettings => ImageGenerationPreset(
         width: _hive.getSetting<int>(AppConstants.keyImageGenWidth,
@@ -526,6 +545,7 @@ class LocalImageService extends GetxService {
   // rendering natively. Track it so its progress is ignored and a new request
   // gets a clear message instead of a generic failure.
   bool _nativeJobRunning = false;
+  bool _faceFixRunning = false;
   int _jobId = 0;
 
   /// Why the last [generateImage] call returned null, when known.
@@ -644,11 +664,16 @@ class LocalImageService extends GetxService {
           );
         }
       } else {
-        // Subscribe to progress and log streams
+        // Subscribe to progress and log streams. During the face-fix
+        // pass the refine steps are not forwarded: the chat progress
+        // UI is step/total for the base image and would jump
+        // backwards; latestLog carries the face-fix status instead.
         progressSub = _processor!.progressStream.listen((update) {
           print(
               '[LocalImageService] Progress: step ${update.step}/${update.totalSteps}');
-          onProgress?.call(update.step, update.totalSteps);
+          if (!_faceFixRunning) {
+            onProgress?.call(update.step, update.totalSteps);
+          }
         });
         logSub = _processor!.logStream.listen((log) {
           print('[LocalImageService] Log [L${log.level}]: ${log.message}');
@@ -665,15 +690,16 @@ class LocalImageService extends GetxService {
           sampleMethod: generation.sampleMethod,
           schedule: generation.schedule,
         );
-
-        await progressSub.cancel();
-        await logSub.cancel();
+        // Subscriptions stay alive through the face-fix pass below
+        // (its log lines land in latestLog); cancelled after encode.
       }
 
       print(
           '[LocalImageService] Generation result: error=${result.error}, bytes=${result.rgbBytes?.length}, ${result.width}x${result.height}');
 
       if (result.error != null || result.rgbBytes == null) {
+        await progressSub?.cancel();
+        await logSub?.cancel();
         print('[LocalImageService] Generation failed: ${result.error}');
         Get.find<AppLogService>().error(
           'Local image generation failed',
@@ -701,15 +727,25 @@ class LocalImageService extends GetxService {
         );
         pngBytes = Uint8List.fromList(img.encodePng(image));
       } else {
-        final image = img.Image.fromBytes(
+        var image = img.Image.fromBytes(
           width: result.width,
           height: result.height,
           bytes: result.rgbBytes!.buffer,
           numChannels: 3,
         );
+        // Face-fix second pass (Android FFI path only; the iOS
+        // wrappers cannot img2img). runFaceFix returns the original
+        // image on any failure, so generation cannot break here.
+        image = await _runFaceFixPass(
+          image,
+          generation: generation,
+          onProgress: onProgress,
+        );
         pngBytes = Uint8List.fromList(img.encodePng(image));
       }
 
+      await progressSub?.cancel();
+      await logSub?.cancel();
       print('[LocalImageService] PNG encoded: ${pngBytes.length} bytes');
 
       isGenerating.value = false;
@@ -724,6 +760,94 @@ class LocalImageService extends GetxService {
           details:
               'backend=${currentBackend.value.displayName}, model=${loadedModelName.value}, error=$e');
       return null;
+    }
+  }
+
+  /// ADetailer-style face refinement over the just-generated image.
+  /// Uses the loaded model's own preset steps/CFG/sampler/schedule
+  /// (so LCM/Lightning models refine at their low CFG too) and the
+  /// user's negative prompt; only the refine prompt is face-specific.
+  /// The memory gate re-checks available RAM before refining: the
+  /// model is already resident, so the estimate is refine
+  /// activations only, but a phone that just survived generation
+  /// must not be tipped into LMK by a second pass.
+  Future<img.Image> _runFaceFixPass(
+    img.Image image, {
+    required ImageGenerationPreset generation,
+    void Function(int step, int totalSteps)? onProgress,
+  }) async {
+    final settings = faceFixSettings;
+    if (!settings.enabled) {
+      print('[LocalImageService] Face fix off — skipping');
+      return image;
+    }
+    final jobId = _jobId;
+    _faceFixRunning = true;
+    try {
+      // Hold the chat progress UI at its finishing state while the
+      // face pass runs; latestLog carries the detailed status.
+      onProgress?.call(generation.steps, generation.steps);
+      return await runFaceFix(
+        original: image,
+        settings: settings,
+        detector: MlKitFaceDetector(),
+        negativePrompt: generation.negativePrompt,
+        isSdxl: AppConstants.isSdxlImageModel(loadedModelName.value),
+        isCancelled: () => jobId != _jobId,
+        log: (message) {
+          print('[LocalImageService] $message');
+          latestLog.value = message;
+        },
+        memoryGateAllows: () async {
+          if (!Platform.isAndroid) return true;
+          var availableBytes = 0;
+          try {
+            availableBytes =
+                await SdFlutterAndroid.getAvailableMemory() * 1024 * 1024;
+          } catch (e) {
+            print('[LocalImageService] Face-fix memory check failed: $e');
+          }
+          final gate = evaluateLoadGate(
+            estimatedBytes: 500 * 1024 * 1024,
+            availableBytes: availableBytes,
+          );
+          print('[LocalImageService] Face-fix memory gate: estimated '
+              '${gate.estimatedLabel}, available ${gate.availableLabel}, '
+              'allowed=${gate.allowed}');
+          return gate.allowed;
+        },
+        refine: (request) async {
+          final result = await _processor!.generate(
+            prompt: request.prompt,
+            negativePrompt: request.negativePrompt,
+            width: request.width,
+            height: request.height,
+            steps: generation.steps,
+            cfgScale: generation.cfgScale,
+            sampleMethod: generation.sampleMethod,
+            schedule: generation.schedule,
+            initRgba: request.initRgba,
+            initWidth: request.width,
+            initHeight: request.height,
+            mask: request.mask,
+            maskWidth: request.width,
+            maskHeight: request.height,
+            strength: request.strength,
+          );
+          if (result.error != null || result.rgbBytes == null) {
+            print('[LocalImageService] Face refine failed: ${result.error}');
+            return null;
+          }
+          return img.Image.fromBytes(
+            width: result.width,
+            height: result.height,
+            bytes: result.rgbBytes!.buffer,
+            numChannels: 3,
+          );
+        },
+      );
+    } finally {
+      _faceFixRunning = false;
     }
   }
 }

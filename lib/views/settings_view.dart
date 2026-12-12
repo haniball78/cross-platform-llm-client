@@ -1211,6 +1211,72 @@ class SettingsView extends GetView<SettingsController> {
         ]),
       ),
 
+      // Face fix: detect faces after generation, refine each crop,
+      // paste back. User-adjustable; model presets never touch it.
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+        child: Row(children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Face fix', style: t.body),
+                const SizedBox(height: 2),
+                Text(
+                  controller.imageFaceFixEnabled.value
+                      ? 'On — faces are detected and refined after '
+                          'generation. Adds generation time (one extra '
+                          'refine pass per face).'
+                      : 'Off — images are returned exactly as generated.',
+                  style: t.small,
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            value: controller.imageFaceFixEnabled.value,
+            onChanged: controller.setImageFaceFixEnabled,
+          ),
+        ]),
+      ),
+      if (controller.imageFaceFixEnabled.value) ...[
+        _sliderRow(
+          context,
+          label: 'Face-fix strength',
+          valueLabel: controller.imageFaceFixStrength.value
+              .toStringAsFixed(2),
+          value: controller.imageFaceFixStrength.value
+              .clamp(AppConstants.minImageFaceFixStrength,
+                  AppConstants.maxImageFaceFixStrength)
+              .toDouble(),
+          min: AppConstants.minImageFaceFixStrength,
+          max: AppConstants.maxImageFaceFixStrength,
+          divisions: 14,
+          caption:
+              'How strongly the face crop is re-rendered. About 0.40 '
+              'repairs features without changing the face; higher '
+              'changes more and can drift identity.',
+          onChanged: controller.setImageFaceFixStrength,
+        ),
+        _sliderRow(
+          context,
+          label: 'Face-fix crop margin',
+          valueLabel:
+              '${controller.imageFaceFixMargin.value.toStringAsFixed(2)}×',
+          value: controller.imageFaceFixMargin.value
+              .clamp(AppConstants.minImageFaceFixMargin,
+                  AppConstants.maxImageFaceFixMargin)
+              .toDouble(),
+          min: AppConstants.minImageFaceFixMargin,
+          max: AppConstants.maxImageFaceFixMargin,
+          divisions: 13,
+          caption:
+              'How much context around the face is included in the '
+              'refine crop. About 1.75× covers hairline and jaw.',
+          onChanged: controller.setImageFaceFixMargin,
+        ),
+      ],
+
       // GPU safety
       _sliderRow(
         context,

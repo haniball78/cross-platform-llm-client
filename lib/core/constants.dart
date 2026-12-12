@@ -150,6 +150,12 @@ class AppConstants {
   /// means the loaded model's preset replaces stale settings.
   static const String keyImageGenPresetModel = 'image_gen_preset_model';
   static const String keyImageGenQuantization = 'image_gen_quantization';
+
+  /// Face-fix second pass (ADetailer-style crop + img2img refine).
+  /// User settings, never overwritten by a model preset.
+  static const String keyImageFaceFixEnabled = 'image_face_fix_enabled';
+  static const String keyImageFaceFixStrength = 'image_face_fix_strength';
+  static const String keyImageFaceFixMargin = 'image_face_fix_margin';
   static const String keyFontScale = 'font_scale';
   static const String keyBatchModeWarningAccepted =
       'batch_mode_warning_accepted';
@@ -174,6 +180,17 @@ class AppConstants {
   static const bool defaultImageGenForceCpu = true;
   static const int defaultImageGenGpuGuardMb = 1843; // 1.8 GB
   static const int defaultImageGenSize = 0; // legacy square-size setting
+
+  /// Face fix defaults: ON (existing users get it without touching
+  /// settings), strength 0.4 repairs features without changing the
+  /// face's identity, margin 1.75x gives the crop hairline/jaw context.
+  static const bool defaultImageFaceFixEnabled = true;
+  static const double defaultImageFaceFixStrength = 0.4;
+  static const double minImageFaceFixStrength = 0.1;
+  static const double maxImageFaceFixStrength = 0.8;
+  static const double defaultImageFaceFixMargin = 1.75;
+  static const double minImageFaceFixMargin = 1.2;
+  static const double maxImageFaceFixMargin = 2.5;
   static const double defaultFontScale =
       0.95; // 4th slider stop, "Small" default
 

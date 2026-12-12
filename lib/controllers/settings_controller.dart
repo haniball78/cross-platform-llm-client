@@ -78,6 +78,10 @@ class SettingsController extends GetxController {
   final imageSampleMethod = SampleMethod.dpmpp2m.obs;
   final imageSchedule = Schedule.karras.obs;
   final imageGenPresetModel = ''.obs;
+  // Face-fix user settings: never overwritten by a model preset.
+  final imageFaceFixEnabled = AppConstants.defaultImageFaceFixEnabled.obs;
+  final imageFaceFixStrength = AppConstants.defaultImageFaceFixStrength.obs;
+  final imageFaceFixMargin = AppConstants.defaultImageFaceFixMargin.obs;
   final fontScale = AppConstants.defaultFontScale.obs;
   final hapticsEnabled = true.obs;
   final appVersion = ''.obs;
@@ -297,6 +301,24 @@ class SettingsController extends GetxController {
         _hive.getSetting<String>(AppConstants.keyImageSchedule));
     imageGenPresetModel.value =
         _hive.getSetting<String>(AppConstants.keyImageGenPresetModel) ?? '';
+    imageFaceFixEnabled.value = _hive.getSetting<bool>(
+            AppConstants.keyImageFaceFixEnabled,
+            defaultValue: AppConstants.defaultImageFaceFixEnabled) ??
+        AppConstants.defaultImageFaceFixEnabled;
+    imageFaceFixStrength.value = (_hive.getSetting<double>(
+                AppConstants.keyImageFaceFixStrength,
+                defaultValue: AppConstants.defaultImageFaceFixStrength) ??
+            AppConstants.defaultImageFaceFixStrength)
+        .clamp(AppConstants.minImageFaceFixStrength,
+            AppConstants.maxImageFaceFixStrength)
+        .toDouble();
+    imageFaceFixMargin.value = (_hive.getSetting<double>(
+                AppConstants.keyImageFaceFixMargin,
+                defaultValue: AppConstants.defaultImageFaceFixMargin) ??
+            AppConstants.defaultImageFaceFixMargin)
+        .clamp(AppConstants.minImageFaceFixMargin,
+            AppConstants.maxImageFaceFixMargin)
+        .toDouble();
     final savedImageBackend = _hive.getSetting<int>(
         AppConstants.keyImageGenBackend,
         defaultValue: Backend.cpu.index);
@@ -1063,6 +1085,29 @@ class SettingsController extends GetxController {
       _hive.setSetting(
           AppConstants.keyImageSchedule, imageScheduleKey(imageSchedule.value)),
     ]);
+  }
+
+  Future<void> setImageFaceFixEnabled(bool value) async {
+    imageFaceFixEnabled.value = value;
+    await _hive.setSetting(AppConstants.keyImageFaceFixEnabled, value);
+  }
+
+  Future<void> setImageFaceFixStrength(double value) async {
+    final normalized = value
+        .clamp(AppConstants.minImageFaceFixStrength,
+            AppConstants.maxImageFaceFixStrength)
+        .toDouble();
+    imageFaceFixStrength.value = normalized;
+    await _hive.setSetting(AppConstants.keyImageFaceFixStrength, normalized);
+  }
+
+  Future<void> setImageFaceFixMargin(double value) async {
+    final normalized = value
+        .clamp(
+            AppConstants.minImageFaceFixMargin, AppConstants.maxImageFaceFixMargin)
+        .toDouble();
+    imageFaceFixMargin.value = normalized;
+    await _hive.setSetting(AppConstants.keyImageFaceFixMargin, normalized);
   }
 
   Future<void> setImageGenForceCpu(bool value) async {
