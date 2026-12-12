@@ -252,6 +252,29 @@ class AppConstants {
       'vision': 'true',
     },
     {
+      'name': 'Gemma 4 E4B Abliterated (LiteRT-LM)',
+      'filename': 'gemma-4-E4B-it-abliterated.litertlm',
+      'url':
+          'https://huggingface.co/olekk/gemma-4-E4B-it-abliterated-litert-lm/resolve/main/gemma-4-E4B-it-abliterated.litertlm',
+      'size': '3.66 GB',
+      'description':
+          'Uncensored Gemma 4 E4B on the same LiteRT engine as Gemma (GPU). Community build, not official; refusal removal may be weaker after int4 requantization. Not yet device-tested in this app',
+      'template': 'litert',
+      'runtime': 'litert',
+      'vision': 'true',
+    },
+    {
+      'name': 'Gemma 4 E2B Uncensored (LiteRT-LM)',
+      'filename': 'gemma-4-E2B-it-Uncensored-MAX.litertlm',
+      'url':
+          'https://huggingface.co/PeppX/gemma-4-e2b-uncensored-litertlm/resolve/main/gemma-4-E2B-it-Uncensored-MAX.litertlm',
+      'size': '2.55 GB',
+      'description':
+          'Uncensored Gemma 4 E2B on the same LiteRT engine as Gemma (GPU), text-only. Community build, not official; refusal removal may be weaker after int4 requantization. Not yet device-tested in this app',
+      'template': 'litert',
+      'runtime': 'litert',
+    },
+    {
       'name': 'Kimi Moonlight 16B-A3B (Q3_K_S)',
       'filename': 'moonlight-16b-a3b-instruct-q3_k_s.gguf',
       'url':
