@@ -262,8 +262,12 @@ Java_com_example_sd_1flutter_1android_SdFlutterAndroidPlugin_initModel(
     int cores = sd_get_num_physical_cores();
     params.n_threads = (cores > 4) ? 4 : cores;
 
-    // Match iOS behaviour: keep buffers alive between generations.
-    params.free_params_immediately = false;
+    // Free each component's params after its stage (sd.cpp default):
+    // keeping buffers alive between generations is what lets a heavy
+    // model's peak memory linger until LMK kills other apps.
+    // wtype stays at the sd_ctx_params_init default SD_TYPE_COUNT, so
+    // tensors keep their file types — never force FP16 here.
+    params.free_params_immediately = true;
 
     LOGI("Initializing SD model from: %s (threads=%d, useGpu=%d)", path, params.n_threads, use_gpu == JNI_TRUE ? 1 : 0);
     g_sd_ctx = new_sd_ctx(&params);
@@ -437,7 +441,8 @@ SD_FFI_API void* sd_ffi_init_ex(const char* model_path,
                                 bool offload_params_to_cpu,
                                 bool enable_mmap,
                                 bool keep_vae_on_cpu,
-                                float max_vram) {
+                                float max_vram,
+                                bool free_params_immediately) {
     if (g_ffi_sd_ctx) {
         free_sd_ctx(g_ffi_sd_ctx);
         g_ffi_sd_ctx = nullptr;
@@ -467,7 +472,13 @@ SD_FFI_API void* sd_ffi_init_ex(const char* model_path,
     params.model_path = model_path ? model_path : "";
     params.n_threads = (n_threads > 0) ? n_threads : sd_get_num_physical_cores();
     params.flash_attn = flash_attn;
-    params.free_params_immediately = false;
+    // Caller decides: SDXL/CPU loads free each component's params after
+    // its stage to cut peak memory (sd.cpp's own default is true; the
+    // Dart side keeps it false only for proven SD 1.5 GPU loads).
+    // wtype 41 (SD_TYPE_COUNT) = keep the file's native tensor types;
+    // forcing FP16 on a quantized GGUF expands weights in RAM and got
+    // the phone LMK-killed (2026-12-12).
+    params.free_params_immediately = free_params_immediately;
     params.wtype = (sd_type_t)wtype;
     params.offload_params_to_cpu = offload_params_to_cpu;
     params.enable_mmap = enable_mmap;
@@ -505,7 +516,7 @@ SD_FFI_API void* sd_ffi_init_ex(const char* model_path,
 
 // Convenience wrapper around sd_ffi_init_ex with defaults for optional params.
 SD_FFI_API void* sd_ffi_init(const char* model_path, int n_threads, bool flash_attn, bool vae_tiling, const char* taesd_path, int wtype, int backend) {
-    return sd_ffi_init_ex(model_path, n_threads, flash_attn, vae_tiling, taesd_path, nullptr, nullptr, wtype, backend, false, false, false, 0.0f);
+    return sd_ffi_init_ex(model_path, n_threads, flash_attn, vae_tiling, taesd_path, nullptr, nullptr, wtype, backend, false, false, false, 0.0f, true);
 }
 
 // Free model context.

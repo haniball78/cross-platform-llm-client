@@ -45,6 +45,7 @@ class SdIsolateProcessor {
   final bool enableMmap;
   final bool keepVaeOnCpu;
   final double maxVram;
+  final bool freeParamsImmediately;
 
   Isolate? _isolate;
   SendPort? _sendPort;
@@ -76,6 +77,7 @@ class SdIsolateProcessor {
     this.enableMmap = false,
     this.keepVaeOnCpu = false,
     this.maxVram = 0.0,
+    this.freeParamsImmediately = false,
   }) {
     _spawnIsolate();
   }
@@ -99,6 +101,7 @@ class SdIsolateProcessor {
           'enableMmap': enableMmap,
           'keepVaeOnCpu': keepVaeOnCpu,
           'maxVram': maxVram,
+          'freeParamsImmediately': freeParamsImmediately,
         },
       );
 
@@ -331,6 +334,8 @@ class SdIsolateProcessor {
     final enableMmap = args['enableMmap'] as bool? ?? false;
     final keepVaeOnCpu = args['keepVaeOnCpu'] as bool? ?? false;
     final maxVram = (args['maxVram'] as num?)?.toDouble() ?? 0.0;
+    final freeParamsImmediately =
+        args['freeParamsImmediately'] as bool? ?? false;
 
     final pathPtr = modelPath.toNativeUtf8();
     final taesdPtr = (taesdPath != null && taesdPath.isNotEmpty)
@@ -357,6 +362,7 @@ class SdIsolateProcessor {
         enableMmap,
         keepVaeOnCpu,
         maxVram,
+        freeParamsImmediately,
       );
       if (newCtx.address == 0) {
         ctx = null;

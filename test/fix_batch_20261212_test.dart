@@ -51,13 +51,18 @@ void main() {
   });
 
   group('SDXL heavy-model guard', () {
-    test('SDXL catalog entries warn they may close the app', () {
+    test('SDXL catalog entries warn heavy, native weights, memory check',
+        () {
       for (final name in ['RealVisXL', 'CyberRealistic Pony']) {
         final entry = AppConstants.availableModels
             .firstWhere((m) => m['name']!.contains(name));
-        expect(entry['description'], contains('may close the app'),
+        expect(entry['description'], contains('Very heavy'), reason: name);
+        expect(entry['description'], contains('native quantized weights'),
             reason: name);
+        expect(entry['description'], contains('memory check'), reason: name);
         expect(entry['description'], contains('CPU-only'), reason: name);
+        expect(entry['description'], contains('not yet proven'),
+            reason: name);
       }
     });
 

@@ -677,7 +677,7 @@ class AppConstants {
           'https://huggingface.co/darkmaniac7/TokForge-RealVisXL-Lightning-GGUF/resolve/main/realvisxl-v40-lightning-q8_0.gguf',
       'size': '4.2 GB',
       'description':
-          '⚠️ Very heavy on a phone: SDXL GGUF (4.2 GB) — may close the app while loading/generating; not yet proven to generate in this app. Photorealistic few-step Lightning (4-8 steps, CFG 1.5), adult-capable. Loads CPU-only at reduced size for safety.',
+          '⚠️ Very heavy on a phone: SDXL GGUF (4.2 GB). Loads CPU-only at reduced size with its native quantized weights and a memory check that refuses the load if free RAM is too low; generation not yet proven in this app and will be slow. Photorealistic few-step Lightning (4-8 steps, CFG 1.5), adult-capable.',
       'template': 'sd',
     },
     {
@@ -687,7 +687,7 @@ class AppConstants {
           'https://huggingface.co/Green-Sky/CyberRealisticPony-GGUF/resolve/main/CyberRealisticPony_V12.7-vae_f16-q4_0.gguf',
       'size': '2.6 GB',
       'description':
-          '⚠️ Very heavy on a phone: SDXL GGUF — may close the app while loading/generating; not yet proven to generate in this app. Unrestricted photorealistic specialist (Pony base, use score_9, score_8_up tags), ~25-30 steps so slow. Loads CPU-only at reduced size for safety.',
+          '⚠️ Very heavy on a phone: SDXL GGUF. Loads CPU-only at reduced size with its native quantized weights and a memory check that refuses the load if free RAM is too low; generation not yet proven in this app. Unrestricted photorealistic specialist (Pony base, use score_9, score_8_up tags), ~25-30 steps so slow.',
       'template': 'sd',
     },
     {

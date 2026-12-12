@@ -24,6 +24,29 @@ enum QuantizationType {
   q5_k, // 13 - 5-bit K-quant
   q6_k, // 14 - 6-bit K-quant, near-lossless
   q8_k, // 15 - 8-bit K-quant
+  // SD_TYPE_COUNT (41): no type override — tensors keep the types stored
+  // in the file. Appended last so saved preference indices never shift.
+  native,
+}
+
+/// The quantization that must actually be used for [modelPath], whatever
+/// preference is saved.
+///
+/// A GGUF image model is already quantized in the file; forcing any
+/// other weight type makes sd.cpp convert every tensor at load.
+/// Forcing FP16 on a q4_0 SDXL file expanded 2.6 GB of weights to
+/// ~6.8 GB of FP16 in RAM and Android's low-memory killer closed this
+/// app and most others (device-proven 2026-12-12). GGUF therefore
+/// always loads native. Safetensors keeps the saved preference (FP16
+/// is the proven path for SD 1.5 checkpoints).
+QuantizationType effectiveImageQuantization(
+  String modelPath,
+  QuantizationType saved,
+) {
+  if (modelPath.toLowerCase().endsWith('.gguf')) {
+    return QuantizationType.native;
+  }
+  return saved;
 }
 
 extension QuantizationTypeExtension on QuantizationType {
@@ -57,6 +80,8 @@ extension QuantizationTypeExtension on QuantizationType {
         return 'Q6_K (near-lossless)';
       case QuantizationType.q8_k:
         return 'Q8_K';
+      case QuantizationType.native:
+        return 'Native (file format)';
     }
   }
 
@@ -90,6 +115,10 @@ extension QuantizationTypeExtension on QuantizationType {
         return 14;
       case QuantizationType.q8_k:
         return 15;
+      case QuantizationType.native:
+        // SD_TYPE_COUNT in stable-diffusion.h: "no override, keep the
+        // tensor types stored in the file".
+        return 41;
     }
   }
 }
@@ -229,6 +258,7 @@ typedef SdFfiInitExNative = Pointer<Void> Function(
   Bool enableMmap,
   Bool keepVaeOnCpu,
   Float maxVram,
+  Bool freeParamsImmediately,
 );
 typedef SdFfiInitEx = Pointer<Void> Function(
   Pointer<Utf8> modelPath,
@@ -244,6 +274,7 @@ typedef SdFfiInitEx = Pointer<Void> Function(
   bool enableMmap,
   bool keepVaeOnCpu,
   double maxVram,
+  bool freeParamsImmediately,
 );
 
 typedef SdFfiFreeNative = Void Function(Pointer<Void> ctx);

@@ -9,6 +9,7 @@ import '../core/ui.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import 'app_log_service.dart';
 import 'hive_service.dart';
+import 'model_load_gate.dart';
 import 'sd_isolate_processor.dart';
 
 class LocalImageService extends GetxService {
@@ -80,10 +81,12 @@ class LocalImageService extends GetxService {
     required String modelPath,
     required String? taesdPath,
     required double maxVramGb,
+    required QuantizationType quantization,
+    required bool freeParamsImmediately,
   }) async {
     final isGpuBackend = backend != Backend.cpu;
     print(
-        '[LocalImageService] Creating SdIsolateProcessor (backend=${backend.displayName}, quant=${currentQuantization.value.displayName})...');
+        '[LocalImageService] Creating SdIsolateProcessor (backend=${backend.displayName}, quant=${quantization.displayName}, freeParamsImmediately=$freeParamsImmediately)...');
     _processor = SdIsolateProcessor(
       modelPath: modelPath,
       nThreads: 0,
@@ -91,11 +94,12 @@ class LocalImageService extends GetxService {
       vaeTiling: true,
       taesdPath: taesdPath,
       backend: backend,
-      quantizationType: currentQuantization.value,
+      quantizationType: quantization,
       offloadParamsToCpu: isGpuBackend,
       enableMmap: true,
       keepVaeOnCpu: isGpuBackend,
       maxVram: maxVramGb,
+      freeParamsImmediately: freeParamsImmediately,
     );
 
     _processor!.logStream.listen((log) {
@@ -159,12 +163,14 @@ class LocalImageService extends GetxService {
       }
 
       int modelSizeMb = 0;
+      int modelFileBytes = 0;
       try {
         final file = File(modelPath);
         final exists = await file.exists();
         print('[LocalImageService] File exists: $exists');
         if (exists) {
           final length = await file.length();
+          modelFileBytes = length;
           modelSizeMb = (length / (1024 * 1024)).round();
           print('[LocalImageService] File size: $length bytes');
         }
@@ -256,6 +262,64 @@ class LocalImageService extends GetxService {
             'and capped generation size for phone stability');
       }
 
+      // Weight type: a GGUF file is already quantized — forcing the
+      // saved preference (FP16 by default) converted every tensor at
+      // load and expanded a 2.6 GB SDXL model to ~6.8 GB in RAM,
+      // LMK-killing this app and most others (2026-12-12). GGUF
+      // always loads with its native tensor types; the saved
+      // preference still applies to safetensors and is left untouched.
+      final quantization =
+          effectiveImageQuantization(modelPath, currentQuantization.value);
+      if (quantization != currentQuantization.value) {
+        print('[LocalImageService] GGUF model — loading with native '
+            'tensor types instead of saved '
+            '${currentQuantization.value.displayName} to avoid '
+            'expanding weights in RAM');
+      }
+
+      // Pre-load memory gate (every image model, catalog or imported):
+      // refuse before any native allocation if the estimated resident
+      // bytes cannot fit in measured available RAM. The text model
+      // was already unloaded by the caller, so this measures the real
+      // headroom. Swap is never counted as capacity.
+      if (Platform.isAndroid && modelFileBytes > 0) {
+        var availableBytes = 0;
+        try {
+          availableBytes =
+              await SdFlutterAndroid.getAvailableMemory() * 1024 * 1024;
+        } catch (e) {
+          print('[LocalImageService] Available memory check failed: $e');
+        }
+        final gate = evaluateLoadGate(
+          estimatedBytes: estimateImageLoadBytes(
+            fileBytes: modelFileBytes,
+            // FP32 on an FP16 safetensors file doubles the weights;
+            // every other combination stays at or below file size.
+            expansionFactor:
+                quantization == QuantizationType.f32 ? 2.0 : 1.0,
+            isSdxl: isSdxl,
+          ),
+          availableBytes: availableBytes,
+        );
+        print('[LocalImageService] Load gate: estimated '
+            '${gate.estimatedLabel}, available ${gate.availableLabel}, '
+            'allowed=${gate.allowed}');
+        if (!gate.allowed) {
+          isModelLoaded.value = false;
+          isLoadingModel.value = false;
+          Get.find<AppLogService>().error(
+            'Image model load refused by memory gate',
+            details: 'model=${modelName ?? modelPath.split('/').last}, '
+                'estimated=${gate.estimatedLabel}, '
+                'available=${gate.availableLabel}',
+          );
+          return 'Not enough free memory for this model: it needs about '
+              '${gate.estimatedLabel} and only ${gate.availableLabel} '
+              'is free. Close other apps and try again, or choose a '
+              'smaller model. Nothing was loaded.';
+        }
+      }
+
       final gpuGuardMb = _hive.getSetting<int>(
               AppConstants.keyImageGenGpuGuardMb,
               defaultValue: AppConstants.defaultImageGenGpuGuardMb) ??
@@ -299,6 +363,11 @@ class LocalImageService extends GetxService {
           modelPath: modelPath,
           taesdPath: taesdPath,
           maxVramGb: backend == Backend.cpu ? 0.0 : maxVramGb,
+          quantization: quantization,
+          // SDXL/CPU: free each component's params after its stage so
+          // peak memory does not linger. Proven SD 1.5 loads keep
+          // their current behaviour.
+          freeParamsImmediately: isSdxl,
         );
         if (!modelLoaded) {
           print(
@@ -319,10 +388,10 @@ class LocalImageService extends GetxService {
         await _hive.setSetting(AppConstants.keyImageGenQuantization,
             currentQuantization.value.index);
         return isSdxl
-            ? 'SDXL image model loaded on CPU at reduced size. '
-                'Warning: SDXL is very heavy on a phone and may '
-                'close the app while generating — close other apps '
-                'first, and expect it to be slow.'
+            ? 'SDXL image model loaded on CPU at reduced size with '
+                'its native quantized weights. Warning: SDXL is very '
+                'heavy on a phone — close other apps first, and '
+                'expect generation to be slow.'
             : 'Image model loaded successfully.';
       }
 

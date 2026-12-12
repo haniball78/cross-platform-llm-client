@@ -7,6 +7,7 @@ import 'device_info_service.dart';
 import 'app_log_service.dart';
 import 'cluster_service.dart';
 import 'gguf_metadata.dart';
+import 'model_load_gate.dart';
 import 'stop_sequence_filter.dart';
 
 // Conditionally import llama_flutter_android — only on Android
@@ -162,11 +163,15 @@ class InferenceService extends GetxService {
       // crash, which is one crash too late.
       var catalogCpuOnly =
           !isLiteRt && AppConstants.catalogCpuOnly(modelPath);
-      if (!isLiteRt && !catalogCpuOnly) {
-        // Imported/renamed GGUF: the header architecture decides.
-        final info = await readGgufInfo(modelPath);
-        catalogCpuOnly =
-            AppConstants.cpuOnlyArchitecture(info?.architecture);
+      GgufInfo? ggufInfo;
+      if (!isLiteRt) {
+        // Header architecture decides CPU-only for imported/renamed
+        // GGUF, and the same header feeds the memory gate below.
+        ggufInfo = await readGgufInfo(modelPath);
+        if (!catalogCpuOnly) {
+          catalogCpuOnly =
+              AppConstants.cpuOnlyArchitecture(ggufInfo?.architecture);
+        }
       }
       var forceLiteRtCpu = isLiteRt && cpuOnly;
       var shouldTryLiteRtGpu = isLiteRt && !cpuOnly;
@@ -257,6 +262,62 @@ class InferenceService extends GetxService {
       if (!isLiteRt && Get.isRegistered<ClusterService>()) {
         clusterWorkers = await Get.find<ClusterService>()
             .applyForNextLoad(modelPath, modelName: modelName);
+      }
+
+
+      // ── Pre-load memory gate (every text/LiteRT model) ──
+      // llama.cpp keeps GGUF tensor types native (mmap, no weight-type
+      // override anywhere in the load path) and LiteRT-LM loads its
+      // own quantized bundle, so neither expands weights the way the
+      // image path did. What neither had was a hard stop: a model
+      // larger than free RAM loaded anyway and Android's LMK closed
+      // this app and others. Estimate resident bytes (GGUF header:
+      // weights + KV cache for the configured context + overhead;
+      // LiteRT: file + reserve; vision projector added), compare
+      // against measured available RAM after the unload above, and
+      // refuse honestly instead. Cluster-split loads are exempt:
+      // the weights are spread across phones and ClusterService
+      // checks the whole cluster. Swap is never counted.
+      if (clusterWorkers == 0) {
+        final fileBytes = await _fileBytes(modelPath);
+        final mmprojBytes =
+            mmprojPath == null ? 0 : await _fileBytes(mmprojPath);
+        final estimatedBytes = isLiteRt
+            ? estimateLiteRtLoadBytes(fileBytes: fileBytes)
+            : (ggufInfo?.estimateBytes(finalContextSize) ??
+                    estimateTextGgufFallbackBytes(fileBytes: fileBytes)) +
+                mmprojBytes;
+        var availableBytes = 0;
+        if (Get.isRegistered<DeviceInfoService>()) {
+          final device = Get.find<DeviceInfoService>();
+          await device.refreshMemoryInfo();
+          availableBytes =
+              (device.availableRamGB.value * 1024 * 1024 * 1024).round();
+        }
+        final gate = evaluateLoadGate(
+          estimatedBytes: estimatedBytes,
+          availableBytes: availableBytes,
+        );
+        print('[InferenceService] Load gate: estimated '
+            '${gate.estimatedLabel}, available ${gate.availableLabel}, '
+            'allowed=${gate.allowed}');
+        if (!gate.allowed) {
+          isModelLoaded.value = false;
+          isLoadingModel.value = false;
+          loadingModelName.value = '';
+          modelLoadProgress.value = 0.0;
+          Get.find<AppLogService>().error(
+            'Local model load refused by memory gate',
+            details: 'model=$requestedModelName, runtime=$runtime, '
+                'estimated=${gate.estimatedLabel}, '
+                'available=${gate.availableLabel}',
+          );
+          return 'ERROR: Not enough free memory for this model: it '
+              'needs about ${gate.estimatedLabel} and only '
+              '${gate.availableLabel} is free. Close other apps and '
+              'try again, lower the context size in Settings, or '
+              'choose a smaller model. Nothing was loaded.';
+        }
       }
 
       var activeModelName = requestedModelName;

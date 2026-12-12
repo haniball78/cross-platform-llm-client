@@ -21,6 +21,19 @@ enum QuantizationType {
   q5_k,
   q6_k,
   q8_k,
+  native,
+}
+
+/// Web mirror of the native rule: GGUF image models always load with
+/// their file's own tensor types (see sd_ffi_bindings.dart).
+QuantizationType effectiveImageQuantization(
+  String modelPath,
+  QuantizationType saved,
+) {
+  if (modelPath.toLowerCase().endsWith('.gguf')) {
+    return QuantizationType.native;
+  }
+  return saved;
 }
 
 extension QuantizationTypeExtension on QuantizationType {
@@ -54,6 +67,8 @@ extension QuantizationTypeExtension on QuantizationType {
         return 'Q6_K (near-lossless)';
       case QuantizationType.q8_k:
         return 'Q8_K';
+      case QuantizationType.native:
+        return 'Native (file format)';
     }
   }
 
