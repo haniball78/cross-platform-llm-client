@@ -7,3 +7,11 @@
 /build
 /captures
 .cxx
+
+# SD native libraries are built from source, never committed:
+# libsd_jni.so by Gradle's CMake build, the arm64 GPU variants by
+# scripts/build-sd-backends.sh. A committed prebuilt went stale and
+# broke every image load (2026-12-12). libomp.so stays committed.
+src/main/jniLibs/*/libsd_jni.so
+src/main/jniLibs/*/libsd_jni_vulkan.so
+src/main/jniLibs/*/libsd_jni_opencl.so

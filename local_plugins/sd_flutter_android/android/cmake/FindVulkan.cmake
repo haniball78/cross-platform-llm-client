@@ -51,12 +51,19 @@ if(ANDROID)
     # Vulkan headers: use cloned Vulkan-Headers for vulkan.hpp, and NDK for vulkan_core.h
     # The NDK already has vulkan_core.h in its sysroot
     # We add our cloned headers directory which contains vulkan.hpp
-    get_filename_component(_CMAKE_DIR "${CMAKE_CURRENT_LIST_FILE}" DIRECTORY)
-    get_filename_component(_PLUGIN_DIR "${_CMAKE_DIR}/.." ABSOLUTE)
-    set(_VULKAN_HPP_DIR "${_PLUGIN_DIR}/src/main/cpp/vulkan-headers/include")
+    # vulkan.hpp location: scripts/build-sd-backends.sh downloads a
+    # pinned Vulkan-Headers release and passes VULKAN_HEADERS_DIR.
+    # Fall back to a vendored copy if one is ever committed.
+    if(DEFINED VULKAN_HEADERS_DIR AND EXISTS "${VULKAN_HEADERS_DIR}/vulkan/vulkan.hpp")
+        set(_VULKAN_HPP_DIR "${VULKAN_HEADERS_DIR}")
+    else()
+        get_filename_component(_CMAKE_DIR "${CMAKE_CURRENT_LIST_FILE}" DIRECTORY)
+        get_filename_component(_PLUGIN_DIR "${_CMAKE_DIR}/.." ABSOLUTE)
+        set(_VULKAN_HPP_DIR "${_PLUGIN_DIR}/src/main/cpp/vulkan-headers/include")
+    endif()
 
     if(NOT EXISTS "${_VULKAN_HPP_DIR}/vulkan/vulkan.hpp")
-        message(FATAL_ERROR "vulkan.hpp not found at ${_VULKAN_HPP_DIR}/vulkan/vulkan.hpp. Run: curl -L https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/heads/main.zip | unzip - && mv Vulkan-Headers-main vulkan-headers")
+        message(FATAL_ERROR "vulkan.hpp not found at ${_VULKAN_HPP_DIR}/vulkan/vulkan.hpp. Build via scripts/build-sd-backends.sh, which fetches the pinned Vulkan-Headers release.")
     endif()
 
     # For Android, the NDK sysroot already contains vulkan/vulkan_core.h

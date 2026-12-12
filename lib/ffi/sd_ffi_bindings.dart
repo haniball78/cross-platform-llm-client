@@ -406,7 +406,14 @@ class SdFfiBindings {
   static late SdFfiInitEx initEx;
   static late SdFfiFree freeCtx;
   static late SdFfiGenerate generate;
-  static late SdFfiGenerateImg2Img generateImg2Img;
+
+  /// img2img (face-fix refine) is OPTIONAL: a native library without
+  /// sd_ffi_generate_img2img must degrade the face-fix pass only,
+  /// never image load/generation. An eager lookup here broke every
+  /// image load on 2026-12-12 when stale prebuilt libraries shipped
+  /// without the symbol. Null = unavailable on the loaded backend.
+  static SdFfiGenerateImg2Img? generateImg2Img;
+  static bool get hasImg2Img => generateImg2Img != null;
   static late SdFfiGetCores getCores;
 
   static Pointer<NativeFunction<ProgressCallbackNative>>? _progressPtr;
@@ -462,8 +469,16 @@ class SdFfiBindings {
     generate = _lib!
         .lookupFunction<SdFfiGenerateNative, SdFfiGenerate>('sd_ffi_generate');
 
-    generateImg2Img = _lib!.lookupFunction<SdFfiGenerateImg2ImgNative,
-        SdFfiGenerateImg2Img>('sd_ffi_generate_img2img');
+    try {
+      generateImg2Img = _lib!.lookupFunction<SdFfiGenerateImg2ImgNative,
+          SdFfiGenerateImg2Img>('sd_ffi_generate_img2img');
+    } catch (e) {
+      // Degrade face-fix only; txt2img load/generation must proceed.
+      generateImg2Img = null;
+      print('[SdFfiBindings] WARNING: $_currentBackendLib has no '
+          'sd_ffi_generate_img2img ($e) — face-fix refine disabled '
+          'on this backend, image generation unaffected');
+    }
 
     getCores = _lib!
         .lookupFunction<SdFfiGetCoresNative, SdFfiGetCores>('sd_ffi_get_cores');

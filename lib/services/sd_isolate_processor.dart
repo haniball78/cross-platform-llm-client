@@ -184,6 +184,9 @@ class SdIsolateProcessor {
   }
 
   void _handleError(String error) {
+    // Always log: a swallowed init error hid the 2026-12-12 breakage
+    // (missing sd_ffi_generate_img2img) behind a bare "Backend failed".
+    print('[SdIsolateProcessor] ERROR from generation isolate: $error');
     // A backend that fails to initialise never sends its SendPort; complete
     // init anyway so generate()/dispose() can't wait on it forever.
     if (!_initCompleter.isCompleted) _initCompleter.complete();
@@ -508,10 +511,30 @@ class SdIsolateProcessor {
       }
     }
 
+    // img2img requested but the loaded native library lacks the
+    // symbol: fail THIS refine request only (face-fix falls back to
+    // the original image); never substitute a plain txt2img, which
+    // would paste an unrelated crop over the face.
+    if (initPtr != null && !SdFfiBindings.hasImg2Img) {
+      print('[Isolate] img2img unavailable on this backend — '
+          'refine skipped, original image kept');
+      mainSendPort.send({
+        'type': 'result',
+        'error': 'img2img unavailable on this backend '
+            '(sd_ffi_generate_img2img missing)',
+      });
+      calloc.free(promptPtr);
+      calloc.free(negPtr);
+      calloc.free(outSizePtr);
+      calloc.free(initPtr);
+      if (maskPtr != null) calloc.free(maskPtr);
+      return;
+    }
+
     try {
       print('[Isolate] Calling FFI generate()...');
       final resultPtr = initPtr != null
-          ? SdFfiBindings.generateImg2Img(
+          ? SdFfiBindings.generateImg2Img!(
               ctx,
               promptPtr,
               negPtr,

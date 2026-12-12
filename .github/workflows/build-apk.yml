@@ -99,6 +99,15 @@ jobs:
           "$GLSLC" --version
           echo "$(dirname "$GLSLC")" >> "$GITHUB_PATH"
           echo "VULKAN_SDK=$(dirname "$(dirname "$GLSLC")")" >> "$GITHUB_ENV"
+      # The arm64 GPU variants of the SD JNI library are built from
+      # source on every run — never from committed binaries. Stale
+      # prebuilts missing sd_ffi_generate_img2img broke every image
+      # load on 2026-12-12 while CI stayed green. The CPU variant is
+      # built by Gradle's CMake externalNativeBuild during the APK
+      # build; this script builds Vulkan + OpenCL (separate CMake
+      # configurations) and verifies their FFI exports.
+      - name: Build SD GPU backends from source (Vulkan + OpenCL)
+        run: bash scripts/build-sd-backends.sh
       - run: flutter pub get
       # Signing setup (debug AND release): the upload keystore lives in
       # repo secrets (ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
@@ -125,6 +134,12 @@ jobs:
           storeFile=upload-keystore.jks
           EOF
       - run: flutter build apk --debug
+      # Inspect the PACKAGED native libraries: every libsd_jni*.so in
+      # the APK must export the FFI surface the Dart side looks up,
+      # and the arm64 GPU variants must be present. This is the gate
+      # whose absence let stale prebuilts ship green (2026-12-12).
+      - name: Verify SD native symbols in packaged APK
+        run: bash scripts/check-sd-symbols.sh build/app/outputs/flutter-apk/app-debug.apk
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:

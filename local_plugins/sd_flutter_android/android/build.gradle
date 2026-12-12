@@ -68,11 +68,16 @@ android {
 
     packaging {
         jniLibs {
-            // The shipped ARM64 backend bundle and the CMake build both expose
-            // these paths. Keep one deterministic copy in the plugin AAR.
+            // libomp.so exists both as the bundled copy in jniLibs and
+            // in the CMake build output; keep one deterministic copy.
+            // libsd_jni.so must NEVER be pickFirst'd or prebuilt: a
+            // stale committed copy shadowed the CMake build and broke
+            // every image load (2026-12-12, missing
+            // sd_ffi_generate_img2img). The CPU variant always comes
+            // from the CMake build above; the arm64 GPU variants are
+            // built from source by scripts/build-sd-backends.sh.
             pickFirsts += [
-                    "lib/arm64-v8a/libomp.so",
-                    "lib/arm64-v8a/libsd_jni.so"
+                    "lib/arm64-v8a/libomp.so"
             ]
         }
     }
