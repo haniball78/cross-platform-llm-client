@@ -11,9 +11,17 @@ void main() {
           'https://huggingface.co/Green-Sky/CyberRealisticPony-GGUF/resolve/main/CyberRealisticPony_V12.7-vae_f16-q4_0.gguf',
       'Realistic_Vision_V6.0_NV_B1_fp16.safetensors':
           'https://huggingface.co/SG161222/Realistic_Vision_V6.0_B1_noVAE/resolve/main/Realistic_Vision_V6.0_NV_B1_fp16.safetensors',
+      'realismByStableYogi_sd15V9LCM.safetensors':
+          'https://huggingface.co/Stableyogi/Realism-Checkpoints/resolve/main/realismByStableYogi_sd15V9LCM.safetensors',
+      'CyberRealistic_FINAL_FP16.safetensors':
+          'https://huggingface.co/cyberdelia/CyberRealistic/resolve/main/CyberRealistic_FINAL_FP16.safetensors',
+      'epicrealism_naturalSinRC1VAE.safetensors':
+          'https://huggingface.co/mmmilana/epicrealism_naturalSinRC1VAE/resolve/main/epicrealism_naturalSinRC1VAE.safetensors',
+      'majicmixRealistic_v7.safetensors':
+          'https://huggingface.co/putrachixal/majicmixRealistic/resolve/main/majicmixRealistic_v7.safetensors',
     };
 
-    test('the three added models are present with exact download URLs', () {
+    test('the added models are present with exact download URLs', () {
       for (final entry in expected.entries) {
         final matches = AppConstants.availableModels
             .where((m) => m['filename'] == entry.key)
@@ -24,7 +32,7 @@ void main() {
       }
     });
 
-    test('all three classify as SD image models, including the GGUFs', () {
+    test('all classify as SD image models, including the GGUFs', () {
       for (final filename in expected.keys) {
         final map = AppConstants.availableModels
             .singleWhere((m) => m['filename'] == filename);

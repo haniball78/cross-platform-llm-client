@@ -15,6 +15,10 @@ void main() {
       for (final filename in [
         'CyberRealistic_V8_FP16.safetensors',
         'Realistic_Vision_V6.0_NV_B1_fp16.safetensors',
+        'realismByStableYogi_sd15V9LCM.safetensors',
+        'CyberRealistic_FINAL_FP16.safetensors',
+        'epicrealism_naturalSinRC1VAE.safetensors',
+        'majicmixRealistic_v7.safetensors',
       ]) {
         final variant = ModelController.taesdVariantForModel(
           catalogModel(filename),

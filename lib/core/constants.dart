@@ -700,6 +700,46 @@ class AppConstants {
           'Unrestricted photorealistic SD 1.5, same proven format as the other SD 1.5 models here',
       'template': 'sd',
     },
+    {
+      'name': 'Realism V9 LCM (SD 1.5)',
+      'filename': 'realismByStableYogi_sd15V9LCM.safetensors',
+      'url':
+          'https://huggingface.co/Stableyogi/Realism-Checkpoints/resolve/main/realismByStableYogi_sd15V9LCM.safetensors',
+      'size': '2.1 GB',
+      'description':
+          'Fast unrestricted photorealistic SD 1.5 LCM — about 6-10 steps at CFG 1.5 instead of 25+, so several times faster than CyberRealistic V8; not yet tested in this app',
+      'template': 'sd',
+    },
+    {
+      'name': 'CyberRealistic FINAL FP16 (SD 1.5)',
+      'filename': 'CyberRealistic_FINAL_FP16.safetensors',
+      'url':
+          'https://huggingface.co/cyberdelia/CyberRealistic/resolve/main/CyberRealistic_FINAL_FP16.safetensors',
+      'size': '2.1 GB',
+      'description':
+          'Unrestricted photorealistic SD 1.5, newer and stronger than V8, same proven format and speed (25-30 steps, CFG 7-8); not yet tested in this app',
+      'template': 'sd',
+    },
+    {
+      'name': 'epiCRealism Natural Sin RC1 (SD 1.5)',
+      'filename': 'epicrealism_naturalSinRC1VAE.safetensors',
+      'url':
+          'https://huggingface.co/mmmilana/epicrealism_naturalSinRC1VAE/resolve/main/epicrealism_naturalSinRC1VAE.safetensors',
+      'size': '2.1 GB',
+      'description':
+          'Unrestricted photorealistic SD 1.5 with natural skin and lighting, about 20 steps at CFG 5; not yet tested in this app',
+      'template': 'sd',
+    },
+    {
+      'name': 'majicMIX Realistic V7 (SD 1.5)',
+      'filename': 'majicmixRealistic_v7.safetensors',
+      'url':
+          'https://huggingface.co/putrachixal/majicmixRealistic/resolve/main/majicmixRealistic_v7.safetensors',
+      'size': '2.1 GB',
+      'description':
+          'Unrestricted photorealistic SD 1.5, East Asian portrait specialist, about 20 steps at CFG 5-7; not yet tested in this app',
+      'template': 'sd',
+    },
   ];
 
   // Cloud API Endpoints
