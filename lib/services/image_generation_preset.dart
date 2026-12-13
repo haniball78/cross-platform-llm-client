@@ -491,24 +491,31 @@ bool isPresetAppliedImageSettings({
               preset, ImageImprovementToggles.allOn);
 }
 
-/// Which settings generation must use for the loaded model.
+/// Which settings generation must use for the loaded model — the
+/// single resolution every display (chat chip/stepper, Settings)
+/// and generation itself must share.
 ///
-/// A preset is applied on load and recorded against that model's
-/// identity. While the identity still matches, [saved] is the user's
-/// post-load edit and wins. A mismatch means another model was loaded
-/// through a path that did not sync Settings, so its toggle-shaped
-/// preset wins over stale values from the previous model.
+/// The user's per-model saved adjustments ([userSettings]) win
+/// first, always: device-proven 2026-12-13, Pony ran 24 user steps
+/// while the chat chip still showed the preset's 12, because the
+/// display resolved through stale saved keys instead of the
+/// per-model record. Without a user record, [saved] wins while the
+/// preset identity matches; a mismatch means another model was
+/// loaded through a path that did not sync Settings, so its
+/// toggle-shaped preset wins over stale values.
 ImageGenerationPreset resolveImageGenerationSettings({
   required String loadedModelName,
   required String? presetModelName,
   required ImageGenerationPreset saved,
   Backend backend = Backend.cpu,
   ImageImprovementToggles toggles = const ImageImprovementToggles(),
+  Map<String, ImageGenerationPreset> userSettings = const {},
 }) {
-  final resolved = presetModelName == loadedModelName
-      ? saved
-      : applyImageImprovementToggles(
-          imageGenerationPresetForModel(loadedModelName), toggles);
+  final resolved = userSettings[loadedModelName] ??
+      (presetModelName == loadedModelName
+          ? saved
+          : applyImageImprovementToggles(
+              imageGenerationPresetForModel(loadedModelName), toggles));
   return resolved.guarded(
     isSdxl: AppConstants.isSdxlImageModel(loadedModelName),
     backend: backend,

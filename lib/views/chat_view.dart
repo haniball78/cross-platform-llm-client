@@ -1645,6 +1645,24 @@ class ChatView extends GetView<ChatController> {
                   !localImage.isModelLoaded.value) {
                 return const SizedBox.shrink();
               }
+              // Subscribe to every settings observable an edit can
+              // change: effectiveGenerationSettings() reads Hive
+              // (non-reactive), so without these reads the chip
+              // kept showing the preset's 12 steps after the user
+              // set 24 — generation used 24, the screen said 12
+              // (device-proven 2026-12-13).
+              settings.imageSteps.value;
+              settings.imageGenWidth.value;
+              settings.imageGenHeight.value;
+              settings.imageGenCfg.value;
+              settings.imageSampleMethod.value;
+              settings.imageSchedule.value;
+              settings.imageNegativePrompt.value;
+              settings.imageGenPresetModel.value;
+              settings.imageImproveNegativePrompt.value;
+              settings.imageImprovePresetQuality.value;
+              settings.imageImproveLargeDimensions.value;
+              settings.imageImproveMoreSteps.value;
               final generation = localImage.effectiveGenerationSettings();
               final steps = generation.steps;
               final sizeLabel = generation.sizeLabel;

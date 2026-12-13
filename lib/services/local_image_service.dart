@@ -141,6 +141,9 @@ class LocalImageService extends GetxService {
       saved: _savedGenerationSettings,
       backend: backend ?? currentBackend.value,
       toggles: improvementToggles,
+      userSettings: decodeImageUserSettings(
+        _hive.getSetting<String>(AppConstants.keyImageGenUserSettings),
+      ),
     );
   }
 

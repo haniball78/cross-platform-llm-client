@@ -144,6 +144,34 @@ void main() {
       expect(resolved, userEdit);
     });
 
+    test('per-model user steps win over preset in display resolution', () {
+      // Device-proven 2026-12-13: Pony user steps=24 persisted and
+      // generation ran 24, but the chat chip displayed preset 12.
+      const pony = 'CyberRealisticPony_V12.7-vae_f16-q4_0.gguf';
+      final preset = imageGenerationPresetForModel(pony);
+      expect(preset.steps, 12);
+      final user = preset.copyWith(steps: 24);
+      // Even with stale saved keys (preset values) and a stale
+      // preset identity, the per-model user record wins — the same
+      // resolution generation and the chip both use.
+      for (final presetModel in [pony, 'some-other-model.gguf', null]) {
+        final resolved = resolveImageGenerationSettings(
+          loadedModelName: pony,
+          presetModelName: presetModel,
+          saved: preset,
+          userSettings: {pony: user},
+        );
+        expect(resolved.steps, 24, reason: 'presetModel=$presetModel');
+      }
+      // No user record: toggle-shaped preset, as before.
+      final noUser = resolveImageGenerationSettings(
+        loadedModelName: pony,
+        presetModelName: null,
+        saved: preset,
+      );
+      expect(noUser.steps, 12);
+    });
+
     test('loaded model preset wins over stale settings', () {
       final resolved = resolveImageGenerationSettings(
         loadedModelName: 'realismByStableYogi_sd15V9LCM.safetensors',
