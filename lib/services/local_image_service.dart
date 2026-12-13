@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show File, Platform;
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:image/image.dart' as img;
@@ -14,6 +15,18 @@ import 'hive_service.dart';
 import 'image_generation_preset.dart';
 import 'model_load_gate.dart';
 import 'sd_isolate_processor.dart';
+
+/// RGB -> PNG off the main isolate: encoding on the UI isolate
+/// hitches the phone right when generation finishes.
+Uint8List encodeRgbPng(Map<String, Object> args) {
+  final image = img.Image.fromBytes(
+    width: args['width'] as int,
+    height: args['height'] as int,
+    bytes: (args['rgb'] as Uint8List).buffer,
+    numChannels: 3,
+  );
+  return Uint8List.fromList(img.encodePng(image));
+}
 
 /// Persist/return the finished base image BEFORE any refinement
 /// runs, then refine. A refine crash or failure can then never lose
@@ -260,15 +273,18 @@ class LocalImageService extends GetxService {
         '[LocalImageService] Creating SdIsolateProcessor (backend=${backend.displayName}, quant=${quantization.displayName}, vaeDecodeOnly=$vaeDecodeOnly)...');
     _processor = SdIsolateProcessor(
       modelPath: modelPath,
-      nThreads: 0,
-      // Flash attention ON for CPU and OpenCL. It was off on GPU,
-      // which made OpenCL materialize the full self-attention
-      // score matrix: at 512x768 that is 8 heads x 6144^2 tokens x
-      // 4 B = 1152 MiB exactly — the 2026-12-13 allocation failure.
-      // ggml-opencl implements flash kernels for SD 1.5 head dims
-      // and falls back per-op where unsupported. Vulkan stays off
-      // (unproven there).
-      flashAttn: backend == Backend.cpu || backend == Backend.opencl,
+      // Capped, never all cores: generation must leave the phone
+      // usable (2026-12-13 lag regression).
+      nThreads: generationThreadCount(Platform.numberOfProcessors),
+      // Flash attention CPU-only, as before 2026-12-13: enabling
+      // it on OpenCL (f3d0b0a, to avoid the 512x768 attention
+      // matrix allocation) coincided with severe phone-wide
+      // stutter during GPU generation that never happened on GPU
+      // before. OpenCL generation is capped at 512px longest side
+      // and an allocation failure falls back to CPU generation
+      // honestly, so the matrix stays bounded without flash
+      // kernels saturating the GPU.
+      flashAttn: backend == Backend.cpu,
       vaeTiling: true,
       taesdPath: taesdPath,
       backend: backend,
@@ -891,7 +907,11 @@ class LocalImageService extends GetxService {
         }
       });
       logSub = _processor!.logStream.listen((log) {
-        print('[LocalImageService] Log [L${log.level}]: ${log.message}');
+        // No per-line print/obs churn during generation; errors
+        // still surface immediately.
+        if (log.level >= 2) {
+          print('[LocalImageService] Log [L${log.level}]: ${log.message}');
+        }
         latestLog.value = log.message;
       });
       return _processor!.generate(
@@ -1069,13 +1089,11 @@ class LocalImageService extends GetxService {
 
       Uint8List pngBytes;
       if (Platform.isIOS) {
-        final image = img.Image.fromBytes(
-          width: 512,
-          height: 512,
-          bytes: result.rgbBytes!.buffer,
-          numChannels: 3,
-        );
-        pngBytes = Uint8List.fromList(img.encodePng(image));
+        pngBytes = await compute(encodeRgbPng, {
+          'rgb': result.rgbBytes!,
+          'width': 512,
+          'height': 512,
+        });
         await onBaseImage?.call(pngBytes);
       } else {
         final baseImage = img.Image.fromBytes(
@@ -1084,7 +1102,11 @@ class LocalImageService extends GetxService {
           bytes: result.rgbBytes!.buffer,
           numChannels: 3,
         );
-        final basePng = Uint8List.fromList(img.encodePng(baseImage));
+        final basePng = await compute(encodeRgbPng, {
+          'rgb': result.rgbBytes!,
+          'width': result.width,
+          'height': result.height,
+        });
         // Base image goes to chat FIRST; only then does face fix
         // run. Any refine failure returns the base PNG untouched.
         try {
@@ -1100,7 +1122,11 @@ class LocalImageService extends GetxService {
               );
               return identical(refined, baseImage)
                   ? basePng
-                  : Uint8List.fromList(img.encodePng(refined));
+                  : await compute(encodeRgbPng, {
+                      'rgb': refined.getBytes(order: img.ChannelOrder.rgb),
+                      'width': refined.width,
+                      'height': refined.height,
+                    });
             },
           );
         } catch (e) {

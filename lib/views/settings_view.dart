@@ -1420,7 +1420,9 @@ class SettingsView extends GetView<SettingsController> {
             Text(
                 'GPU is experimental. Models at or above GPU Safety '
                 'size load on CPU and say why; a GPU load or '
-                'generation failure falls back to CPU automatically.',
+                'generation failure falls back to CPU automatically. '
+                'GPU generation can make the phone stutter while it '
+                'runs; CPU is slower but keeps the phone smoother.',
                 style: t.small.copyWith(color: t.orange)),
           ],
           // Actual backend of the loaded model, with the reason

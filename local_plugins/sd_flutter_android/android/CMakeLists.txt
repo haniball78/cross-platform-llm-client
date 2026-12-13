@@ -28,9 +28,10 @@ if(SD_VULKAN)
     add_definitions(-DSD_JNI_HAVE_VULKAN=1)
 endif()
 
-# OpenMP is now enabled — libomp.so is bundled in jniLibs/arm64-v8a/
-# This gives 2-4x CPU speedup for matrix operations in ggml
-set(GGML_OPENMP ON CACHE BOOL "Enable OpenMP for CPU parallelization")
+# OpenMP OFF (2026-12-13 lag regression): the libomp pool spin-waits
+# on every core during generation and starves UI/input. ggml's own
+# threadpool honours the capped n_threads instead.
+set(GGML_OPENMP OFF CACHE BOOL "Enable OpenMP for CPU parallelization")
 
 # Apply MindLoca's sd.cpp patch (cooperative cancel + decode-only
 # VAE/TAE encode guards) to the pinned submodule before configuring it.

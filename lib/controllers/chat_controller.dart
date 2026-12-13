@@ -1263,14 +1263,14 @@ class ChatController extends GetxController {
               );
               _scrollToBottom();
             },
-            onBaseImage: (basePngBytes) {
+            onBaseImage: (basePngBytes) async {
               if (generationId != _generationSerial) return;
               final baseMsg = ChatMessage(
                 id: _uuid.v4(),
                 chatId: currentSessionId.value,
                 role: 'assistant',
                 content: 'Here is your generated image:',
-                imageBase64: base64Encode(basePngBytes),
+                imageBase64: await compute(base64Encode, basePngBytes),
               );
               baseImageMessageId = baseMsg.id;
               messages.add(baseMsg);
@@ -1310,7 +1310,7 @@ class ChatController extends GetxController {
                   messages.indexWhere((m) => m.id == baseImageMessageId);
               if (idx >= 0) {
                 final updated = messages[idx].copyWith(
-                  imageBase64: base64Encode(pngBytes),
+                  imageBase64: await compute(base64Encode, pngBytes),
                   imageGenDurationMs: genDurationMs,
                 );
                 messages[idx] = updated;
@@ -1319,7 +1319,8 @@ class ChatController extends GetxController {
               imageMessageAlreadySaved = true;
               rawResponse = 'Here is your generated image:';
             } else {
-              rawResponse = '[IMAGE_BASE64]${base64Encode(pngBytes)}';
+              rawResponse =
+                  '[IMAGE_BASE64]${await compute(base64Encode, pngBytes)}';
             }
           } else if (baseImageMessageId != null) {
             // Refine/final step failed after the base image was

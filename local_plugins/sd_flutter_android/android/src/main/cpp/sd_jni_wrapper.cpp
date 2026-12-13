@@ -5,6 +5,9 @@
 #include <atomic>
 #include <cstdint>
 #include <pthread.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <android/log.h>
 #ifdef SD_JNI_HAVE_VULKAN
 #include <vulkan/vulkan.h>
@@ -506,6 +509,24 @@ SD_FFI_API bool sd_ffi_cancel_requested(int64_t job_id) {
     return job_id != 0 && g_ffi_cancel_job.load() == job_id;
 }
 
+// Keep the phone usable during generation (2026-12-13 lag
+// regression: GPU compute plus an all-cores CPU pool at normal
+// priority starved UI/input). Lower ONLY the calling thread's
+// priority: this runs on the dedicated generation isolate thread,
+// and ggml/OpenMP workers spawned from it inherit the nice value.
+// setpriority(PRIO_PROCESS, tid) is per-thread on Linux/Android.
+static void sd_ffi_lower_thread_priority() {
+    long tid = syscall(SYS_gettid);
+    if (tid > 0) {
+        setpriority(PRIO_PROCESS, (id_t)tid, 5);
+    }
+    // OpenMP workers must sleep between parallel regions, not
+    // spin-burn cores the UI needs. Read by libomp at pool start;
+    // setting it here covers pools created after this call.
+    setenv("OMP_WAIT_POLICY", "PASSIVE", 0);
+    setenv("KMP_BLOCKTIME", "0", 0);
+}
+
 // Extended init with full stable-diffusion.cpp parameter exposure.
 // Paths may be NULL to use defaults / embedded components.
 SD_FFI_API void* sd_ffi_init_ex(const char* model_path,
@@ -522,6 +543,7 @@ SD_FFI_API void* sd_ffi_init_ex(const char* model_path,
                                 bool keep_vae_on_cpu,
                                 float max_vram,
                                 bool free_params_immediately) {
+    sd_ffi_lower_thread_priority();
     if (g_ffi_sd_ctx) {
         free_sd_ctx(g_ffi_sd_ctx);
         g_ffi_sd_ctx = nullptr;
@@ -549,7 +571,13 @@ SD_FFI_API void* sd_ffi_init_ex(const char* model_path,
     sd_ctx_params_t params;
     sd_ctx_params_init(&params);
     params.model_path = model_path ? model_path : "";
-    params.n_threads = (n_threads > 0) ? n_threads : sd_get_num_physical_cores();
+    // Cap at 4 like the JNI path: all 8 cores at once leaves
+    // nothing for UI/input/compositing while generation runs.
+    {
+        int wanted = (n_threads > 0) ? n_threads
+                                     : sd_get_num_physical_cores();
+        params.n_threads = wanted < 1 ? 1 : (wanted > 4 ? 4 : wanted);
+    }
     params.flash_attn = flash_attn;
     // Caller decides: SDXL/CPU loads free each component's params after
     // its stage to cut peak memory (sd.cpp's own default is true; the
@@ -649,6 +677,7 @@ static uint8_t* sd_ffi_generate_impl(void* ctx,
                          size_t* out_size) {
     if (!ctx || !out_size) return nullptr;
     *out_size = 0;
+    sd_ffi_lower_thread_priority();
 
     sd_img_gen_params_t params;
     sd_img_gen_params_init(&params);

@@ -92,7 +92,7 @@ COMMON_ARGS=(
     -DCMAKE_CXX_FLAGS="-std=c++17 -O3 -fvisibility=hidden"
     -DSD_BUILD_EXAMPLES=OFF
     -DSD_BUILD_SHARED_LIBS=OFF
-    -DGGML_OPENMP=ON
+    -DGGML_OPENMP=OFF
 )
 
 build_variant() {

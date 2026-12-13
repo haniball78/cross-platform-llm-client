@@ -9,6 +9,36 @@ import '../core/constants.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import 'image_generation_preset.dart';
 
+/// CPU threads generation may use: leave cores for UI/input so the
+/// phone stays usable while an image generates. At most 4, and at
+/// least 2 cores stay free on bigger devices.
+int generationThreadCount(int cores) {
+  if (cores <= 2) return 1;
+  final capped = cores - 2;
+  return capped > 4 ? 4 : capped;
+}
+
+/// Rate limiter for native progress/log updates reaching the UI:
+/// at most one per [interval], unless forced (final step, errors).
+class UiUpdateThrottle {
+  UiUpdateThrottle({this.interval = const Duration(milliseconds: 250)});
+
+  final Duration interval;
+  DateTime? _lastAllowed;
+
+  bool allow(DateTime now, {bool force = false}) {
+    if (force || _lastAllowed == null) {
+      _lastAllowed = now;
+      return true;
+    }
+    if (now.difference(_lastAllowed!) >= interval) {
+      _lastAllowed = now;
+      return true;
+    }
+    return false;
+  }
+}
+
 class ProgressUpdate {
   final int step;
   final int totalSteps;
@@ -121,6 +151,8 @@ class SdIsolateProcessor {
         },
       );
 
+      final progressThrottle = UiUpdateThrottle();
+      final logThrottle = UiUpdateThrottle();
       _receivePort.listen((message) {
         if (message is SendPort) {
           _sendPort = message;
@@ -130,17 +162,27 @@ class SdIsolateProcessor {
         if (message is Map) {
           switch (message['type']) {
             case 'progress':
-              _progressController.add(ProgressUpdate(
-                message['step'],
-                message['steps'],
-                (message['time'] as num).toDouble(),
-              ));
+              // Native progress/log lines must not rebuild the UI
+              // per line while generation saturates the device.
+              final step = message['step'] as int;
+              final steps = message['steps'] as int;
+              if (progressThrottle.allow(DateTime.now(),
+                  force: step >= steps)) {
+                _progressController.add(ProgressUpdate(
+                  step,
+                  steps,
+                  (message['time'] as num).toDouble(),
+                ));
+              }
               break;
             case 'log':
-              _logController.add(LogMessage(
-                message['level'],
-                message['message'],
-              ));
+              final level = message['level'] as int;
+              if (logThrottle.allow(DateTime.now(), force: level >= 2)) {
+                _logController.add(LogMessage(
+                  level,
+                  message['message'],
+                ));
+              }
               break;
             case 'result':
               _handleResult(message);
