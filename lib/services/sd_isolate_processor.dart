@@ -338,7 +338,10 @@ class SdIsolateProcessor {
     // preserves a cancel requested for the job beginGeneration
     // later starts, so the job stops instead of running.
     _activeJobId = target;
-    return SdFfiBindings.requestCancel(backend, target);
+    // Every backend library, not just this processor's: each .so
+    // has its own cancel flag and a reload can move generation to
+    // a different library than the one recorded here.
+    return SdFfiBindings.requestCancelAllBackends(target) > 0;
   }
 
   Future<void> dispose() async {

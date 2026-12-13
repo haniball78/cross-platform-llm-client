@@ -717,10 +717,21 @@ class LocalImageService extends GetxService {
   void cancelGeneration() {
     final jobId = _jobId;
     _jobId++;
-    final sent = _processor?.cancelActiveGeneration(jobId) ?? false;
+    final processor = _processor;
+    final sent = processor?.cancelActiveGeneration(jobId) ?? false;
+    // Proof the flag landed in the generation library, logged to
+    // the app log (print() alone left the 2026-12-13 dead Cancel
+    // with no trace to diagnose from).
+    final landed = processor == null
+        ? false
+        : SdFfiBindings.cancelRequestedFor(processor.backend, jobId);
+    Get.find<AppLogService>().info(
+      'Image generation cancel requested: job=$jobId '
+      'nativeCancelSent=$sent flagLanded=$landed '
+      'backend=${processor?.backend.displayName} '
+      'wasGenerating=${isGenerating.value}',
+    );
     if (isGenerating.value) {
-      print('[LocalImageService] Generation cancel requested '
-          '(job=$jobId, nativeCancelSent=$sent)');
       latestLog.value = sent
           ? 'Cancelling generation…'
           : 'Cancelling — native cancel unavailable on this backend, '

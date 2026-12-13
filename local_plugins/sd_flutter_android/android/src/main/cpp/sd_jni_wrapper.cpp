@@ -454,6 +454,8 @@ SD_FFI_API void sd_ffi_set_vae_decode_only(bool decode_only) {
 // Mark job_id as the active generation. A cancel already requested
 // for this job stays in force; any other job's stale cancel clears.
 SD_FFI_API void sd_ffi_begin_generation(int64_t job_id) {
+    LOGI("[FFI] begin_generation job=%lld (pending cancel job=%lld)",
+         (long long)job_id, (long long)g_ffi_cancel_job.load());
     g_ffi_active_job.store(job_id);
     if (g_ffi_cancel_job.load() == job_id && job_id != 0) {
         sd_request_cancel();
@@ -466,6 +468,8 @@ SD_FFI_API void sd_ffi_begin_generation(int64_t job_id) {
 // isolate: it only sets atomics that sd.cpp checks between stages,
 // between sampler conditions, and (CPU) inside ggml graph compute.
 SD_FFI_API void sd_ffi_request_cancel(int64_t job_id) {
+    LOGI("[FFI] request_cancel job=%lld (active job=%lld)",
+         (long long)job_id, (long long)g_ffi_active_job.load());
     if (job_id == 0) return;
     g_ffi_cancel_job.store(job_id);
     if (g_ffi_active_job.load() == job_id) {

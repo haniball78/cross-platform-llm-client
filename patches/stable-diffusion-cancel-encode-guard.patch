@@ -33,10 +33,10 @@ index 4fb28a1..71ec95f 100644
              return build_graph(z, decode_graph);
          };
 diff --git a/src/conditioner.hpp b/src/conditioner.hpp
-index 4907938..c446653 100644
+index 4907938..b9d9c98 100644
 --- a/src/conditioner.hpp
 +++ b/src/conditioner.hpp
-@@ -514,7 +514,12 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
+@@ -514,7 +514,16 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
                                                                 max_token_idx,
                                                                 false,
                                                                 clip_skip);
@@ -47,10 +47,14 @@ index 4907938..c446653 100644
 +                    LOG_ERROR("conditioner compute returned empty (cancelled?)");
 +                    return {};
 +                }
++                if (sd_cancel_requested()) {
++                    LOG_INFO("conditioning cancelled between text encoders");
++                    return {};
++                }
                  if (sd_version_is_sdxl(version)) {
                      auto chunk_hidden_states2 = text_model2->compute(n_threads,
                                                                       input_ids2,
-@@ -523,7 +528,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
+@@ -523,9 +532,16 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
                                                                       max_token_idx,
                                                                       false,
                                                                       clip_skip);
@@ -61,8 +65,14 @@ index 4907938..c446653 100644
 +                    }
                      chunk_hidden_states = sd::ops::concat(chunk_hidden_states, chunk_hidden_states2, 0);
  
++                    if (sd_cancel_requested()) {
++                        LOG_INFO("conditioning cancelled before pooled compute");
++                        return {};
++                    }
                      if (chunk_idx == 0) {
-@@ -534,7 +542,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
+                         pooled = text_model2->compute(n_threads,
+                                                       input_ids2,
+@@ -534,7 +550,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
                                                        max_token_idx,
                                                        true,
                                                        clip_skip);
@@ -74,7 +84,7 @@ index 4907938..c446653 100644
                      }
                  }
                  int64_t t1 = ggml_time_ms();
-@@ -556,7 +567,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
+@@ -556,7 +575,10 @@ struct FrozenCLIPEmbedderWithCustomWords : public Conditioner {
          sd::Tensor<float> vec;
          if (sd_version_is_sdxl(version)) {
              int out_dim = 256;
@@ -87,21 +97,82 @@ index 4907938..c446653 100644
              vec.fill_(0.0f);
              size_t offset = 0;
 diff --git a/src/ggml_extend.hpp b/src/ggml_extend.hpp
-index 3623032..90b12af 100644
+index 3623032..866f4a3 100644
 --- a/src/ggml_extend.hpp
 +++ b/src/ggml_extend.hpp
-@@ -2406,6 +2406,10 @@ protected:
+@@ -2367,6 +2367,25 @@ protected:
+                                                const std::unordered_set<std::string>* cache_keep_names = nullptr) {
+         int64_t t_execute_begin              = ggml_time_ms();
+         const bool use_partial_param_offload = !runtime_param_tensors.empty();
++        // Register the abort callback BEFORE any long phase (param
++        // offload, alloc, copy), not just before graph compute, and
++        // verify registration: the proc-address lookup used to fail
++        // silently, leaving Cancel dead with no trace (2026-12-13).
++        if (ggml_backend_is_cpu(runtime_backend)) {
++            ggml_backend_cpu_set_n_threads(runtime_backend, n_threads);
++            if (!ggml_backend_cpu_set_abort_callback(
++                    runtime_backend,
++                    [](void*) { return sd_cancel_requested(); },
++                    nullptr)) {
++                LOG_ERROR("%s: failed to register ggml abort callback; "
++                          "cancel will only land between stages",
++                          get_desc().c_str());
++            }
++        }
++        if (sd_cancel_requested()) {
++            LOG_INFO("%s compute cancelled before param offload", get_desc().c_str());
++            return std::nullopt;
++        }
+         int64_t t_offload_begin              = ggml_time_ms();
+         if (use_partial_param_offload) {
+             if (!offload_partial_params(runtime_param_tensors)) {
+@@ -2381,6 +2400,14 @@ protected:
+         }
+         int64_t t_offload_end = ggml_time_ms();
+ 
++        if (sd_cancel_requested()) {
++            LOG_INFO("%s compute cancelled after param offload", get_desc().c_str());
++            if (use_partial_param_offload) {
++                restore_partial_params();
++            }
++            return std::nullopt;
++        }
++
+         int64_t t_alloc_begin = ggml_time_ms();
+         if (!alloc_compute_buffer(gf)) {
+             LOG_ERROR("%s alloc compute buffer failed", get_desc().c_str());
+@@ -2401,11 +2428,28 @@ protected:
+         }
+         int64_t t_alloc_end = ggml_time_ms();
+ 
++        if (sd_cancel_requested()) {
++            LOG_INFO("%s compute cancelled after alloc", get_desc().c_str());
++            if (free_compute_buffer_immediately) {
++                free_compute_buffer();
++            } else if (use_partial_param_offload) {
++                restore_partial_params();
++            }
++            return std::nullopt;
++        }
++
+         int64_t t_copy_begin = ggml_time_ms();
+         copy_data_to_backend_tensor(gf, !preserve_backend_tensor_data_map);
          int64_t t_copy_end = ggml_time_ms();
-         if (ggml_backend_is_cpu(runtime_backend)) {
-             ggml_backend_cpu_set_n_threads(runtime_backend, n_threads);
-+            ggml_backend_cpu_set_abort_callback(
-+                runtime_backend,
-+                [](void*) { return sd_cancel_requested(); },
-+                nullptr);
+-        if (ggml_backend_is_cpu(runtime_backend)) {
+-            ggml_backend_cpu_set_n_threads(runtime_backend, n_threads);
++
++        if (sd_cancel_requested()) {
++            LOG_INFO("%s compute cancelled before graph compute", get_desc().c_str());
++            if (free_compute_buffer_immediately) {
++                free_compute_buffer();
++            } else if (use_partial_param_offload) {
++                restore_partial_params();
++            }
++            return std::nullopt;
          }
  
          int64_t t_compute_begin = ggml_time_ms();
-@@ -2470,6 +2474,13 @@ protected:
+@@ -2470,6 +2514,13 @@ protected:
  
          std::optional<sd::Tensor<T>> output = sd::Tensor<T>();
          for (size_t seg_idx = 0; seg_idx < plan.segments.size(); ++seg_idx) {
@@ -115,8 +186,46 @@ index 3623032..90b12af 100644
              int64_t t_segment_begin = ggml_time_ms();
              const auto& segment     = plan.segments[seg_idx];
              auto future_cut_names   = sd::ggml_graph_cut::collect_future_input_names(gf, plan, seg_idx);
+@@ -2674,6 +2725,10 @@ public:
+                                          int n_threads,
+                                          bool free_compute_buffer_immediately,
+                                          bool no_return = false) {
++        if (sd_cancel_requested()) {
++            LOG_INFO("%s compute cancelled before graph build", get_desc().c_str());
++            return std::nullopt;
++        }
+         ggml_cgraph* gf = nullptr;
+         if (!prepare_compute_graph(get_graph, &gf)) {
+             return std::nullopt;
+diff --git a/src/ggml_extend_backend.hpp b/src/ggml_extend_backend.hpp
+index 50158c8..e090f71 100644
+--- a/src/ggml_extend_backend.hpp
++++ b/src/ggml_extend_backend.hpp
+@@ -109,16 +109,18 @@ __STATIC_INLINE__ void ggml_backend_cpu_set_threadpool(ggml_backend_t backend_cp
+     }
+ }
+ 
+-__STATIC_INLINE__ void ggml_backend_cpu_set_abort_callback(ggml_backend_t backend_cpu, ggml_abort_callback abort_callback, void* abort_callback_data) {
++__STATIC_INLINE__ bool ggml_backend_cpu_set_abort_callback(ggml_backend_t backend_cpu, ggml_abort_callback abort_callback, void* abort_callback_data) {
+     ggml_backend_reg_t reg = ggml_backend_reg_from_backend(backend_cpu);
+     if (reg == nullptr) {
+-        return;
++        return false;
+     }
+ 
+     auto fn = reinterpret_cast<ggml_backend_set_abort_callback_t>(ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_abort_callback"));
+-    if (fn != nullptr) {
+-        fn(backend_cpu, abort_callback, abort_callback_data);
++    if (fn == nullptr) {
++        return false;
+     }
++    fn(backend_cpu, abort_callback, abort_callback_data);
++    return true;
+ }
+ 
+ __STATIC_INLINE__ ggml_backend_buffer_t ggml_backend_tensor_buffer(const struct ggml_tensor* tensor) {
 diff --git a/src/stable-diffusion.cpp b/src/stable-diffusion.cpp
-index fd439ff..1da7b27 100644
+index fd439ff..dcc1e61 100644
 --- a/src/stable-diffusion.cpp
 +++ b/src/stable-diffusion.cpp
 @@ -1615,6 +1615,10 @@ public:
@@ -152,7 +261,7 @@ index fd439ff..1da7b27 100644
              if (!img_cond.empty()) {
                  img_cond_out = run_condition(img_cond,
                                               cond.c_concat.empty() ? nullptr : &cond.c_concat);
-@@ -3147,6 +3159,11 @@ static std::optional<ImageGenerationEmbeds> prepare_image_generation_embeds(sd_c
+@@ -3147,7 +3159,16 @@ static std::optional<ImageGenerationEmbeds> prepare_image_generation_embeds(sd_c
          cond.c_concat = latents->concat_latent;  // TODO: optimize
      }
  
@@ -162,9 +271,14 @@ index fd439ff..1da7b27 100644
 +    }
 +
      SDCondition uncond;
++    if (sd_cancel_requested()) {
++        LOG_INFO("conditioning cancelled before negative conditioning");
++        return std::nullopt;
++    }
      if (request->use_uncond || request->use_high_noise_uncond) {
          bool zero_out_masked = false;
-@@ -3373,6 +3390,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
+         if (sd_version_is_sdxl(sd_ctx->sd->version) &&
+@@ -3373,6 +3394,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
  
      ImageVaeAxesGuard axes_guard(sd_ctx, sd_img_gen_params, request);
  
@@ -176,7 +290,7 @@ index fd439ff..1da7b27 100644
      SamplePlan plan(sd_ctx, sd_img_gen_params, request);
      auto latents_opt = prepare_image_generation_latents(sd_ctx,
                                                          sd_img_gen_params,
-@@ -3383,6 +3405,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
+@@ -3383,6 +3409,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
      }
      ImageGenerationLatents latents = std::move(*latents_opt);
  
@@ -188,7 +302,7 @@ index fd439ff..1da7b27 100644
      auto embeds_opt = prepare_image_generation_embeds(sd_ctx,
                                                        sd_img_gen_params,
                                                        &request,
-@@ -3393,6 +3420,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
+@@ -3393,6 +3424,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
      }
      ImageGenerationEmbeds embeds = std::move(*embeds_opt);
  
@@ -200,7 +314,7 @@ index fd439ff..1da7b27 100644
      std::vector<sd::Tensor<float>> final_latents;
      int64_t denoise_start = ggml_time_ms();
      for (int b = 0; b < request.batch_count; b++) {
-@@ -3580,6 +3612,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
+@@ -3580,6 +3616,11 @@ SD_API sd_image_t* generate_image(sd_ctx_t* sd_ctx, const sd_img_gen_params_t* s
          final_latents = std::move(hires_final_latents);
      }
  
@@ -283,7 +397,7 @@ index 0a0ca68..d34c272 100644
              return build_graph(z_tensor, decode_graph);
          };
 diff --git a/src/util.cpp b/src/util.cpp
-index 0b514bb..02bc417 100644
+index 0b514bb..c4c13d5 100644
 --- a/src/util.cpp
 +++ b/src/util.cpp
 @@ -1,5 +1,6 @@
@@ -293,14 +407,16 @@ index 0b514bb..02bc417 100644
  #include <cmath>
  #include <codecvt>
  #include <cstdarg>
-@@ -268,6 +269,20 @@ int32_t sd_get_num_physical_cores() {
+@@ -268,6 +269,22 @@ int32_t sd_get_num_physical_cores() {
      return n_threads > 0 ? (n_threads <= 4 ? n_threads : n_threads / 2) : 4;
  }
  
 +static std::atomic<bool> sd_cancel_flag{false};
 +
 +void sd_request_cancel() {
-+    sd_cancel_flag.store(true);
++    if (!sd_cancel_flag.exchange(true)) {
++        LOG_INFO("sd_request_cancel: cancellation requested");
++    }
 +}
 +
 +void sd_clear_cancel() {

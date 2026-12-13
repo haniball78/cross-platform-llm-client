@@ -570,6 +570,42 @@ class SdFfiBindings {
     }
   }
 
+  /// Request cancellation in EVERY backend library. Each backend
+  /// .so carries its own copy of the native cancel flag, and the
+  /// generation isolate's library can differ from the processor's
+  /// recorded backend across an encode-capable/CPU-fallback reload,
+  /// so cancelling only one library can set the flag in a copy
+  /// nobody is checking (2026-12-13 dead Cancel). Returns how many
+  /// libraries accepted the request.
+  static int requestCancelAllBackends(int jobId) {
+    if (!Platform.isAndroid || jobId == 0) return 0;
+    var sent = 0;
+    for (final backend in const [
+      Backend.cpu,
+      Backend.vulkan,
+      Backend.opencl,
+    ]) {
+      if (requestCancel(backend, jobId)) sent++;
+    }
+    return sent;
+  }
+
+  /// Read back whether [backend]'s library recorded a cancel for
+  /// [jobId]. Lets the caller log proof the flag landed instead of
+  /// assuming the tap worked.
+  static bool cancelRequestedFor(Backend backend, int jobId) {
+    if (!Platform.isAndroid || jobId == 0) return false;
+    try {
+      final lib = DynamicLibrary.open(backend.libraryName);
+      final fn = lib.lookupFunction<SdFfiCancelRequestedNative,
+          SdFfiCancelRequested>('sd_ffi_cancel_requested');
+      return fn(jobId);
+    } catch (e) {
+      print('[SdFfiBindings] cancelRequestedFor unavailable: $e');
+      return false;
+    }
+  }
+
   static void clearCallbacks() {
     setProgressCallback(Pointer.fromAddress(0));
     setLogCallback(Pointer.fromAddress(0));

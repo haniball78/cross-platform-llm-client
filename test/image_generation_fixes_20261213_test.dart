@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:privatelm/models/chat_message.dart';
 import 'package:privatelm/services/local_image_service.dart';
+import 'package:privatelm/ffi/sd_ffi_bindings.dart';
 import 'package:privatelm/services/sd_isolate_processor.dart';
 
 void main() {
@@ -62,6 +63,13 @@ void main() {
     test('txt2img message defaults jobId 0 (no cancel target)', () {
       final msg = SdIsolateProcessor.buildGenerateMessage(prompt: 'x');
       expect(msg['jobId'], 0);
+    });
+
+    test('all-backend cancel with no job sends nowhere', () {
+      // Job 0 is never a real generation; cancelling it must not
+      // touch native libraries (and off-Android nothing loads).
+      expect(SdFfiBindings.requestCancelAllBackends(0), 0);
+      expect(SdFfiBindings.cancelRequestedFor(Backend.cpu, 0), isFalse);
     });
   });
 

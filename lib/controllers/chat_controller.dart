@@ -1471,6 +1471,13 @@ class ChatController extends GetxController {
   }
 
   void stopGenerating() {
+    if (Get.isRegistered<AppLogService>()) {
+      Get.find<AppLogService>().info(
+        'Stop tapped: isLoading=${isLoading.value} '
+        'isStreaming=${isStreaming.value} '
+        'imageStep=${imageGenStep.value}/${imageGenTotal.value}',
+      );
+    }
     if (!isLoading.value && !isStreaming.value) return;
     final partialResponse = streamingResponse.value.trim();
     if (partialResponse.isNotEmpty) {
