@@ -70,13 +70,14 @@ void main() {
     });
 
     test('refine size upscales short side to 512, caps long side', () {
-      // Short side (175) -> 512; height follows aspect, multiple of 8.
+      // Short side (175) -> 512; height follows aspect, multiple
+      // of 64 (native pads output width to a multiple of 64).
       expect(faceRefineSize(175, 210, isSdxl: false),
-          (width: 512, height: 616));
+          (width: 512, height: 640));
       final wide = faceRefineSize(400, 100, isSdxl: false);
       expect(wide.width, lessThanOrEqualTo(faceFixMaxLongSide));
-      expect(wide.width % 8, 0);
-      expect(wide.height % 8, 0);
+      expect(wide.width % 64, 0);
+      expect(wide.height % 64, 0);
     });
 
     test('SDXL guard wins: crop refine never exceeds 384', () {
@@ -85,8 +86,8 @@ void main() {
       expect(size.height, lessThanOrEqualTo(384));
       // A crop already under the guard is not upscaled past it.
       final small = faceRefineSize(200, 240, isSdxl: true);
-      expect(small.width, 200);
-      expect(small.height, 240);
+      expect(small.width, 192);
+      expect(small.height, 256);
       final big = faceRefineSize(512, 768, isSdxl: true);
       expect(big.width, lessThanOrEqualTo(384));
       expect(big.height, 384);
@@ -97,8 +98,8 @@ void main() {
           faceRefineSize(489, 512, isSdxl: false, maxSide: 512);
       expect(size.width, lessThanOrEqualTo(512));
       expect(size.height, lessThanOrEqualTo(512));
-      expect(size.width % 8, 0);
-      expect(size.height % 8, 0);
+      expect(size.width % 64, 0);
+      expect(size.height % 64, 0);
     });
   });
 

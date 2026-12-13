@@ -123,8 +123,37 @@ class LocalImageService extends GetxService {
     );
   }
 
-  Future<void> _applyPresetForLoadedModel(String modelName) async {
-    final preset = imageGenerationPresetForModel(modelName);
+  /// Apply what this load must use: the user's saved adjustments
+  /// for [modelName] if they exist, else its recommended preset.
+  /// A load never reverts a manual edit to the preset (2026-12-13:
+  /// 28 steps set on Pony silently became the preset's 12 on the
+  /// next load).
+  Future<void> _applySettingsForLoadedModel(String modelName) async {
+    final userSettings = decodeImageUserSettings(
+      _hive.getSetting<String>(AppConstants.keyImageGenUserSettings),
+    );
+    // Migration: before per-model user settings existed, a manual
+    // edit lived only in the saved keys against the preset model.
+    // If those saved values differ from that model's preset, they
+    // were the user's edit — adopt them instead of losing them.
+    if (!userSettings.containsKey(modelName) &&
+        _hive.getSetting<String>(AppConstants.keyImageGenPresetModel) ==
+            modelName) {
+      final saved = _savedGenerationSettings;
+      if (saved != imageGenerationPresetForModel(modelName)) {
+        userSettings[modelName] = saved;
+        await _hive.setSetting(
+          AppConstants.keyImageGenUserSettings,
+          encodeImageUserSettings(userSettings),
+        );
+        print('[LocalImageService] Adopted existing manual settings '
+            'for $modelName: ${saved.sizeLabel}, steps=${saved.steps}');
+      }
+    }
+    final preset = resolveImageSettingsForLoad(
+      modelName: modelName,
+      userSettings: userSettings,
+    );
     await Future.wait([
       _hive.setSetting(AppConstants.keyImageSteps, preset.steps),
       _hive.setSetting(AppConstants.keyImageGenWidth, preset.width),
@@ -140,8 +169,9 @@ class LocalImageService extends GetxService {
           AppConstants.keyImageSchedule, imageScheduleKey(preset.schedule)),
       _hive.setSetting(AppConstants.keyImageGenPresetModel, modelName),
     ]);
-    print('[LocalImageService] Applied generation preset for '
-        '$modelName: ${preset.sizeLabel}, steps=${preset.steps}, '
+    print('[LocalImageService] Applied generation settings for '
+        '$modelName (${userSettings.containsKey(modelName) ? 'user' : 'preset'}): '
+        '${preset.sizeLabel}, steps=${preset.steps}, '
         'cfg=${preset.cfgScale}, sampler=${preset.sampleMethod.name}, '
         'schedule=${preset.schedule.name}');
   }
@@ -322,7 +352,7 @@ class LocalImageService extends GetxService {
             await _hive.setSetting(AppConstants.keyImageModelPath, modelPath);
             await _hive.setSetting(
                 AppConstants.keyImageModelName, loadedModelName.value);
-            await _applyPresetForLoadedModel(loadedModelName.value);
+            await _applySettingsForLoadedModel(loadedModelName.value);
             return 'Image model loaded successfully.';
           } else {
             isModelLoaded.value = false;
@@ -351,7 +381,7 @@ class LocalImageService extends GetxService {
           await _hive.setSetting(AppConstants.keyImageModelPath, modelPath);
           await _hive.setSetting(
               AppConstants.keyImageModelName, loadedModelName.value);
-          await _applyPresetForLoadedModel(loadedModelName.value);
+          await _applySettingsForLoadedModel(loadedModelName.value);
           return 'Image model loaded successfully.';
         }
       }
@@ -376,17 +406,14 @@ class LocalImageService extends GetxService {
         print('[LocalImageService] User override - forcing CPU');
       }
 
-      // SDXL guard: SDXL GGUF is heavy enough to close the app on a
-      // phone (device-proven 2026-12-12, RealVisXL Lightning). For
-      // every user, SDXL loads CPU-only (no Vulkan graph copy of a
-      // multi-GB model) and generation is capped at 384px below.
+      // SDXL generation stays capped at 384px for memory safety,
+      // but SDXL no longer vetoes the user's GPU choice by itself:
+      // flash attention on OpenCL, native quantized weights, load
+      // candidates [GPU, CPU], and the generation-time CPU retry on
+      // allocation failure make an explicit GPU attempt fall back
+      // honestly instead of silently staying on CPU (2026-12-13).
       final isSdxl =
           AppConstants.isSdxlImageModel('${modelName ?? ''} $modelPath');
-      if (isSdxl && useGpu) {
-        useGpu = false;
-        print('[LocalImageService] SDXL model — forcing CPU backend '
-            'and capped generation size for phone stability');
-      }
 
       // Weight type: a GGUF file is already quantized — forcing the
       // saved preference (FP16 by default) converted every tensor at
@@ -449,16 +476,35 @@ class LocalImageService extends GetxService {
               AppConstants.keyImageGenGpuGuardMb,
               defaultValue: AppConstants.defaultImageGenGpuGuardMb) ??
           AppConstants.defaultImageGenGpuGuardMb;
-      if (useGpu && gpuGuardMb > 0 && modelSizeMb >= gpuGuardMb) {
-        useGpu = false;
-        print(
-            '[LocalImageService] Model ${modelSizeMb}MB exceeds GPU safety ${gpuGuardMb}MB; using CPU for mobile stability');
+      // The user's GPU Safety guard may veto GPU for this model,
+      // but never silently: the reason is shown in Settings and in
+      // the load result.
+      final backendDecision = resolveImageBackendUse(
+        forceCpu: forceCpu,
+        modelSizeMb: modelSizeMb,
+        gpuGuardMb: gpuGuardMb,
+      );
+      useGpu = backendDecision.useGpu;
+      final backendVetoReason = backendDecision.reason;
+      if (backendVetoReason != null) {
+        print('[LocalImageService] $backendVetoReason');
       }
 
-      final requestedBackend = currentBackend.value;
+      // The requested backend is the user's saved preference, not
+      // whatever the previous load actually landed on — a CPU
+      // fallback must not erase a GPU choice.
+      final savedBackendIndex = _hive.getSetting<int>(
+          AppConstants.keyImageGenBackend,
+          defaultValue: Backend.cpu.index);
+      final requestedBackend = savedBackendIndex != null &&
+              savedBackendIndex >= 0 &&
+              savedBackendIndex < Backend.values.length
+          ? Backend.values[savedBackendIndex]
+          : Backend.cpu;
       if (!useGpu && requestedBackend != Backend.cpu) {
         print(
-            '[LocalImageService] Ignoring saved GPU backend ${requestedBackend.displayName} for this model/device');
+            '[LocalImageService] GPU preference ${requestedBackend.displayName} not used for this load: '
+            '${backendVetoReason ?? 'CPU selected'}');
       }
       final candidateBackends = requestedBackend == Backend.cpu || !useGpu
           ? _availableBackendsFor(vendor, useGpu)
@@ -528,16 +574,25 @@ class LocalImageService extends GetxService {
           _loadedMaxVramGb = maxVramGb;
           _loadedIsSdxl = isSdxl;
           _encodeCapable = _processor?.encodeCapable ?? false;
-          backendFallbackNote.value = '';
+          // Why the actual backend differs from the user's choice,
+          // for Settings and the load result. Empty when it matches.
+          backendFallbackNote.value = backendVetoReason ??
+              (useGpu &&
+                      requestedBackend != Backend.cpu &&
+                      backend == Backend.cpu
+                  ? '${requestedBackend.displayName} could not load '
+                      'this model, so it loaded on CPU. Your GPU '
+                      'choice is kept for the next model.'
+                  : '');
           print('[LocalImageService] Loaded: backend='
               '${backend.displayName}, encodeCapable=$_encodeCapable, '
               'cancelAvailable=${_processor?.cancelAvailable}');
           await _hive.setSetting(AppConstants.keyImageModelPath, modelPath);
           await _hive.setSetting(
               AppConstants.keyImageModelName, loadedModelName.value);
-          await _applyPresetForLoadedModel(loadedModelName.value);
-          await _hive.setSetting(
-              AppConstants.keyImageGenBackend, currentBackend.value.index);
+          await _applySettingsForLoadedModel(loadedModelName.value);
+          // The saved backend key is the user's preference; a load
+          // landing on CPU must never overwrite it.
           await _hive.setSetting(AppConstants.keyImageGenQuantization,
               currentQuantization.value.index);
           final faceNote = wantEncodeCapable && !_encodeCapable
@@ -548,12 +603,17 @@ class LocalImageService extends GetxService {
               ? ' OpenCL size is capped at the proven 512px longest '
                   'side; CPU keeps the full portrait preset.'
               : '';
+          final backendNote = backendFallbackNote.value.isEmpty
+              ? ''
+              : ' ${backendFallbackNote.value}';
           return (isSdxl
-                  ? 'SDXL image model loaded on CPU at reduced size with '
-                      'its native quantized weights. Warning: SDXL is very '
-                      'heavy on a phone — close other apps first, and '
-                      'expect generation to be slow.'
-                  : 'Image model loaded successfully.') +
+                  ? 'SDXL image model loaded on ${backend.displayName} '
+                      'at reduced size with its native quantized '
+                      'weights. Warning: SDXL is very heavy on a '
+                      'phone — close other apps first, and expect '
+                      'generation to be slow.'
+                  : 'Image model loaded on ${backend.displayName}.') +
+              backendNote +
               faceNote +
               openClNote;
         }

@@ -7,6 +7,7 @@ import 'package:ffi/ffi.dart';
 
 import '../core/constants.dart';
 import '../ffi/sd_ffi_bindings.dart';
+import 'image_generation_preset.dart';
 
 class ProgressUpdate {
   final int step;
@@ -663,9 +664,16 @@ class SdIsolateProcessor {
         return;
       }
 
-      if (outSize != width * height * 3) {
-        print('[Isolate] ERROR: result size $outSize != '
-            '${width * height * 3} for ${width}x$height');
+      // Native may pad the output width up to a multiple of 64
+      // (336x512 requested -> 384x512 returned, 2026-12-13). Accept
+      // and crop that instead of throwing a finished generation
+      // away; only a size that is not a padded version of the
+      // requested image is an error.
+      final rawBytes = Uint8List.fromList(resultPtr.asTypedList(outSize));
+      final rgbBytes = cropPaddedRgb(rawBytes, width: width, height: height);
+      if (rgbBytes == null) {
+        print('[Isolate] ERROR: result size $outSize is not a padded '
+            '${width}x$height image');
         calloc.free(resultPtr);
         mainSendPort.send({
           'type': 'result',
@@ -674,12 +682,10 @@ class SdIsolateProcessor {
         });
         return;
       }
-
-      print('[Isolate] Copying $outSize bytes from native buffer...');
-      // Copy native bytes into Dart-managed Uint8List
-      final rgbBytes = Uint8List.fromList(
-        resultPtr.asTypedList(outSize),
-      );
+      if (rgbBytes.length != outSize) {
+        print('[Isolate] Cropped padded native result $outSize -> '
+            '${rgbBytes.length} bytes for ${width}x$height');
+      }
       print('[Isolate] Copied ${rgbBytes.length} bytes');
 
       // Free native buffer

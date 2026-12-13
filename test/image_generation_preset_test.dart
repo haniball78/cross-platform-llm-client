@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:privatelm/core/constants.dart';
 import 'package:privatelm/ffi/sd_ffi_bindings.dart';
@@ -284,6 +286,143 @@ void main() {
       expect(message['cfgScale'], 7.5);
       expect(message['sampleMethod'], SampleMethod.dpmpp2m.index);
       expect(message['schedule'], Schedule.karras.index);
+    });
+  });
+
+  group('user edits win over preset (2026-12-13 steps stuck at 12)', () {
+    const pony = 'CyberRealisticPony_V12.7-vae_f16-q4_0.gguf';
+
+    test('preset is only the initial default for an unadjusted model', () {
+      final resolved = resolveImageSettingsForLoad(
+        modelName: pony,
+        userSettings: const {},
+      );
+      expect(resolved.steps, 12);
+    });
+
+    test('manual steps/CFG/size/negative survive reload', () {
+      final user = imageGenerationPresetForModel(pony).copyWith(
+        steps: 28,
+        cfgScale: 9,
+        width: 512,
+        height: 512,
+        negativePrompt: 'mine',
+      );
+      final resolved = resolveImageSettingsForLoad(
+        modelName: pony,
+        userSettings: {pony: user},
+      );
+      expect(resolved.steps, 28);
+      expect(resolved.cfgScale, 9);
+      expect(resolved.negativePrompt, 'mine');
+    });
+
+    test('user settings codec round-trips and tolerates junk', () {
+      final user = imageGenerationPresetForModel(pony).copyWith(steps: 33);
+      final decoded =
+          decodeImageUserSettings(encodeImageUserSettings({pony: user}));
+      expect(decoded[pony]?.steps, 33);
+      expect(decodeImageUserSettings(null), isEmpty);
+      expect(decodeImageUserSettings('not json'), isEmpty);
+      expect(decodeImageUserSettings('{"x": 5}'), isEmpty);
+    });
+
+    test('another model still gets its own preset, not stale edits', () {
+      final resolved = resolveImageSettingsForLoad(
+        modelName: 'CyberRealistic_V8_FP16.safetensors',
+        userSettings: {
+          pony: imageGenerationPresetForModel(pony).copyWith(steps: 28),
+        },
+      );
+      expect(resolved.steps, 28); // V8's own preset steps
+      expect(resolved.width, 512);
+      expect(resolved.height, 768);
+    });
+  });
+
+  group('backend selection (2026-12-13 CPU could not be changed)', () {
+    test('explicit GPU choice is attempted, SDXL included', () {
+      // No SDXL veto in the decision: forceCpu false + under the
+      // guard means GPU is attempted with CPU fallback.
+      final decision = resolveImageBackendUse(
+        forceCpu: false,
+        modelSizeMb: 2600,
+        gpuGuardMb: 4096,
+      );
+      expect(decision.useGpu, isTrue);
+      expect(decision.reason, isNull);
+    });
+
+    test('GPU Safety veto carries a plain reason, never silent', () {
+      final decision = resolveImageBackendUse(
+        forceCpu: false,
+        modelSizeMb: 2600,
+        gpuGuardMb: 1843,
+      );
+      expect(decision.useGpu, isFalse);
+      expect(decision.reason, contains('GPU Safety'));
+      expect(decision.reason, contains('2600MB'));
+    });
+
+    test('user CPU choice is honoured without a veto reason', () {
+      final decision = resolveImageBackendUse(
+        forceCpu: true,
+        modelSizeMb: 100,
+        gpuGuardMb: 1843,
+      );
+      expect(decision.useGpu, isFalse);
+      expect(decision.reason, isNull);
+    });
+  });
+
+  group('native padded result (2026-12-13 bad result size)', () {
+    test('dimensions sent to native are multiples of 64', () {
+      final openCl = imageGenerationPresetForModel(
+              'CyberRealistic_V8_FP16.safetensors')
+          .guarded(isSdxl: false, backend: Backend.opencl);
+      expect(openCl.width, 320);
+      expect(openCl.height, 512);
+      expect(openCl.width % 64, 0);
+      expect(openCl.height % 64, 0);
+      const odd = ImageGenerationPreset(
+        width: 336,
+        height: 500,
+        steps: 10,
+        cfgScale: 7,
+        sampleMethod: SampleMethod.dpmpp2m,
+        schedule: Schedule.karras,
+      );
+      expect(odd.normalized.width % 64, 0);
+      expect(odd.normalized.height % 64, 0);
+    });
+
+    test('384x512 padded buffer crops to requested 336x512', () {
+      // The exact device case: 589824 bytes for 336x512.
+      final padded = Uint8List(384 * 512 * 3);
+      for (var y = 0; y < 512; y++) {
+        for (var x = 0; x < 384; x++) {
+          padded[(y * 384 + x) * 3] = x % 256;
+          padded[(y * 384 + x) * 3 + 1] = y % 256;
+        }
+      }
+      final cropped = cropPaddedRgb(padded, width: 336, height: 512);
+      expect(cropped, isNotNull);
+      expect(cropped!.length, 336 * 512 * 3);
+      // Row content preserved, padding columns dropped.
+      expect(cropped[(100 * 336 + 335) * 3], 335 % 256);
+      expect(cropped[(100 * 336 + 335) * 3 + 1], 100);
+      expect(cropped[(511 * 336) * 3 + 1], 511 % 256);
+    });
+
+    test('exact size passes through, garbage size rejected', () {
+      final exact = Uint8List(320 * 512 * 3);
+      expect(cropPaddedRgb(exact, width: 320, height: 512), exact);
+      expect(cropPaddedRgb(Uint8List(12345), width: 320, height: 512),
+          isNull);
+      // Smaller than requested is never a padded image.
+      expect(
+          cropPaddedRgb(Uint8List(256 * 512 * 3), width: 320, height: 512),
+          isNull);
     });
   });
 }

@@ -149,6 +149,12 @@ class AppConstants {
   /// settings are the user's post-load edits and win; a mismatch
   /// means the loaded model's preset replaces stale settings.
   static const String keyImageGenPresetModel = 'image_gen_preset_model';
+
+  /// JSON map of per-model user-adjusted generation settings
+  /// (model filename -> settings). A manual edit wins for that
+  /// model across reload/restart; the preset is only the initial
+  /// default for a model never adjusted.
+  static const String keyImageGenUserSettings = 'image_gen_user_settings';
   static const String keyImageGenQuantization = 'image_gen_quantization';
 
   /// Face-fix second pass (ADetailer-style crop + img2img refine).

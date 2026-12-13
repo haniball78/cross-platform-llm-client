@@ -1713,6 +1713,7 @@ class ChatView extends GetView<ChatController> {
                             onTap: () => settings.applyImageGenerationPreset(
                               generation.copyWith(steps: steps - 1),
                               modelName: localImage.loadedModelName.value,
+                              userEdit: true,
                             ),
                           ),
                           Text(
@@ -1729,6 +1730,7 @@ class ChatView extends GetView<ChatController> {
                             onTap: () => settings.applyImageGenerationPreset(
                               generation.copyWith(steps: steps + 1),
                               modelName: localImage.loadedModelName.value,
+                              userEdit: true,
                             ),
                           ),
                         ],

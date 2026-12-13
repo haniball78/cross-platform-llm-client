@@ -78,6 +78,11 @@ class SettingsController extends GetxController {
   final imageSampleMethod = SampleMethod.dpmpp2m.obs;
   final imageSchedule = Schedule.karras.obs;
   final imageGenPresetModel = ''.obs;
+
+  /// Plain reason the last backend tap could not do what it asked
+  /// (e.g. no GPU backend on this device). Shown under the selector
+  /// instead of silently staying on CPU.
+  final imageBackendNote = ''.obs;
   // Face-fix user settings: never overwritten by a model preset.
   final imageFaceFixEnabled = AppConstants.defaultImageFaceFixEnabled.obs;
   final imageFaceFixStrength = AppConstants.defaultImageFaceFixStrength.obs;
@@ -998,6 +1003,24 @@ class SettingsController extends GetxController {
     final normalized = value.clamp(1, AppConstants.maxImageSteps).toInt();
     imageSteps.value = normalized;
     await _hive.setSetting(AppConstants.keyImageSteps, normalized);
+    await _recordUserImageEdit();
+  }
+
+  /// Persist the current generation settings as the user's own for
+  /// the model they belong to, so a later load of that model
+  /// reapplies THESE values, never the preset over them. Edits made
+  /// with no model loaded have no owner and are not recorded.
+  Future<void> _recordUserImageEdit() async {
+    final modelName = imageGenPresetModel.value;
+    if (modelName.isEmpty) return;
+    final settings = decodeImageUserSettings(
+      _hive.getSetting<String>(AppConstants.keyImageGenUserSettings),
+    );
+    settings[modelName] = currentImageGenerationPreset;
+    await _hive.setSetting(
+      AppConstants.keyImageGenUserSettings,
+      encodeImageUserSettings(settings),
+    );
   }
 
   ImageGenerationPreset get currentImageGenerationPreset =>
@@ -1011,12 +1034,31 @@ class SettingsController extends GetxController {
         negativePrompt: imageNegativePrompt.value,
       ).normalized;
 
-  /// Apply a loaded model's recommended preset. Edits made after
-  /// this call are saved against the same model identity and win
-  /// until another model is loaded.
+  /// Sync Settings' observables to what a load of [modelName]
+  /// actually applied: the user's saved adjustments for that model
+  /// if they exist, else its recommended preset. A load must never
+  /// revert a manual edit back to the preset.
+  Future<void> syncImageGenerationForModel(String modelName) async {
+    final settings = decodeImageUserSettings(
+      _hive.getSetting<String>(AppConstants.keyImageGenUserSettings),
+    );
+    await applyImageGenerationPreset(
+      resolveImageSettingsForLoad(
+        modelName: modelName,
+        userSettings: settings,
+      ),
+      modelName: modelName,
+    );
+  }
+
+  /// Apply generation settings for [modelName] to the observables
+  /// and saved keys. [userEdit] marks a manual change (chat step
+  /// buttons): it is recorded as the user's own for this model and
+  /// wins on every later load.
   Future<void> applyImageGenerationPreset(
     ImageGenerationPreset preset, {
     required String modelName,
+    bool userEdit = false,
   }) async {
     final normalized = preset.normalized;
     imageSteps.value = normalized.steps;
@@ -1044,6 +1086,7 @@ class SettingsController extends GetxController {
           AppConstants.keyImageSchedule, imageScheduleKey(normalized.schedule)),
       _hive.setSetting(AppConstants.keyImageGenPresetModel, modelName),
     ]);
+    if (userEdit) await _recordUserImageEdit();
   }
 
   Future<void> setImageGenDimensions(int width, int height) async {
@@ -1059,17 +1102,20 @@ class SettingsController extends GetxController {
       _hive.setSetting(AppConstants.keyImageGenHeight, normalized.height),
       _hive.setSetting(AppConstants.keyImageGenSize, imageGenSize.value),
     ]);
+    await _recordUserImageEdit();
   }
 
   Future<void> setImageGenCfg(double value) async {
     final normalized = value.clamp(1.0, 12.0).toDouble();
     imageGenCfg.value = normalized;
     await _hive.setSetting(AppConstants.keyImageGenCfg, normalized);
+    await _recordUserImageEdit();
   }
 
   Future<void> setImageNegativePrompt(String value) async {
     imageNegativePrompt.value = value;
     await _hive.setSetting(AppConstants.keyImageNegativePrompt, value);
+    await _recordUserImageEdit();
   }
 
   Future<void> setImageSampleMethod(SampleMethod method) async {
@@ -1085,6 +1131,7 @@ class SettingsController extends GetxController {
       _hive.setSetting(
           AppConstants.keyImageSchedule, imageScheduleKey(imageSchedule.value)),
     ]);
+    await _recordUserImageEdit();
   }
 
   Future<void> setImageFaceFixEnabled(bool value) async {
@@ -1172,6 +1219,12 @@ class SettingsController extends GetxController {
 
   Future<void> setImageBackendMode(bool useGpu) async {
     final backend = useGpu ? recommendedImageGpuBackend() : Backend.cpu;
+    // Never silently ignore a GPU tap: if no GPU backend library is
+    // available on this device, say so plainly under the selector.
+    imageBackendNote.value = useGpu && backend == Backend.cpu
+        ? 'GPU is not available on this device (no OpenCL/Vulkan '
+            'backend library), so image generation stays on CPU.'
+        : '';
     imageGenBackend.value = backend;
     imageGenForceCpu.value = !useGpu || backend == Backend.cpu;
     await _hive.setSetting(AppConstants.keyImageGenBackend, backend.index);

@@ -375,9 +375,22 @@ class SettingsView extends GetView<SettingsController> {
                 context,
                 icon: Icons.image_outlined,
                 title: 'Image generation',
-                value: controller.imageGenBackend.value == Backend.cpu
-                    ? 'CPU'
-                    : 'GPU',
+                // Actual backend of the loaded model when there is
+                // one, else the saved preference — the summary and
+                // the page must never disagree.
+                value: () {
+                  if (Get.isRegistered<LocalImageService>()) {
+                    final img = Get.find<LocalImageService>();
+                    if (img.isModelLoaded.value) {
+                      return img.currentBackend.value == Backend.cpu
+                          ? 'CPU'
+                          : 'GPU';
+                    }
+                  }
+                  return controller.imageGenBackend.value == Backend.cpu
+                      ? 'CPU'
+                      : 'GPU';
+                }(),
                 builder: (ctx) => _buildImageGenerationGroup(ctx),
               ),
               if (Get.isRegistered<ClusterService>())
@@ -1070,8 +1083,6 @@ class SettingsView extends GetView<SettingsController> {
     const safeMax = 30.0;
     final isOver = stepsValue > safeMax;
     final selectedBackend = controller.imageGenBackend.value;
-    final gpuBackend = controller.recommendedImageGpuBackend();
-    final gpuAvailable = gpuBackend != Backend.cpu;
     final width = controller.imageGenWidth.value;
     final height = controller.imageGenHeight.value;
     final dimensionKey = '${width}x$height';
@@ -1081,8 +1092,9 @@ class SettingsView extends GetView<SettingsController> {
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
         child: Text(
-          'Loading an image model applies its recommended preset. '
-          'Edits below then win until another model is loaded.',
+          'A model starts from its recommended preset. Your edits '
+          'below are saved for that model and always win when it '
+          'loads again.',
           style: t.small,
         ),
       ),
@@ -1313,14 +1325,35 @@ class SettingsView extends GetView<SettingsController> {
             selected: selectedBackend != Backend.cpu,
             onChanged: (useGpu) {
               if (useGpu == (selectedBackend != Backend.cpu)) return;
-              if (useGpu && !gpuAvailable) return;
+              // Never silently swallow the tap: when GPU is
+              // unavailable the controller explains why below.
               controller.setImageBackendMode(useGpu);
             },
           ),
+          if (controller.imageBackendNote.value.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(controller.imageBackendNote.value,
+                style: t.small.copyWith(color: t.orange)),
+          ],
           if (selectedBackend != Backend.cpu) ...[
             const SizedBox(height: 10),
-            Text('GPU is experimental and only used below GPU Safety size.',
+            Text(
+                'GPU is experimental. Models at or above GPU Safety '
+                'size load on CPU and say why; a GPU load or '
+                'generation failure falls back to CPU automatically.',
                 style: t.small.copyWith(color: t.orange)),
+          ],
+          // Actual backend of the loaded model, with the reason
+          // when it differs from the choice above.
+          if (Get.isRegistered<LocalImageService>() &&
+              Get.find<LocalImageService>().isModelLoaded.value) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Loaded model runs on '
+              '${Get.find<LocalImageService>().currentBackend.value.displayName}.'
+              '${Get.find<LocalImageService>().backendFallbackNote.value.isEmpty ? '' : ' ${Get.find<LocalImageService>().backendFallbackNote.value}'}',
+              style: t.small,
+            ),
           ],
         ]),
       ),

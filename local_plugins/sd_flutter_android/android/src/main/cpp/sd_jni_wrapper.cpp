@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <pthread.h>
 #include <android/log.h>
 #ifdef SD_JNI_HAVE_VULKAN
 #include <vulkan/vulkan.h>
@@ -409,15 +410,33 @@ typedef void (*sd_ffi_log_fn)(int level, const char* text);
 static sd_ffi_progress_fn g_ffi_progress = nullptr;
 static sd_ffi_log_fn g_ffi_log = nullptr;
 
+// The Dart callbacks behind these pointers are Pointer.fromFunction
+// trampolines: invoking one from any thread other than the isolate
+// thread that registered it aborts the whole process ("Cannot
+// invoke native callback from a different isolate", device-proven
+// 2026-12-13 when Cancel on the main isolate logged through
+// sd_request_cancel). Generation runs on the registering isolate's
+// thread, but cancel, ggml workers, and any other native caller do
+// not. Record the registering thread and NEVER invoke Dart from a
+// foreign thread: logs go to logcat instead, progress is dropped.
+static std::atomic<unsigned long> g_ffi_callback_thread{0};
+
+static bool sd_ffi_on_callback_thread() {
+    unsigned long owner = g_ffi_callback_thread.load();
+    return owner != 0 && owner == (unsigned long)pthread_self();
+}
+
 static void sd_ffi_progress_trampoline(int step, int steps, float time, void* data) {
-    if (g_ffi_progress) {
+    if (g_ffi_progress && sd_ffi_on_callback_thread()) {
         g_ffi_progress(step, steps, time);
     }
 }
 
 static void sd_ffi_log_trampoline(enum sd_log_level_t level, const char* text, void* data) {
-    if (g_ffi_log) {
+    if (g_ffi_log && sd_ffi_on_callback_thread()) {
         g_ffi_log((int)level, text);
+    } else if (text) {
+        LOGI("[SD Core] %s", text);
     }
 }
 
@@ -434,6 +453,9 @@ extern "C" {
 // Call with NULL to clear.
 SD_FFI_API void sd_ffi_set_progress_callback(sd_ffi_progress_fn cb) {
     g_ffi_progress = cb;
+    if (cb) {
+        g_ffi_callback_thread.store((unsigned long)pthread_self());
+    }
     sd_set_progress_callback(cb ? sd_ffi_progress_trampoline : nullptr, nullptr);
 }
 
@@ -441,6 +463,9 @@ SD_FFI_API void sd_ffi_set_progress_callback(sd_ffi_progress_fn cb) {
 // Call with NULL to clear.
 SD_FFI_API void sd_ffi_set_log_callback(sd_ffi_log_fn cb) {
     g_ffi_log = cb;
+    if (cb) {
+        g_ffi_callback_thread.store((unsigned long)pthread_self());
+    }
     sd_set_log_callback(cb ? sd_ffi_log_trampoline : nullptr, nullptr);
 }
 

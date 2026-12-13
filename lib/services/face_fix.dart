@@ -192,8 +192,10 @@ FaceCropRect faceCropRect(
 }
 
 /// Dimensions the crop is scaled to for refining: short side at
-/// [faceFixTargetShortSide], long side capped, multiples of 8 (the
-/// VAE latent grid). For SDXL the 384px guard wins outright: neither
+/// [faceFixTargetShortSide], long side capped, multiples of 64 —
+/// the native pipeline pads output width to a multiple of 64, so
+/// requesting one makes returned size == requested size. For SDXL
+/// the 384px guard wins outright: neither
 /// side exceeds it, even if that means downscaling the crop.
 ({int width, int height}) faceRefineSize(
   int cropWidth,
@@ -201,16 +203,16 @@ FaceCropRect faceCropRect(
   required bool isSdxl,
   int? maxSide,
 }) {
-  int mult8(num v) => math.max(64, (v / 8).round() * 8);
+  int mult64(num v) => math.max(64, (v / 64).round() * 64);
   if (isSdxl) {
     final longest = math.max(cropWidth, cropHeight);
     if (longest <= faceFixSdxlMaxSide) {
-      return (width: mult8(cropWidth), height: mult8(cropHeight));
+      return (width: mult64(cropWidth), height: mult64(cropHeight));
     }
     final scale = faceFixSdxlMaxSide / longest;
     return (
-      width: math.min(faceFixSdxlMaxSide, mult8(cropWidth * scale)),
-      height: math.min(faceFixSdxlMaxSide, mult8(cropHeight * scale)),
+      width: math.min(faceFixSdxlMaxSide, mult64(cropWidth * scale)),
+      height: math.min(faceFixSdxlMaxSide, mult64(cropHeight * scale)),
     );
   }
   final short = math.min(cropWidth, cropHeight);
@@ -225,8 +227,8 @@ FaceCropRect faceCropRect(
     scale *= longCap / longAfter;
   }
   return (
-    width: math.min(longCap, mult8(cropWidth * scale)),
-    height: math.min(longCap, mult8(cropHeight * scale)),
+    width: math.min(longCap, mult64(cropWidth * scale)),
+    height: math.min(longCap, mult64(cropHeight * scale)),
   );
 }
 

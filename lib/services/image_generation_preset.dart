@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import '../core/constants.dart';
 import '../ffi/sd_ffi_bindings.dart';
 
@@ -53,10 +56,17 @@ class ImageGenerationPreset {
   }
 
   /// Values safe to hand to sd.cpp, whatever was saved or edited.
+  ///
+  /// Dimensions are multiples of 64, not just 8: the native pipeline
+  /// pads its output width up to a multiple of 64 (device-proven
+  /// 2026-12-13: a requested 336x512 came back 384x512 and the
+  /// exact-size check threw the finished image away). Requesting a
+  /// multiple of 64 makes requested == returned by construction on
+  /// every backend; [cropPaddedRgb] is the defensive second line.
   ImageGenerationPreset get normalized {
     int dimension(int value) {
       final clamped = value.clamp(256, 1024).toInt();
-      return (clamped ~/ 8) * 8;
+      return (clamped ~/ 64) * 64;
     }
 
     return copyWith(
@@ -75,7 +85,7 @@ class ImageGenerationPreset {
   /// 512x512 generated fine on the S24 Ultra, while the 512x768
   /// portrait preset died allocating a 1152 MiB ggml OpenCL compute
   /// buffer (2026-12-13). Aspect is preserved, so the portrait
-  /// preset runs 336x512 on OpenCL and keeps 512x768 on CPU (and on
+  /// preset runs 320x512 on OpenCL and keeps 512x768 on CPU (and on
   /// the automatic CPU retry after an allocation failure). Until a
   /// larger OpenCL size is proven on device, this cap stays.
   ImageGenerationPreset guarded({
@@ -87,7 +97,8 @@ class ImageGenerationPreset {
       final longest = base.width > base.height ? base.width : base.height;
       if (longest <= 384) return base;
       final scale = 384 / longest;
-      int scaled(int value) => (((value * scale) ~/ 8) * 8).clamp(256, 384);
+      int scaled(int value) =>
+          (((value * scale) ~/ 64) * 64).clamp(256, 384).toInt();
       return base.copyWith(
         width: scaled(base.width),
         height: scaled(base.height),
@@ -98,7 +109,7 @@ class ImageGenerationPreset {
       if (longest <= 512) return base;
       final scale = 512 / longest;
       int scaled(int value) =>
-          (((value * scale) ~/ 8) * 8).clamp(256, 512).toInt();
+          (((value * scale) ~/ 64) * 64).clamp(256, 512).toInt();
       return base.copyWith(
         width: scaled(base.width),
         height: scaled(base.height),
@@ -331,4 +342,142 @@ bool shouldFallbackToCpuAfterGenerationFailure({
       text.contains('out-of-memory') ||
       text.contains('oom');
   return allocation || computeBuffer || outOfMemory;
+}
+
+/// Per-model user-adjusted generation settings, persisted as one
+/// JSON map (model filename -> settings) under
+/// [AppConstants.keyImageGenUserSettings].
+///
+/// A manual edit ALWAYS wins for that model, across reload and app
+/// restart. The preset is only the initial default for a model the
+/// user has never adjusted. Before this, every load reapplied the
+/// preset over the saved values, so a user who set 28 steps on Pony
+/// (preset 12) silently got 12 back on the next load (2026-12-13).
+Map<String, Object?> imagePresetToJson(ImageGenerationPreset preset) => {
+      'width': preset.width,
+      'height': preset.height,
+      'steps': preset.steps,
+      'cfg': preset.cfgScale,
+      'sampler': imageSampleMethodKey(preset.sampleMethod),
+      'schedule': imageScheduleKey(preset.schedule),
+      'negative': preset.negativePrompt,
+    };
+
+ImageGenerationPreset? imagePresetFromJson(Object? value) {
+  if (value is! Map) return null;
+  int intOf(String key, int fallback) =>
+      value[key] is num ? (value[key] as num).toInt() : fallback;
+  return ImageGenerationPreset(
+    width: intOf('width', AppConstants.defaultImageGenWidth),
+    height: intOf('height', AppConstants.defaultImageGenHeight),
+    steps: intOf('steps', AppConstants.defaultImageSteps),
+    cfgScale: value['cfg'] is num
+        ? (value['cfg'] as num).toDouble()
+        : AppConstants.defaultImageGenCfg,
+    sampleMethod: parseImageSampleMethod(value['sampler'] as String?),
+    schedule: parseImageSchedule(value['schedule'] as String?),
+    negativePrompt: value['negative'] as String? ??
+        AppConstants.defaultImageNegativePrompt,
+  ).normalized;
+}
+
+Map<String, ImageGenerationPreset> decodeImageUserSettings(String? json) {
+  if (json == null || json.isEmpty) return {};
+  try {
+    final decoded = jsonDecode(json);
+    if (decoded is! Map) return {};
+    return {
+      for (final entry in decoded.entries)
+        if (imagePresetFromJson(entry.value) != null)
+          entry.key.toString(): imagePresetFromJson(entry.value)!,
+    };
+  } catch (_) {
+    return {};
+  }
+}
+
+String encodeImageUserSettings(
+  Map<String, ImageGenerationPreset> settings,
+) =>
+    jsonEncode({
+      for (final entry in settings.entries)
+        entry.key: imagePresetToJson(entry.value),
+    });
+
+/// Settings a load of [modelName] must apply: the user's own saved
+/// adjustments for that model if they exist, else its preset.
+ImageGenerationPreset resolveImageSettingsForLoad({
+  required String modelName,
+  required Map<String, ImageGenerationPreset> userSettings,
+}) =>
+    userSettings[modelName] ?? imageGenerationPresetForModel(modelName);
+
+/// Whether a load may attempt the GPU backend the user selected,
+/// and if not, the plain reason the UI must show instead of
+/// silently staying on CPU.
+///
+/// SDXL no longer vetoes GPU by itself: with flash attention on
+/// OpenCL, the 384px size cap, native quantized weights, load
+/// candidates [GPU, CPU], and the generation-time CPU retry on
+/// allocation failure, an explicit user GPU choice is attempted and
+/// falls back honestly. The user's own GPU Safety size guard still
+/// vetoes, but its reason is returned for display, never swallowed.
+({bool useGpu, String? reason}) resolveImageBackendUse({
+  required bool forceCpu,
+  required int modelSizeMb,
+  required int gpuGuardMb,
+}) {
+  if (forceCpu) return (useGpu: false, reason: null);
+  if (gpuGuardMb > 0 && modelSizeMb >= gpuGuardMb) {
+    return (
+      useGpu: false,
+      reason: 'This model is ${modelSizeMb}MB, at or above your '
+          'GPU Safety size (${gpuGuardMb}MB), so it loaded on CPU. '
+          'Raise GPU Safety in Settings to try GPU for it.',
+    );
+  }
+  return (useGpu: true, reason: null);
+}
+
+/// Accept a native RGB result whose width (or height) was padded up
+/// to a multiple of 64 and crop it back to the requested size.
+///
+/// Device-proven 2026-12-13: 336x512 requested, 384x512 returned
+/// (589824 bytes), and the finished 401s generation was thrown away
+/// by an exact-size check. Dimensions are now multiples of 64 by
+/// construction ([ImageGenerationPreset.normalized]), so this is
+/// the defensive line for any path that still sends another size
+/// (face-fix refine, older saved settings). Returns null only when
+/// the buffer cannot be a padded version of the requested image.
+Uint8List? cropPaddedRgb(
+  Uint8List bytes, {
+  required int width,
+  required int height,
+}) {
+  if (width <= 0 || height <= 0) return null;
+  if (bytes.length == width * height * 3) return bytes;
+  // Width padded (the observed native behaviour): rows are wider.
+  if (bytes.length % (height * 3) == 0) {
+    final paddedWidth = bytes.length ~/ (height * 3);
+    if (paddedWidth > width && paddedWidth % 64 == 0) {
+      final out = Uint8List(width * height * 3);
+      for (var y = 0; y < height; y++) {
+        out.setRange(
+          y * width * 3,
+          (y + 1) * width * 3,
+          bytes,
+          y * paddedWidth * 3,
+        );
+      }
+      return out;
+    }
+  }
+  // Height padded: extra rows at the end, crop is a prefix.
+  if (bytes.length % (width * 3) == 0) {
+    final paddedHeight = bytes.length ~/ (width * 3);
+    if (paddedHeight > height && paddedHeight % 64 == 0) {
+      return Uint8List.sublistView(bytes, 0, width * height * 3);
+    }
+  }
+  return null;
 }

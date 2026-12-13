@@ -397,7 +397,7 @@ index 0a0ca68..d34c272 100644
              return build_graph(z_tensor, decode_graph);
          };
 diff --git a/src/util.cpp b/src/util.cpp
-index 0b514bb..c4c13d5 100644
+index 0b514bb..5dda093 100644
 --- a/src/util.cpp
 +++ b/src/util.cpp
 @@ -1,5 +1,6 @@
@@ -407,16 +407,20 @@ index 0b514bb..c4c13d5 100644
  #include <cmath>
  #include <codecvt>
  #include <cstdarg>
-@@ -268,6 +269,22 @@ int32_t sd_get_num_physical_cores() {
+@@ -268,6 +269,26 @@ int32_t sd_get_num_physical_cores() {
      return n_threads > 0 ? (n_threads <= 4 ? n_threads : n_threads / 2) : 4;
  }
  
 +static std::atomic<bool> sd_cancel_flag{false};
 +
 +void sd_request_cancel() {
-+    if (!sd_cancel_flag.exchange(true)) {
-+        LOG_INFO("sd_request_cancel: cancellation requested");
-+    }
++    // No logging here: this is called from the UI isolate's thread
++    // while the log callback is a Dart Pointer.fromFunction owned
++    // by the generation isolate — invoking it cross-isolate aborts
++    // the process (device-proven 2026-12-13). Setting the atomic is
++    // the whole job; the generation thread logs the cancellation
++    // when it observes the flag.
++    sd_cancel_flag.store(true);
 +}
 +
 +void sd_clear_cancel() {
