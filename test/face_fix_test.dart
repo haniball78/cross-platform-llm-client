@@ -125,7 +125,9 @@ void main() {
     const face = FaceBox(left: 200, top: 200, width: 100, height: 120);
 
     Future<img.Image> run({
-      FaceFixSettings settings = const FaceFixSettings(),
+      // Explicitly enabled: the app default is OFF (heavy
+      // improvement), these tests exercise the pipeline itself.
+      FaceFixSettings settings = const FaceFixSettings(enabled: true),
       required FaceDetectorPort detector,
       FaceRefinePort? refine,
       Future<bool> Function(int, int)? gate,
@@ -262,7 +264,8 @@ void main() {
     test('user strength and margin reach the refine request', () async {
       FaceRefineRequest? seen;
       await run(
-        settings: const FaceFixSettings(strength: 0.65, margin: 2.5),
+        settings:
+            const FaceFixSettings(enabled: true, strength: 0.65, margin: 2.5),
         detector: FakeDetector([face]),
         refine: (req) async {
           seen = req;
@@ -279,9 +282,10 @@ void main() {
   });
 
   group('settings', () {
-    test('defaults: on, strength 0.4, margin 1.75', () {
+    test('defaults: off (heavy improvement), strength 0.4, margin 1.75',
+        () {
       const s = FaceFixSettings();
-      expect(s.enabled, isTrue);
+      expect(s.enabled, isFalse);
       expect(s.strength, 0.4);
       expect(s.margin, 1.75);
     });
@@ -304,11 +308,11 @@ void main() {
         await dir.delete(recursive: true);
       });
 
-      // Existing user: keys absent -> defaults (ON).
+      // Existing user: keys absent -> defaults (OFF, heavy).
       expect(
         hive.getSetting<bool>(AppConstants.keyImageFaceFixEnabled,
             defaultValue: AppConstants.defaultImageFaceFixEnabled),
-        isTrue,
+        isFalse,
       );
       await hive.setSetting(AppConstants.keyImageFaceFixEnabled, false);
       await hive.setSetting(AppConstants.keyImageFaceFixStrength, 0.65);

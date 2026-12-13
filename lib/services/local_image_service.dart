@@ -70,14 +70,34 @@ class LocalImageService extends GetxService {
   String? get lastModelName =>
       _hive.getSetting<String>(AppConstants.keyImageModelName);
 
+  /// Image-improvement toggles, read fresh so a flip applies to
+  /// the next load/generation. Before the migration marker exists
+  /// the defaults apply (light ON, heavy OFF) whatever was stored
+  /// before — an existing user whose face fix was ON gets it OFF
+  /// until they turn it back on (2026-12-13 user decision).
+  ImageImprovementToggles get improvementToggles =>
+      ImageImprovementToggles.fromStored(
+        migrated: _hive.getSetting<bool>(
+                AppConstants.keyImageImprovementsMigrated) ??
+            false,
+        negativePrompt: _hive
+            .getSetting<bool>(AppConstants.keyImageImproveNegativePrompt),
+        presetQuality: _hive
+            .getSetting<bool>(AppConstants.keyImageImprovePresetQuality),
+        faceFix:
+            _hive.getSetting<bool>(AppConstants.keyImageFaceFixEnabled),
+        largeDimensions: _hive
+            .getSetting<bool>(AppConstants.keyImageImproveLargeDimensions),
+        moreSteps:
+            _hive.getSetting<bool>(AppConstants.keyImageImproveMoreSteps),
+      );
+
   /// Face-fix user settings, read fresh each generation so a toggle
-  /// flip applies to the very next image. Defaults make existing
-  /// users get face fix ON without touching Settings; a model
-  /// preset never overwrites these keys.
+  /// flip applies to the very next image. Face fix is a heavy
+  /// improvement: OFF by default, and its ON state is also what
+  /// makes a load encode-capable (full VAE instead of TAESD).
   FaceFixSettings get faceFixSettings => FaceFixSettings(
-        enabled: _hive.getSetting<bool>(AppConstants.keyImageFaceFixEnabled,
-                defaultValue: AppConstants.defaultImageFaceFixEnabled) ??
-            AppConstants.defaultImageFaceFixEnabled,
+        enabled: improvementToggles.faceFix,
         strength: _hive.getSetting<double>(AppConstants.keyImageFaceFixStrength,
                 defaultValue: AppConstants.defaultImageFaceFixStrength) ??
             AppConstants.defaultImageFaceFixStrength,
@@ -120,6 +140,7 @@ class LocalImageService extends GetxService {
           _hive.getSetting<String>(AppConstants.keyImageGenPresetModel),
       saved: _savedGenerationSettings,
       backend: backend ?? currentBackend.value,
+      toggles: improvementToggles,
     );
   }
 
@@ -140,7 +161,14 @@ class LocalImageService extends GetxService {
         _hive.getSetting<String>(AppConstants.keyImageGenPresetModel) ==
             modelName) {
       final saved = _savedGenerationSettings;
-      if (saved != imageGenerationPresetForModel(modelName)) {
+      // A preset-applied default (full or toggle-shaped) is not a
+      // manual edit: adopting it would freeze yesterday's heavy
+      // values as a "user edit" and defeat heavy-OFF defaults.
+      if (!isPresetAppliedImageSettings(
+        saved: saved,
+        modelName: modelName,
+        toggles: improvementToggles,
+      )) {
         userSettings[modelName] = saved;
         await _hive.setSetting(
           AppConstants.keyImageGenUserSettings,
@@ -153,6 +181,7 @@ class LocalImageService extends GetxService {
     final preset = resolveImageSettingsForLoad(
       modelName: modelName,
       userSettings: userSettings,
+      toggles: improvementToggles,
     );
     await Future.wait([
       _hive.setSetting(AppConstants.keyImageSteps, preset.steps),

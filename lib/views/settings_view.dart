@@ -1077,6 +1077,34 @@ class SettingsView extends GetView<SettingsController> {
     );
   }
 
+  /// One image-improvement toggle: title, one-line plain
+  /// explanation (including the cost for heavy ones), switch.
+  Widget _improvementToggleRow(
+    BuildContext context, {
+    required String title,
+    required String explanation,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    final t = AppTokens.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Row(children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: t.body),
+              const SizedBox(height: 2),
+              Text(explanation, style: t.small),
+            ],
+          ),
+        ),
+        Switch(value: value, onChanged: onChanged),
+      ]),
+    );
+  }
+
   Widget _buildImageGenerationGroup(BuildContext context) {
     final t = AppTokens.of(context);
     final stepsValue = controller.imageSteps.value.toDouble();
@@ -1096,6 +1124,124 @@ class SettingsView extends GetView<SettingsController> {
           'below are saved for that model and always win when it '
           'loads again.',
           style: t.small,
+        ),
+      ),
+
+      // Image improvements: each quality fix is switchable. Light
+      // ones cost no generation time; heavy ones are off by
+      // default and OFF restores the original light behaviour.
+      // Manual edits saved for a model always win over toggles.
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('تحسينات الصور · Image improvements', style: t.body),
+          const SizedBox(height: 2),
+          Text(
+            'Each improvement can be turned on or off. Off returns '
+            'the original light behaviour. Your own saved edits for '
+            'a model always win.',
+            style: t.small,
+          ),
+          const SizedBox(height: 10),
+          Text('خفيفة — بدون ثقل · Light — no extra cost',
+              style: t.small.copyWith(color: t.muted)),
+        ]),
+      ),
+      _improvementToggleRow(
+        context,
+        title: 'Negative prompt ضد التشوه',
+        explanation:
+            'Sends the anti-deformity negative prompt by default. '
+            'No extra generation time.',
+        value: controller.imageImproveNegativePrompt.value,
+        onChanged: controller.setImageImproveNegativePrompt,
+      ),
+      _improvementToggleRow(
+        context,
+        title: 'إعدادات الموديل الجاهزة · Preset quality',
+        explanation:
+            'Uses each model\'s recommended CFG and sampler. '
+            'No extra generation time.',
+        value: controller.imageImprovePresetQuality.value,
+        onChanged: controller.setImageImprovePresetQuality,
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+        child: Text('ثقيلة — أبطأ · Heavy — slower',
+            style: t.small.copyWith(color: t.muted)),
+      ),
+      _improvementToggleRow(
+        context,
+        title: 'إصلاح الوجه · Face fix',
+        explanation:
+            'Detects faces and refines each one after generation. '
+            'Costs one extra generation per face.',
+        value: controller.imageFaceFixEnabled.value,
+        onChanged: controller.setImageFaceFixEnabled,
+      ),
+      if (controller.imageFaceFixEnabled.value) ...[
+        _sliderRow(
+          context,
+          label: 'Face-fix strength',
+          valueLabel: controller.imageFaceFixStrength.value
+              .toStringAsFixed(2),
+          value: controller.imageFaceFixStrength.value
+              .clamp(AppConstants.minImageFaceFixStrength,
+                  AppConstants.maxImageFaceFixStrength)
+              .toDouble(),
+          min: AppConstants.minImageFaceFixStrength,
+          max: AppConstants.maxImageFaceFixStrength,
+          divisions: 14,
+          caption:
+              'How strongly the face crop is re-rendered. About 0.40 '
+              'repairs features without changing the face; higher '
+              'changes more and can drift identity.',
+          onChanged: controller.setImageFaceFixStrength,
+        ),
+        _sliderRow(
+          context,
+          label: 'Face-fix crop margin',
+          valueLabel:
+              '${controller.imageFaceFixMargin.value.toStringAsFixed(2)}×',
+          value: controller.imageFaceFixMargin.value
+              .clamp(AppConstants.minImageFaceFixMargin,
+                  AppConstants.maxImageFaceFixMargin)
+              .toDouble(),
+          min: AppConstants.minImageFaceFixMargin,
+          max: AppConstants.maxImageFaceFixMargin,
+          divisions: 13,
+          caption:
+              'How much context around the face is included in the '
+              'refine crop. About 1.75× covers hairline and jaw.',
+          onChanged: controller.setImageFaceFixMargin,
+        ),
+      ],
+      _improvementToggleRow(
+        context,
+        title: 'أبعاد كبيرة · Large dimensions',
+        explanation:
+            'Portrait 512×768-class size. Off uses the original '
+            'small 384px-class size, much faster.',
+        value: controller.imageImproveLargeDimensions.value,
+        onChanged: controller.setImageImproveLargeDimensions,
+      ),
+      _improvementToggleRow(
+        context,
+        title: 'خطوات أكثر · More steps',
+        explanation:
+            'Uses the model\'s recommended step count (e.g. 28). '
+            'Off uses the original light count (15).',
+        value: controller.imageImproveMoreSteps.value,
+        onChanged: controller.setImageImproveMoreSteps,
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: controller.applyOriginalLightImageMode,
+            child: const Text('الوضع الخفيف الأصلي · Original light mode'),
+          ),
         ),
       ),
 
@@ -1222,72 +1368,6 @@ class SettingsView extends GetView<SettingsController> {
           ),
         ]),
       ),
-
-      // Face fix: detect faces after generation, refine each crop,
-      // paste back. User-adjustable; model presets never touch it.
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-        child: Row(children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Face fix', style: t.body),
-                const SizedBox(height: 2),
-                Text(
-                  controller.imageFaceFixEnabled.value
-                      ? 'On — faces are detected and refined after '
-                          'generation. Adds generation time (one extra '
-                          'refine pass per face).'
-                      : 'Off — images are returned exactly as generated.',
-                  style: t.small,
-                ),
-              ],
-            ),
-          ),
-          Switch(
-            value: controller.imageFaceFixEnabled.value,
-            onChanged: controller.setImageFaceFixEnabled,
-          ),
-        ]),
-      ),
-      if (controller.imageFaceFixEnabled.value) ...[
-        _sliderRow(
-          context,
-          label: 'Face-fix strength',
-          valueLabel: controller.imageFaceFixStrength.value
-              .toStringAsFixed(2),
-          value: controller.imageFaceFixStrength.value
-              .clamp(AppConstants.minImageFaceFixStrength,
-                  AppConstants.maxImageFaceFixStrength)
-              .toDouble(),
-          min: AppConstants.minImageFaceFixStrength,
-          max: AppConstants.maxImageFaceFixStrength,
-          divisions: 14,
-          caption:
-              'How strongly the face crop is re-rendered. About 0.40 '
-              'repairs features without changing the face; higher '
-              'changes more and can drift identity.',
-          onChanged: controller.setImageFaceFixStrength,
-        ),
-        _sliderRow(
-          context,
-          label: 'Face-fix crop margin',
-          valueLabel:
-              '${controller.imageFaceFixMargin.value.toStringAsFixed(2)}×',
-          value: controller.imageFaceFixMargin.value
-              .clamp(AppConstants.minImageFaceFixMargin,
-                  AppConstants.maxImageFaceFixMargin)
-              .toDouble(),
-          min: AppConstants.minImageFaceFixMargin,
-          max: AppConstants.maxImageFaceFixMargin,
-          divisions: 13,
-          caption:
-              'How much context around the face is included in the '
-              'refine crop. About 1.75× covers hairline and jaw.',
-          onChanged: controller.setImageFaceFixMargin,
-        ),
-      ],
 
       // GPU safety
       _sliderRow(

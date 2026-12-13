@@ -83,6 +83,15 @@ class SettingsController extends GetxController {
   /// (e.g. no GPU backend on this device). Shown under the selector
   /// instead of silently staying on CPU.
   final imageBackendNote = ''.obs;
+  // Image-improvement toggles: light default ON, heavy default OFF.
+  final imageImproveNegativePrompt =
+      AppConstants.defaultImageImproveNegativePrompt.obs;
+  final imageImprovePresetQuality =
+      AppConstants.defaultImageImprovePresetQuality.obs;
+  final imageImproveLargeDimensions =
+      AppConstants.defaultImageImproveLargeDimensions.obs;
+  final imageImproveMoreSteps =
+      AppConstants.defaultImageImproveMoreSteps.obs;
   // Face-fix user settings: never overwritten by a model preset.
   final imageFaceFixEnabled = AppConstants.defaultImageFaceFixEnabled.obs;
   final imageFaceFixStrength = AppConstants.defaultImageFaceFixStrength.obs;
@@ -306,10 +315,38 @@ class SettingsController extends GetxController {
         _hive.getSetting<String>(AppConstants.keyImageSchedule));
     imageGenPresetModel.value =
         _hive.getSetting<String>(AppConstants.keyImageGenPresetModel) ?? '';
-    imageFaceFixEnabled.value = _hive.getSetting<bool>(
-            AppConstants.keyImageFaceFixEnabled,
-            defaultValue: AppConstants.defaultImageFaceFixEnabled) ??
-        AppConstants.defaultImageFaceFixEnabled;
+    // Improvement-toggle migration (once): existing users get
+    // heavy OFF — face fix included, even if it was ON — and light
+    // ON. Strength/margin below keep their saved values.
+    final improvementWrites = ImageImprovementToggles.migrationWrites(
+      migrated:
+          _hive.getSetting<bool>(AppConstants.keyImageImprovementsMigrated) ??
+              false,
+    );
+    for (final write in improvementWrites.entries) {
+      _hive.setSetting(write.key, write.value);
+    }
+    // Just migrated: the defaults ARE the state, whatever the
+    // un-awaited writes above have landed so far.
+    final toggles = improvementWrites.isNotEmpty
+        ? const ImageImprovementToggles()
+        : ImageImprovementToggles.fromStored(
+            migrated: true,
+      negativePrompt:
+          _hive.getSetting<bool>(AppConstants.keyImageImproveNegativePrompt),
+      presetQuality:
+          _hive.getSetting<bool>(AppConstants.keyImageImprovePresetQuality),
+      faceFix: _hive.getSetting<bool>(AppConstants.keyImageFaceFixEnabled),
+      largeDimensions: _hive
+          .getSetting<bool>(AppConstants.keyImageImproveLargeDimensions),
+      moreSteps:
+          _hive.getSetting<bool>(AppConstants.keyImageImproveMoreSteps),
+    );
+    imageImproveNegativePrompt.value = toggles.negativePrompt;
+    imageImprovePresetQuality.value = toggles.presetQuality;
+    imageImproveLargeDimensions.value = toggles.largeDimensions;
+    imageImproveMoreSteps.value = toggles.moreSteps;
+    imageFaceFixEnabled.value = toggles.faceFix;
     imageFaceFixStrength.value = (_hive.getSetting<double>(
                 AppConstants.keyImageFaceFixStrength,
                 defaultValue: AppConstants.defaultImageFaceFixStrength) ??
@@ -1046,9 +1083,70 @@ class SettingsController extends GetxController {
       resolveImageSettingsForLoad(
         modelName: modelName,
         userSettings: settings,
+        toggles: imageImprovementToggles,
       ),
       modelName: modelName,
     );
+  }
+
+  ImageImprovementToggles get imageImprovementToggles =>
+      ImageImprovementToggles(
+        negativePrompt: imageImproveNegativePrompt.value,
+        presetQuality: imageImprovePresetQuality.value,
+        faceFix: imageFaceFixEnabled.value,
+        largeDimensions: imageImproveLargeDimensions.value,
+        moreSteps: imageImproveMoreSteps.value,
+      );
+
+  /// Persist one improvement toggle and re-apply the current
+  /// model's default under the new toggles — unless the user has
+  /// manual edits saved for that model, which always win and are
+  /// left exactly as they are.
+  Future<void> _setImageImprovement(
+    String key,
+    bool value,
+    RxBool observable,
+  ) async {
+    observable.value = value;
+    await _hive.setSetting(key, value);
+    final modelName = imageGenPresetModel.value;
+    if (modelName.isEmpty) return;
+    final settings = decodeImageUserSettings(
+      _hive.getSetting<String>(AppConstants.keyImageGenUserSettings),
+    );
+    if (settings.containsKey(modelName)) return;
+    await applyImageGenerationPreset(
+      resolveImageSettingsForLoad(
+        modelName: modelName,
+        userSettings: settings,
+        toggles: imageImprovementToggles,
+      ),
+      modelName: modelName,
+    );
+  }
+
+  Future<void> setImageImproveNegativePrompt(bool value) =>
+      _setImageImprovement(AppConstants.keyImageImproveNegativePrompt, value,
+          imageImproveNegativePrompt);
+
+  Future<void> setImageImprovePresetQuality(bool value) =>
+      _setImageImprovement(AppConstants.keyImageImprovePresetQuality, value,
+          imageImprovePresetQuality);
+
+  Future<void> setImageImproveLargeDimensions(bool value) =>
+      _setImageImprovement(AppConstants.keyImageImproveLargeDimensions,
+          value, imageImproveLargeDimensions);
+
+  Future<void> setImageImproveMoreSteps(bool value) => _setImageImprovement(
+      AppConstants.keyImageImproveMoreSteps, value, imageImproveMoreSteps);
+
+  /// «الوضع الخفيف الأصلي»: every heavy improvement off at once —
+  /// face fix, large dimensions, more steps — restoring the
+  /// original light behaviour. Light toggles keep their state.
+  Future<void> applyOriginalLightImageMode() async {
+    await setImageFaceFixEnabled(false);
+    await setImageImproveLargeDimensions(false);
+    await setImageImproveMoreSteps(false);
   }
 
   /// Apply generation settings for [modelName] to the observables

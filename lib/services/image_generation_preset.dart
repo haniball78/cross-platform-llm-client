@@ -299,22 +299,216 @@ ImageGenerationPreset imageGenerationPresetForModel(String identity) {
   ).normalized;
 }
 
+/// Switchable image-quality improvements (2026-12-13).
+///
+/// The fixes added 2026-12-12 made generation heavier on the phone,
+/// so each improvement is a persisted toggle: ON applies it, OFF
+/// returns the original light behaviour. Light improvements cost
+/// no generation time and default ON; heavy ones default OFF (the
+/// user's explicit choice). Toggles only shape the DEFAULT for a
+/// model — a manual edit saved per model always wins over both
+/// preset and toggles. Safety fixes (memory gate, native GGUF
+/// weights, padded-result accept, cancel) have no toggle: they
+/// cost nothing and OFF would reintroduce crashes.
+class ImageImprovementToggles {
+  /// Light: deformity negative prompt in the default settings.
+  final bool negativePrompt;
+
+  /// Light: preset CFG/sampler/schedule (not size, not steps).
+  final bool presetQuality;
+
+  /// Heavy: face-fix refine pass (extra generation per face, and
+  /// the encode-capable full-VAE load it needs).
+  final bool faceFix;
+
+  /// Heavy: large preset dimensions (512x768 portrait class).
+  /// OFF scales the default down to the original 384px class.
+  final bool largeDimensions;
+
+  /// Heavy: preset step count (e.g. 28). OFF caps the default at
+  /// the original light step count.
+  final bool moreSteps;
+
+  const ImageImprovementToggles({
+    this.negativePrompt = AppConstants.defaultImageImproveNegativePrompt,
+    this.presetQuality = AppConstants.defaultImageImprovePresetQuality,
+    this.faceFix = AppConstants.defaultImageFaceFixEnabled,
+    this.largeDimensions = AppConstants.defaultImageImproveLargeDimensions,
+    this.moreSteps = AppConstants.defaultImageImproveMoreSteps,
+  });
+
+  /// Every improvement on (the full 2026-12-12 behaviour).
+  static const allOn = ImageImprovementToggles(
+    negativePrompt: true,
+    presetQuality: true,
+    faceFix: true,
+    largeDimensions: true,
+    moreSteps: true,
+  );
+
+  bool get anyHeavyOn => faceFix || largeDimensions || moreSteps;
+
+  /// Original light mode: every heavy improvement off at once.
+  /// Light toggles keep the user's choice.
+  ImageImprovementToggles get originalLight => copyWith(
+        faceFix: false,
+        largeDimensions: false,
+        moreSteps: false,
+      );
+
+  ImageImprovementToggles copyWith({
+    bool? negativePrompt,
+    bool? presetQuality,
+    bool? faceFix,
+    bool? largeDimensions,
+    bool? moreSteps,
+  }) {
+    return ImageImprovementToggles(
+      negativePrompt: negativePrompt ?? this.negativePrompt,
+      presetQuality: presetQuality ?? this.presetQuality,
+      faceFix: faceFix ?? this.faceFix,
+      largeDimensions: largeDimensions ?? this.largeDimensions,
+      moreSteps: moreSteps ?? this.moreSteps,
+    );
+  }
+
+  /// Stored values -> toggles. Before the migration marker exists
+  /// the defaults apply whatever was stored before: an existing
+  /// user whose face fix was ON gets heavy OFF until they turn it
+  /// back on themselves (2026-12-13 user decision).
+  factory ImageImprovementToggles.fromStored({
+    required bool migrated,
+    bool? negativePrompt,
+    bool? presetQuality,
+    bool? faceFix,
+    bool? largeDimensions,
+    bool? moreSteps,
+  }) {
+    if (!migrated) return const ImageImprovementToggles();
+    return ImageImprovementToggles(
+      negativePrompt:
+          negativePrompt ?? AppConstants.defaultImageImproveNegativePrompt,
+      presetQuality:
+          presetQuality ?? AppConstants.defaultImageImprovePresetQuality,
+      faceFix: faceFix ?? AppConstants.defaultImageFaceFixEnabled,
+      largeDimensions:
+          largeDimensions ?? AppConstants.defaultImageImproveLargeDimensions,
+      moreSteps: moreSteps ?? AppConstants.defaultImageImproveMoreSteps,
+    );
+  }
+
+  /// Key/value writes the one-time migration must persist, or empty
+  /// when it already ran. Writes the defaults explicitly (face fix
+  /// OFF even if previously ON) so later reads are unambiguous.
+  /// Face-fix strength/margin are not touched.
+  static Map<String, Object> migrationWrites({required bool migrated}) {
+    if (migrated) return const {};
+    const defaults = ImageImprovementToggles();
+    return {
+      AppConstants.keyImageImproveNegativePrompt: defaults.negativePrompt,
+      AppConstants.keyImageImprovePresetQuality: defaults.presetQuality,
+      AppConstants.keyImageFaceFixEnabled: defaults.faceFix,
+      AppConstants.keyImageImproveLargeDimensions: defaults.largeDimensions,
+      AppConstants.keyImageImproveMoreSteps: defaults.moreSteps,
+      AppConstants.keyImageImprovementsMigrated: true,
+    };
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ImageImprovementToggles &&
+      other.negativePrompt == negativePrompt &&
+      other.presetQuality == presetQuality &&
+      other.faceFix == faceFix &&
+      other.largeDimensions == largeDimensions &&
+      other.moreSteps == moreSteps;
+
+  @override
+  int get hashCode => Object.hash(
+        negativePrompt,
+        presetQuality,
+        faceFix,
+        largeDimensions,
+        moreSteps,
+      );
+}
+
+/// Shape a model's preset into the default settings under [toggles].
+///
+/// OFF values are the original light behaviour: no negative prompt,
+/// plain CFG/sampler/schedule, 384px-class size (aspect preserved),
+/// light step count (never raising a distilled model's low preset).
+ImageGenerationPreset applyImageImprovementToggles(
+  ImageGenerationPreset preset,
+  ImageImprovementToggles toggles,
+) {
+  var result = preset;
+  if (!toggles.negativePrompt) {
+    result = result.copyWith(negativePrompt: '');
+  }
+  if (!toggles.presetQuality) {
+    result = result.copyWith(
+      cfgScale: AppConstants.defaultImageGenCfg,
+      sampleMethod: SampleMethod.dpmpp2m,
+      schedule: Schedule.karras,
+    );
+  }
+  if (!toggles.largeDimensions) {
+    final longest = result.width > result.height
+        ? result.width
+        : result.height;
+    if (longest > AppConstants.lightImageMaxSide) {
+      final scale = AppConstants.lightImageMaxSide / longest;
+      int scaled(int value) =>
+          (((value * scale) ~/ 64) * 64).clamp(256, 384).toInt();
+      result = result.copyWith(
+        width: scaled(result.width),
+        height: scaled(result.height),
+      );
+    }
+  }
+  if (!toggles.moreSteps && result.steps > AppConstants.lightImageSteps) {
+    result = result.copyWith(steps: AppConstants.lightImageSteps);
+  }
+  return result.normalized;
+}
+
+/// Whether [saved] is just a preset-applied default (full preset or
+/// toggle-shaped) rather than a manual user edit. The pre-per-model
+/// migration adopts differing saved values as user edits; without
+/// this check, yesterday's heavy preset values would be adopted as
+/// an "edit" and defeat heavy-OFF defaults.
+bool isPresetAppliedImageSettings({
+  required ImageGenerationPreset saved,
+  required String modelName,
+  required ImageImprovementToggles toggles,
+}) {
+  final preset = imageGenerationPresetForModel(modelName);
+  return saved == preset ||
+      saved == applyImageImprovementToggles(preset, toggles) ||
+      saved ==
+          applyImageImprovementToggles(
+              preset, ImageImprovementToggles.allOn);
+}
+
 /// Which settings generation must use for the loaded model.
 ///
 /// A preset is applied on load and recorded against that model's
 /// identity. While the identity still matches, [saved] is the user's
 /// post-load edit and wins. A mismatch means another model was loaded
-/// through a path that did not sync Settings, so its preset wins over
-/// stale values from the previous model.
+/// through a path that did not sync Settings, so its toggle-shaped
+/// preset wins over stale values from the previous model.
 ImageGenerationPreset resolveImageGenerationSettings({
   required String loadedModelName,
   required String? presetModelName,
   required ImageGenerationPreset saved,
   Backend backend = Backend.cpu,
+  ImageImprovementToggles toggles = const ImageImprovementToggles(),
 }) {
   final resolved = presetModelName == loadedModelName
       ? saved
-      : imageGenerationPresetForModel(loadedModelName);
+      : applyImageImprovementToggles(
+          imageGenerationPresetForModel(loadedModelName), toggles);
   return resolved.guarded(
     isSdxl: AppConstants.isSdxlImageModel(loadedModelName),
     backend: backend,
@@ -405,12 +599,16 @@ String encodeImageUserSettings(
     });
 
 /// Settings a load of [modelName] must apply: the user's own saved
-/// adjustments for that model if they exist, else its preset.
+/// adjustments for that model if they exist (they always win over
+/// preset and toggles), else its toggle-shaped preset default.
 ImageGenerationPreset resolveImageSettingsForLoad({
   required String modelName,
   required Map<String, ImageGenerationPreset> userSettings,
+  ImageImprovementToggles toggles = const ImageImprovementToggles(),
 }) =>
-    userSettings[modelName] ?? imageGenerationPresetForModel(modelName);
+    userSettings[modelName] ??
+    applyImageImprovementToggles(
+        imageGenerationPresetForModel(modelName), toggles);
 
 /// Whether a load may attempt the GPU backend the user selected,
 /// and if not, the plain reason the UI must show instead of

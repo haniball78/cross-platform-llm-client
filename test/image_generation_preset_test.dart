@@ -333,6 +333,7 @@ void main() {
         userSettings: {
           pony: imageGenerationPresetForModel(pony).copyWith(steps: 28),
         },
+        toggles: ImageImprovementToggles.allOn,
       );
       expect(resolved.steps, 28); // V8's own preset steps
       expect(resolved.width, 512);

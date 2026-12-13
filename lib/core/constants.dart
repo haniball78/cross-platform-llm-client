@@ -162,6 +162,26 @@ class AppConstants {
   static const String keyImageFaceFixEnabled = 'image_face_fix_enabled';
   static const String keyImageFaceFixStrength = 'image_face_fix_strength';
   static const String keyImageFaceFixMargin = 'image_face_fix_margin';
+
+  /// Image-improvement toggles (2026-12-13): the quality fixes added
+  /// 2026-12-12 made generation heavier, so each is switchable.
+  /// Light ones cost nothing and default ON; heavy ones default OFF
+  /// and OFF restores the original light behaviour. Safety fixes
+  /// (memory gate, native weights, padded-result accept, cancel)
+  /// are deliberately NOT toggleable.
+  static const String keyImageImproveNegativePrompt =
+      'image_improve_negative_prompt';
+  static const String keyImageImprovePresetQuality =
+      'image_improve_preset_quality';
+  static const String keyImageImproveLargeDimensions =
+      'image_improve_large_dimensions';
+  static const String keyImageImproveMoreSteps = 'image_improve_more_steps';
+
+  /// Set once the improvement-toggle migration has run: existing
+  /// users get heavy OFF (face fix included, even if it was ON)
+  /// and light ON, keeping face-fix strength/margin values.
+  static const String keyImageImprovementsMigrated =
+      'image_improvements_migrated_v1';
   static const String keyFontScale = 'font_scale';
   static const String keyBatchModeWarningAccepted =
       'batch_mode_warning_accepted';
@@ -187,10 +207,24 @@ class AppConstants {
   static const int defaultImageGenGpuGuardMb = 1843; // 1.8 GB
   static const int defaultImageGenSize = 0; // legacy square-size setting
 
-  /// Face fix defaults: ON (existing users get it without touching
-  /// settings), strength 0.4 repairs features without changing the
-  /// face's identity, margin 1.75x gives the crop hairline/jaw context.
-  static const bool defaultImageFaceFixEnabled = true;
+  /// Image-improvement toggle defaults: light ON, heavy OFF.
+  static const bool defaultImageImproveNegativePrompt = true;
+  static const bool defaultImageImprovePresetQuality = true;
+  static const bool defaultImageImproveLargeDimensions = false;
+  static const bool defaultImageImproveMoreSteps = false;
+
+  /// Original light behaviour (pre-2026-12-12): 384px-class size
+  /// and a light step count, used while the heavy dimension/steps
+  /// improvements are OFF. 15 steps is the count the user's V8
+  /// model originally ran at on this phone.
+  static const int lightImageMaxSide = 384;
+  static const int lightImageSteps = 15;
+
+  /// Face fix defaults: OFF (heavy — one extra generation per face;
+  /// the user opted heavy improvements off by default 2026-12-13),
+  /// strength 0.4 repairs features without changing the face's
+  /// identity, margin 1.75x gives the crop hairline/jaw context.
+  static const bool defaultImageFaceFixEnabled = false;
   static const double defaultImageFaceFixStrength = 0.4;
   static const double minImageFaceFixStrength = 0.1;
   static const double maxImageFaceFixStrength = 0.8;
