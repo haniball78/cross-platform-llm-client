@@ -79,6 +79,13 @@ class SettingsController extends GetxController {
   final imageSchedule = Schedule.karras.obs;
   final imageGenPresetModel = ''.obs;
 
+  /// Bumped after every persisted image-settings edit. The chat
+  /// chip resolves effective settings from Hive (non-reactive), so
+  /// this guarantees a rebuild once an edit's record has landed —
+  /// without it the stepper display lagged one edit behind
+  /// (device-proven 2026-12-13).
+  final imageSettingsRevision = 0.obs;
+
   /// Plain reason the last backend tap could not do what it asked
   /// (e.g. no GPU backend on this device). Shown under the selector
   /// instead of silently staying on CPU.
@@ -1038,26 +1045,47 @@ class SettingsController extends GetxController {
 
   Future<void> setImageSteps(int value) async {
     final normalized = value.clamp(1, AppConstants.maxImageSteps).toInt();
+    final candidate =
+        currentImageGenerationPreset.copyWith(steps: normalized).normalized;
+    // Start both Hive writes BEFORE touching the observable: the
+    // chip rebuilds on the observable and resolves from Hive, so
+    // the new record must already be there when it reads.
+    final recordWrite = _recordUserImageEdit(preset: candidate);
+    final savedWrite =
+        _hive.setSetting(AppConstants.keyImageSteps, normalized);
     imageSteps.value = normalized;
-    await _hive.setSetting(AppConstants.keyImageSteps, normalized);
-    await _recordUserImageEdit();
+    await Future.wait([recordWrite, savedWrite]);
   }
 
-  /// Persist the current generation settings as the user's own for
-  /// the model they belong to, so a later load of that model
-  /// reapplies THESE values, never the preset over them. Edits made
-  /// with no model loaded have no owner and are not recorded.
-  Future<void> _recordUserImageEdit() async {
-    final modelName = imageGenPresetModel.value;
-    if (modelName.isEmpty) return;
+  void _notifyImageSettingsChanged() {
+    imageSettingsRevision.value++;
+  }
+
+  /// Persist [preset] (default: the current observables) as the
+  /// user's own settings for [modelName] (default: the preset
+  /// model), so a later load of that model reapplies THESE values,
+  /// never the preset over them. Edits made with no model loaded
+  /// have no owner and are not recorded. Callers start this write
+  /// before changing observables; the revision bump after the
+  /// write retriggers any display that resolved too early.
+  Future<void> _recordUserImageEdit({
+    ImageGenerationPreset? preset,
+    String? modelName,
+  }) async {
+    final owner = modelName ?? imageGenPresetModel.value;
+    if (owner.isEmpty) {
+      _notifyImageSettingsChanged();
+      return;
+    }
     final settings = decodeImageUserSettings(
       _hive.getSetting<String>(AppConstants.keyImageGenUserSettings),
     );
-    settings[modelName] = currentImageGenerationPreset;
+    settings[owner] = (preset ?? currentImageGenerationPreset).normalized;
     await _hive.setSetting(
       AppConstants.keyImageGenUserSettings,
       encodeImageUserSettings(settings),
     );
+    _notifyImageSettingsChanged();
   }
 
   ImageGenerationPreset get currentImageGenerationPreset =>
@@ -1107,8 +1135,12 @@ class SettingsController extends GetxController {
     bool value,
     RxBool observable,
   ) async {
+    // Hive write first, observable second: displays resolving
+    // from Hive on the observable change must see the new toggle.
+    final write = _hive.setSetting(key, value);
     observable.value = value;
-    await _hive.setSetting(key, value);
+    await write;
+    _notifyImageSettingsChanged();
     final modelName = imageGenPresetModel.value;
     if (modelName.isEmpty) return;
     final settings = decodeImageUserSettings(
@@ -1159,22 +1191,22 @@ class SettingsController extends GetxController {
     bool userEdit = false,
   }) async {
     final normalized = preset.normalized;
-    imageSteps.value = normalized.steps;
-    imageGenWidth.value = normalized.width;
-    imageGenHeight.value = normalized.height;
-    imageGenSize.value =
-        normalized.width == normalized.height ? normalized.width : 0;
-    imageGenCfg.value = normalized.cfgScale;
-    imageNegativePrompt.value = normalized.negativePrompt;
-    imageNegativePromptController.text = normalized.negativePrompt;
-    imageSampleMethod.value = normalized.sampleMethod;
-    imageSchedule.value = normalized.schedule;
-    imageGenPresetModel.value = modelName;
-    await Future.wait([
+    final size = normalized.width == normalized.height ? normalized.width : 0;
+    // Start every Hive write BEFORE changing observables. The chat
+    // chip rebuilds synchronously on the first observable change
+    // and resolves effective settings from Hive; when the user
+    // record was written after those awaits, it read the previous
+    // record and the stepper display lagged one edit behind
+    // (device-proven 2026-12-13). The revision bump in
+    // _recordUserImageEdit / below retriggers it after the writes
+    // land, so the display is right either way.
+    final writes = <Future<void>>[
+      if (userEdit)
+        _recordUserImageEdit(preset: normalized, modelName: modelName),
       _hive.setSetting(AppConstants.keyImageSteps, normalized.steps),
       _hive.setSetting(AppConstants.keyImageGenWidth, normalized.width),
       _hive.setSetting(AppConstants.keyImageGenHeight, normalized.height),
-      _hive.setSetting(AppConstants.keyImageGenSize, imageGenSize.value),
+      _hive.setSetting(AppConstants.keyImageGenSize, size),
       _hive.setSetting(AppConstants.keyImageGenCfg, normalized.cfgScale),
       _hive.setSetting(
           AppConstants.keyImageNegativePrompt, normalized.negativePrompt),
@@ -1183,58 +1215,94 @@ class SettingsController extends GetxController {
       _hive.setSetting(
           AppConstants.keyImageSchedule, imageScheduleKey(normalized.schedule)),
       _hive.setSetting(AppConstants.keyImageGenPresetModel, modelName),
-    ]);
-    if (userEdit) await _recordUserImageEdit();
+    ];
+    imageSteps.value = normalized.steps;
+    imageGenWidth.value = normalized.width;
+    imageGenHeight.value = normalized.height;
+    imageGenSize.value = size;
+    imageGenCfg.value = normalized.cfgScale;
+    imageNegativePrompt.value = normalized.negativePrompt;
+    imageNegativePromptController.text = normalized.negativePrompt;
+    imageSampleMethod.value = normalized.sampleMethod;
+    imageSchedule.value = normalized.schedule;
+    imageGenPresetModel.value = modelName;
+    await Future.wait(writes);
+    if (!userEdit) _notifyImageSettingsChanged();
   }
 
+  // Every edit below follows the same ordering as the stepper
+  // fix: start the Hive writes (user record + saved keys) BEFORE
+  // changing observables, so a display resolving from Hive on the
+  // observable change reads the new values, never the previous
+  // edit's. _recordUserImageEdit bumps the revision after its
+  // write lands as a second guarantee.
   Future<void> setImageGenDimensions(int width, int height) async {
     final normalized = currentImageGenerationPreset
         .copyWith(width: width, height: height)
         .normalized;
-    imageGenWidth.value = normalized.width;
-    imageGenHeight.value = normalized.height;
-    imageGenSize.value =
-        normalized.width == normalized.height ? normalized.width : 0;
-    await Future.wait([
+    final size = normalized.width == normalized.height ? normalized.width : 0;
+    final writes = <Future<void>>[
+      _recordUserImageEdit(preset: normalized),
       _hive.setSetting(AppConstants.keyImageGenWidth, normalized.width),
       _hive.setSetting(AppConstants.keyImageGenHeight, normalized.height),
-      _hive.setSetting(AppConstants.keyImageGenSize, imageGenSize.value),
-    ]);
-    await _recordUserImageEdit();
+      _hive.setSetting(AppConstants.keyImageGenSize, size),
+    ];
+    imageGenWidth.value = normalized.width;
+    imageGenHeight.value = normalized.height;
+    imageGenSize.value = size;
+    await Future.wait(writes);
   }
 
   Future<void> setImageGenCfg(double value) async {
     final normalized = value.clamp(1.0, 12.0).toDouble();
+    final candidate =
+        currentImageGenerationPreset.copyWith(cfgScale: normalized).normalized;
+    final writes = <Future<void>>[
+      _recordUserImageEdit(preset: candidate),
+      _hive.setSetting(AppConstants.keyImageGenCfg, normalized),
+    ];
     imageGenCfg.value = normalized;
-    await _hive.setSetting(AppConstants.keyImageGenCfg, normalized);
-    await _recordUserImageEdit();
+    await Future.wait(writes);
   }
 
   Future<void> setImageNegativePrompt(String value) async {
+    final candidate = currentImageGenerationPreset
+        .copyWith(negativePrompt: value)
+        .normalized;
+    final writes = <Future<void>>[
+      _recordUserImageEdit(preset: candidate),
+      _hive.setSetting(AppConstants.keyImageNegativePrompt, value),
+    ];
     imageNegativePrompt.value = value;
-    await _hive.setSetting(AppConstants.keyImageNegativePrompt, value);
-    await _recordUserImageEdit();
+    await Future.wait(writes);
   }
 
   Future<void> setImageSampleMethod(SampleMethod method) async {
-    imageSampleMethod.value = method;
-    imageSchedule.value = switch (method) {
+    final schedule = switch (method) {
       SampleMethod.lcm => Schedule.lcm,
       SampleMethod.dpmpp2m => Schedule.karras,
       _ => Schedule.discrete,
     };
-    await Future.wait([
+    final candidate = currentImageGenerationPreset
+        .copyWith(sampleMethod: method, schedule: schedule)
+        .normalized;
+    final writes = <Future<void>>[
+      _recordUserImageEdit(preset: candidate),
       _hive.setSetting(
           AppConstants.keyImageSampleMethod, imageSampleMethodKey(method)),
       _hive.setSetting(
-          AppConstants.keyImageSchedule, imageScheduleKey(imageSchedule.value)),
-    ]);
-    await _recordUserImageEdit();
+          AppConstants.keyImageSchedule, imageScheduleKey(schedule)),
+    ];
+    imageSampleMethod.value = method;
+    imageSchedule.value = schedule;
+    await Future.wait(writes);
   }
 
   Future<void> setImageFaceFixEnabled(bool value) async {
+    final write = _hive.setSetting(AppConstants.keyImageFaceFixEnabled, value);
     imageFaceFixEnabled.value = value;
-    await _hive.setSetting(AppConstants.keyImageFaceFixEnabled, value);
+    await write;
+    _notifyImageSettingsChanged();
   }
 
   Future<void> setImageFaceFixStrength(double value) async {
@@ -1242,8 +1310,11 @@ class SettingsController extends GetxController {
         .clamp(AppConstants.minImageFaceFixStrength,
             AppConstants.maxImageFaceFixStrength)
         .toDouble();
+    final write =
+        _hive.setSetting(AppConstants.keyImageFaceFixStrength, normalized);
     imageFaceFixStrength.value = normalized;
-    await _hive.setSetting(AppConstants.keyImageFaceFixStrength, normalized);
+    await write;
+    _notifyImageSettingsChanged();
   }
 
   Future<void> setImageFaceFixMargin(double value) async {
@@ -1251,18 +1322,25 @@ class SettingsController extends GetxController {
         .clamp(
             AppConstants.minImageFaceFixMargin, AppConstants.maxImageFaceFixMargin)
         .toDouble();
+    final write =
+        _hive.setSetting(AppConstants.keyImageFaceFixMargin, normalized);
     imageFaceFixMargin.value = normalized;
-    await _hive.setSetting(AppConstants.keyImageFaceFixMargin, normalized);
+    await write;
+    _notifyImageSettingsChanged();
   }
 
   Future<void> setImageGenForceCpu(bool value) async {
+    final write = _hive.setSetting(AppConstants.keyImageGenForceCpu, value);
     imageGenForceCpu.value = value;
-    await _hive.setSetting(AppConstants.keyImageGenForceCpu, value);
+    await write;
+    _notifyImageSettingsChanged();
   }
 
   Future<void> setImageGenGpuGuardMb(int value) async {
+    final write = _hive.setSetting(AppConstants.keyImageGenGpuGuardMb, value);
     imageGenGpuGuardMb.value = value;
-    await _hive.setSetting(AppConstants.keyImageGenGpuGuardMb, value);
+    await write;
+    _notifyImageSettingsChanged();
   }
 
   /// Legacy square-size setter kept for older callers. Zero now
@@ -1323,11 +1401,15 @@ class SettingsController extends GetxController {
         ? 'GPU is not available on this device (no OpenCL/Vulkan '
             'backend library), so image generation stays on CPU.'
         : '';
+    final forceCpu = !useGpu || backend == Backend.cpu;
+    final writes = <Future<void>>[
+      _hive.setSetting(AppConstants.keyImageGenBackend, backend.index),
+      _hive.setSetting(AppConstants.keyImageGenForceCpu, forceCpu),
+    ];
     imageGenBackend.value = backend;
-    imageGenForceCpu.value = !useGpu || backend == Backend.cpu;
-    await _hive.setSetting(AppConstants.keyImageGenBackend, backend.index);
-    await _hive.setSetting(
-        AppConstants.keyImageGenForceCpu, imageGenForceCpu.value);
+    imageGenForceCpu.value = forceCpu;
+    await Future.wait(writes);
+    _notifyImageSettingsChanged();
     if (Get.isRegistered<LocalImageService>()) {
       Get.find<LocalImageService>().setBackend(backend);
     }

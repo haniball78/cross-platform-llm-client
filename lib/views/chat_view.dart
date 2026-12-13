@@ -1663,6 +1663,10 @@ class ChatView extends GetView<ChatController> {
               settings.imageImprovePresetQuality.value;
               settings.imageImproveLargeDimensions.value;
               settings.imageImproveMoreSteps.value;
+              // Revision bumps after an edit's Hive record lands:
+              // without it this chip resolved from the previous
+              // record and the stepper lagged one edit behind.
+              settings.imageSettingsRevision.value;
               final generation = localImage.effectiveGenerationSettings();
               final steps = generation.steps;
               final sizeLabel = generation.sizeLabel;
