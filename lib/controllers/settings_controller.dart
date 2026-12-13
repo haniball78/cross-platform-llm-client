@@ -1181,6 +1181,69 @@ class SettingsController extends GetxController {
     await setImageImproveMoreSteps(false);
   }
 
+  /// «إعدادات الصور الأصلية»: restore image settings exactly as
+  /// before the 2026-12-12/13 modifications (baseline 9cef6ec):
+  /// CPU backend forced, GPU Safety 1843MB, square 384x384,
+  /// 15 steps, CFG 7, Euler A/discrete, empty negative prompt,
+  /// FP16 quantization preference, every improvement/face toggle
+  /// off, and per-model user records cleared. Models, chats, and
+  /// keys are untouched. Safety fixes (memory gate, native GGUF
+  /// weights, padded-result accept, cancel) stay — they prevent
+  /// crashes and are not settings.
+  Future<void> resetImageSettingsToOriginal() async {
+    final writes = <Future<void>>[
+      _hive.deleteSetting(AppConstants.keyImageGenUserSettings),
+      _hive.setSetting(AppConstants.keyImageGenBackend, Backend.cpu.index),
+      _hive.setSetting(AppConstants.keyImageGenForceCpu, true),
+      _hive.setSetting(AppConstants.keyImageGenGpuGuardMb,
+          AppConstants.defaultImageGenGpuGuardMb),
+      _hive.setSetting(
+          AppConstants.keyImageGenQuantization, QuantizationType.f16.index),
+      _hive.setSetting(AppConstants.keyImageImproveNegativePrompt, false),
+      _hive.setSetting(AppConstants.keyImageImprovePresetQuality, false),
+      _hive.setSetting(AppConstants.keyImageImproveLargeDimensions, false),
+      _hive.setSetting(AppConstants.keyImageImproveMoreSteps, false),
+      _hive.setSetting(AppConstants.keyImageFaceFixEnabled, false),
+      _hive.setSetting(AppConstants.keyImageFaceFixStrength,
+          AppConstants.defaultImageFaceFixStrength),
+      _hive.setSetting(AppConstants.keyImageFaceFixMargin,
+          AppConstants.defaultImageFaceFixMargin),
+    ];
+    imageGenBackend.value = Backend.cpu;
+    imageGenForceCpu.value = true;
+    imageGenGpuGuardMb.value = AppConstants.defaultImageGenGpuGuardMb;
+    imageImproveNegativePrompt.value = false;
+    imageImprovePresetQuality.value = false;
+    imageImproveLargeDimensions.value = false;
+    imageImproveMoreSteps.value = false;
+    imageFaceFixEnabled.value = false;
+    imageFaceFixStrength.value = AppConstants.defaultImageFaceFixStrength;
+    imageFaceFixMargin.value = AppConstants.defaultImageFaceFixMargin;
+    imageBackendNote.value = '';
+    await Future.wait(writes);
+    if (Get.isRegistered<LocalImageService>()) {
+      final service = Get.find<LocalImageService>();
+      service.setBackend(Backend.cpu);
+      service.setQuantization(QuantizationType.f16);
+    }
+    // Effective generation settings = the original preset, for
+    // whichever model is loaded (records already cleared, so no
+    // user edit can win over it).
+    await applyImageGenerationPreset(
+      const ImageGenerationPreset(
+        width: 384,
+        height: 384,
+        steps: AppConstants.lightImageSteps,
+        cfgScale: AppConstants.defaultImageGenCfg,
+        sampleMethod: SampleMethod.eulerA,
+        schedule: Schedule.discrete,
+        negativePrompt: '',
+      ),
+      modelName: imageGenPresetModel.value,
+    );
+    _notifyImageSettingsChanged();
+  }
+
   /// Apply generation settings for [modelName] to the observables
   /// and saved keys. [userEdit] marks a manual change (chat step
   /// buttons): it is recorded as the user's own for this model and

@@ -1238,9 +1238,53 @@ class SettingsView extends GetView<SettingsController> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
         child: Align(
           alignment: AlignmentDirectional.centerStart,
-          child: OutlinedButton(
-            onPressed: controller.applyOriginalLightImageMode,
-            child: const Text('الوضع الخفيف الأصلي · Original light mode'),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              OutlinedButton(
+                onPressed: controller.applyOriginalLightImageMode,
+                child:
+                    const Text('الوضع الخفيف الأصلي · Original light mode'),
+              ),
+              OutlinedButton(
+                onPressed: () async {
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (dialogContext) => AlertDialog(
+                      title: const Text(
+                          'إعدادات الصور الأصلية · Original image settings'),
+                      content: const Text(
+                          'بيرجع كل إعدادات الصور متل ما كانت قبل أي تعديل: '
+                          'CPU، حجم 384×384، خطوات خفيفة، بدون تحسينات، '
+                          'وبينمسح تعديلاتك المحفوظة لكل موديل. '
+                          'الموديلات والمحادثات والمفاتيح ما بينمسحوا.\n\n'
+                          'Restores every image setting to before any '
+                          'modification: CPU, 384x384, light steps, no '
+                          'improvements, saved per-model edits cleared. '
+                          'Models, chats, and keys are not deleted.'),
+                      actions: [
+                        TextButton(
+                          onPressed: () =>
+                              Navigator.of(dialogContext).pop(false),
+                          child: const Text('إلغاء · Cancel'),
+                        ),
+                        TextButton(
+                          onPressed: () =>
+                              Navigator.of(dialogContext).pop(true),
+                          child: const Text('رجّعها · Restore'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirmed == true) {
+                    await controller.resetImageSettingsToOriginal();
+                  }
+                },
+                child: const Text(
+                    'إعدادات الصور الأصلية · Original image settings'),
+              ),
+            ],
           ),
         ),
       ),

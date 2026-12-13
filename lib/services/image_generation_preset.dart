@@ -447,23 +447,24 @@ ImageGenerationPreset applyImageImprovementToggles(
     result = result.copyWith(negativePrompt: '');
   }
   if (!toggles.presetQuality) {
+    // Exact pre-2026-12-12 generation defaults: CFG 7, Euler A,
+    // discrete schedule (the old generate() defaults).
     result = result.copyWith(
       cfgScale: AppConstants.defaultImageGenCfg,
-      sampleMethod: SampleMethod.dpmpp2m,
-      schedule: Schedule.karras,
+      sampleMethod: SampleMethod.eulerA,
+      schedule: Schedule.discrete,
     );
   }
   if (!toggles.largeDimensions) {
+    // Exact original size: square 384x384 auto, whatever the
+    // preset's portrait dimensions were.
     final longest = result.width > result.height
         ? result.width
         : result.height;
     if (longest > AppConstants.lightImageMaxSide) {
-      final scale = AppConstants.lightImageMaxSide / longest;
-      int scaled(int value) =>
-          (((value * scale) ~/ 64) * 64).clamp(256, 384).toInt();
       result = result.copyWith(
-        width: scaled(result.width),
-        height: scaled(result.height),
+        width: AppConstants.lightImageMaxSide,
+        height: AppConstants.lightImageMaxSide,
       );
     }
   }

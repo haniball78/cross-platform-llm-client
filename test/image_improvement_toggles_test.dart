@@ -7,6 +7,32 @@ void main() {
   const v8 = 'CyberRealistic_V8_FP16.safetensors';
   const pony = 'CyberRealisticPony_V12.7-vae_f16-q4_0.gguf';
 
+  group('original image settings reset resolution', () {
+    test('all toggles off + no user records = exact original', () {
+      const allOff = ImageImprovementToggles(
+        negativePrompt: false,
+        presetQuality: false,
+        faceFix: false,
+        largeDimensions: false,
+        moreSteps: false,
+      );
+      for (final model in [v8, pony]) {
+        final resolved = resolveImageSettingsForLoad(
+          modelName: model,
+          userSettings: const {},
+          toggles: allOff,
+        );
+        expect(resolved.width, 384, reason: model);
+        expect(resolved.height, 384, reason: model);
+        expect(resolved.steps, model == pony ? 12 : 15, reason: model);
+        expect(resolved.cfgScale, 7, reason: model);
+        expect(resolved.sampleMethod, SampleMethod.eulerA, reason: model);
+        expect(resolved.schedule, Schedule.discrete, reason: model);
+        expect(resolved.negativePrompt, isEmpty, reason: model);
+      }
+    });
+  });
+
   group('defaults and migration', () {
     test('light ON, heavy OFF by default', () {
       const toggles = ImageImprovementToggles();
@@ -71,8 +97,8 @@ void main() {
         modelName: v8,
         userSettings: const {},
       );
-      // 512x768 scaled to the 384px class, aspect preserved.
-      expect(resolved.width, 256);
+      // Original square 384x384 auto size.
+      expect(resolved.width, 384);
       expect(resolved.height, 384);
       expect(resolved.steps, AppConstants.lightImageSteps);
       expect(resolved.cfgScale, 7.5); // preset quality (light) ON
@@ -109,8 +135,8 @@ void main() {
         const ImageImprovementToggles(presetQuality: false),
       );
       expect(resolved.cfgScale, AppConstants.defaultImageGenCfg);
-      expect(resolved.sampleMethod, SampleMethod.dpmpp2m);
-      expect(resolved.schedule, Schedule.karras);
+      expect(resolved.sampleMethod, SampleMethod.eulerA);
+      expect(resolved.schedule, Schedule.discrete);
       // Steps are the heavy toggle's business, not quality's:
       // the distilled 8 is never raised by light mode.
       expect(resolved.steps, 8);
