@@ -32,6 +32,7 @@ import '../services/agent_service.dart';
 import '../services/agent_memory_service.dart';
 import '../services/agent_plan.dart';
 import '../services/app_log_service.dart';
+import '../services/send_stop_guard.dart';
 import '../services/image_generation_notification_service.dart';
 import '../services/document_extractor_service.dart';
 import '../utils/thought_parser.dart';
@@ -160,6 +161,7 @@ class ChatController extends GetxController {
   bool _followStreaming = true;
   bool _scrollListenerAttached = false;
   int _generationSerial = 0;
+  final SendStopGuard _sendStopGuard = SendStopGuard();
   bool _batchCancelled = false;
   Worker? _spacesEnabledWorker;
 
@@ -395,7 +397,7 @@ class ChatController extends GetxController {
   }
 
   void openChat(String sessionId) {
-    stopGenerating();
+    stopGenerating(force: true);
     currentSessionId.value = sessionId;
     // A chat reads the bot it was created with; pre-bot sessions are
     // General Bot. Switching happens only through setActiveBot().
@@ -570,7 +572,7 @@ class ChatController extends GetxController {
     final ids = sessionIds.toSet();
     if (ids.isEmpty) return;
     if (ids.contains(currentSessionId.value) && isLoading.value) {
-      stopGenerating();
+      stopGenerating(force: true);
     }
     for (final id in ids) {
       _hive.deleteSession(id);
@@ -925,12 +927,29 @@ class ChatController extends GetxController {
   }
 
   Future<void> sendMessage() async {
-    if (isLoading.value || isStreaming.value) return;
-
     final text = textController.text.trim();
     final hasAttachment =
         selectedImagePath.value != null || selectedFileName.value != null;
     if (text.isEmpty && !hasAttachment) return;
+    if (isLoading.value || isStreaming.value) return;
+    // Session first, while still idle: createNewChat opens the chat,
+    // which force-stops any in-flight generation — it must not see
+    // this send as in-flight and cancel it.
+    if (currentSessionId.value.isEmpty) {
+      createNewChat();
+    }
+    // One tap, one action: a send is accepted only while idle, and
+    // busy is marked synchronously before the first await so the
+    // button flips to Stop exactly once and a second tap (or the
+    // same tap echoing) cannot also fire. The guard stamps the
+    // generation start; stopGenerating ignores a stop inside the
+    // grace window after it (device proof 2026-12-16: one send tap
+    // registered Stop+send together and cancelled instantly).
+    if (!_sendStopGuard.trySend(DateTime.now(),
+        busy: isLoading.value || isStreaming.value)) {
+      return;
+    }
+    isLoading.value = true;
 
     // Deterministic memory save, before routing: when the user
     // explicitly asks to remember something ("Remember …", "تذكر …"),
@@ -955,15 +974,7 @@ class ChatController extends GetxController {
         ? '$visibleText\n\nAttached file: $fileName\n```text\n$fileContent\n```'
         : visibleText;
 
-    // Create a session if none selected
-    if (currentSessionId.value.isEmpty) {
-      createNewChat();
-    }
-
-    // Mark busy before the first await (reading an attached image), so a
-    // double tap can't pass the guard above twice and send duplicates.
-    // Done after createNewChat(), which stops any in-flight generation.
-    isLoading.value = true;
+    // Busy was already marked synchronously at send acceptance.
 
     // Encode image to base64 if it's not already pre-encoded, so the message
     // saved in history contains the image bytes and is 100% stable.
@@ -1466,12 +1477,13 @@ class ChatController extends GetxController {
     }
 
     if (generationId == _generationSerial) {
+      _sendStopGuard.generationEnded();
       isLoading.value = false;
       _scrollToBottom();
     }
   }
 
-  void stopGenerating() {
+  void stopGenerating({bool force = false}) {
     if (Get.isRegistered<AppLogService>()) {
       Get.find<AppLogService>().info(
         'Stop tapped: isLoading=${isLoading.value} '
@@ -1479,7 +1491,11 @@ class ChatController extends GetxController {
         'imageStep=${imageGenStep.value}/${imageGenTotal.value}',
       );
     }
-    if (!isLoading.value && !isStreaming.value) return;
+    if (!_sendStopGuard.tryStop(DateTime.now(),
+        busy: isLoading.value || isStreaming.value, force: force)) {
+      return;
+    }
+    _sendStopGuard.generationEnded();
     final partialResponse = streamingResponse.value.trim();
     if (partialResponse.isNotEmpty) {
       final tps = Get.find<InferenceService>().tokensPerSecond.value;

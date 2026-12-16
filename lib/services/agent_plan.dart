@@ -650,7 +650,39 @@ class AgentPlan {
         .map((l) => l.trim())
         .where((l) => l.isNotEmpty)
         .toList();
-    var first = lines.isEmpty ? result.trim() : lines.first;
+    // Never surface a raw JSON line (session/part ids from CLI tools,
+    // JSON from a shell command) in the visible summary: prefer the
+    // first plain line, else the human text inside the JSON.
+    var first = lines.firstWhere(
+      (l) => !l.startsWith('{') && !l.startsWith('['),
+      orElse: () => '',
+    );
+    if (first.isEmpty) {
+      for (final line in lines) {
+        try {
+          final decoded = jsonDecode(line);
+          if (decoded is Map) {
+            for (final key in ['result', 'text', 'message', 'content']) {
+              final value = decoded[key];
+              if (value is String && value.trim().isNotEmpty) {
+                first = value.trim();
+                break;
+              }
+            }
+            final part = decoded['part'];
+            if (first.isEmpty && part is Map && part['text'] is String) {
+              first = (part['text'] as String).trim();
+            }
+          }
+        } catch (_) {
+          // Not JSON after all; fall through to the raw first line.
+        }
+        if (first.isNotEmpty) break;
+      }
+    }
+    if (first.isEmpty) {
+      first = lines.isEmpty ? result.trim() : 'Tool finished.';
+    }
     first = first.replaceAll(RegExp(r'\s+'), ' ');
     if (first.length > maxChars) {
       first = '${first.substring(0, maxChars)}…';

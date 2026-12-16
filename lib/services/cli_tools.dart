@@ -537,17 +537,94 @@ class CliTools {
       if (trimmedOut.startsWith('error: command timed out')) {
         final lines = trimmedOut.split('\n');
         final partial = lines.skip(1).join('\n').trim();
+        final cleanPartial = cleanCliOutput(partial);
         return '$tool timed out — partial output before the timeout:\n'
-            '${partial.isEmpty ? '(nothing printed)' : _tailText(partial, maxOutputChars)}';
+            '${cleanPartial.isEmpty ? '(nothing printed)' : _tailText(cleanPartial, maxOutputChars)}';
       }
-      final tail = trimmedOut.isEmpty
+      final cleanOut = cleanCliOutput(trimmedOut);
+      final tail = cleanOut.isEmpty
           ? 'the command printed nothing'
-          : _tailText(trimmedOut, 500);
+          : _tailText(cleanOut, 500);
       return '$tool failed (exit ${parsed.exitCode}): $tail';
     }
-    final trimmed = output.trim();
-    if (trimmed.isEmpty) return '$tool finished — the command printed nothing.';
-    return _tailText(trimmed, maxOutputChars);
+    final cleaned = cleanCliOutput(output);
+    if (cleaned.isEmpty) {
+      return '$tool finished — the command printed nothing.';
+    }
+    return _tailText(cleaned, maxOutputChars);
+  }
+
+  /// Human text from a CLI run's raw output. opencode runs with
+  /// `--format json` and Claude with `--output-format json`, so the
+  /// raw stream is JSON events carrying session/part ids — device
+  /// proof 2026-12-16: those ids showed verbatim in the chat tool
+  /// bubble. This extracts only what a person reads: assistant text,
+  /// the names of tools the CLI itself used, and error messages.
+  /// Plain (non-JSON) lines pass through unchanged; JSON lines with
+  /// no human text (step markers, ids, usage) are dropped. Pure.
+  static String cleanCliOutput(String output) {
+    final parts = <String>[];
+    for (final rawLine in output.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (!line.startsWith('{')) {
+        parts.add(line);
+        continue;
+      }
+      Object? decoded;
+      try {
+        decoded = jsonDecode(line);
+      } catch (_) {
+        parts.add(line);
+        continue;
+      }
+      if (decoded is! Map) continue;
+      final text = _humanTextFromJson(decoded.cast<String, dynamic>());
+      if (text != null && text.trim().isNotEmpty) parts.add(text.trim());
+    }
+    return parts.join('\n').trim();
+  }
+
+  /// The human-readable payload of one CLI JSON event/object, or
+  /// null when it carries none (ids, step markers, usage counters).
+  static String? _humanTextFromJson(Map<String, dynamic> json) {
+    // Claude Code --output-format json: one object, `result` is the
+    // final answer text.
+    final result = json['result'];
+    if (result is String && result.trim().isNotEmpty) return result;
+    final type = '${json['type'] ?? ''}';
+    final part = json['part'];
+    if (part is Map) {
+      final partMap = part.cast<String, dynamic>();
+      // opencode text part: the assistant's words.
+      final partText = partMap['text'];
+      if (partText is String && partText.trim().isNotEmpty) {
+        return partText;
+      }
+      // opencode tool part: name the tool, never its ids/state.
+      final toolName = partMap['tool'];
+      if (toolName is String && toolName.trim().isNotEmpty) {
+        return 'Used ${toolName.trim()}';
+      }
+    }
+    if (type == 'error' || json.containsKey('error')) {
+      final error = json['error'];
+      if (error is String && error.trim().isNotEmpty) return error;
+      if (error is Map) {
+        final message = error['message'] ?? error['data'];
+        if (message is String && message.trim().isNotEmpty) {
+          return message;
+        }
+        if (message is Map && message['message'] is String) {
+          return message['message'] as String;
+        }
+      }
+    }
+    for (final key in ['text', 'message', 'content']) {
+      final value = json[key];
+      if (value is String && value.trim().isNotEmpty) return value;
+    }
+    return null;
   }
 
   /// The last [max] characters of [text] (the whole text when it

@@ -229,11 +229,11 @@ void main() {
       final opencode = ToolRegistry.byName('opencodeRun');
       expect(opencode, isNotNull);
       expect(opencode!.requiredArgs, ['task']);
-      expect(opencode.need, ToolNeed.guestReady);
+      expect(opencode.need, ToolNeed.opencodeKey);
       final claude = ToolRegistry.byName('claudeRun');
       expect(claude, isNotNull);
       expect(claude!.requiredArgs, ['task']);
-      expect(claude.need, ToolNeed.guestReady);
+      expect(claude.need, ToolNeed.claudeKey);
     });
 
     test('required args come from the registry, like every tool', () {
@@ -254,7 +254,12 @@ void main() {
       const noGuest = ToolAvailability();
       expect(noGuest.toolNames, isNot(contains('opencodeRun')));
       expect(noGuest.toolNames, isNot(contains('claudeRun')));
-      const ready = ToolAvailability(guestReady: true);
+      // Key-gated since 2026-12-16: guest alone is not enough.
+      const guestOnly = ToolAvailability(guestReady: true);
+      expect(guestOnly.toolNames, isNot(contains('opencodeRun')));
+      expect(guestOnly.toolNames, isNot(contains('claudeRun')));
+      const ready = ToolAvailability(
+          guestReady: true, opencodeKeyReady: true, claudeKeyReady: true);
       expect(ready.toolNames, contains('opencodeRun'));
       expect(ready.toolNames, contains('claudeRun'));
       expect(
