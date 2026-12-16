@@ -1400,37 +1400,17 @@ class ChatView extends GetView<ChatController> {
     final answer = parts.answer.trimLeft();
     final hasText = parts.hasThought || _hasPrintable(answer);
 
-    // Matches ChatBubble's assistant layout: the same white card, so
-    // text does not jump when generation finishes.
-    final t = AppTokens.of(context);
+    // Matches ChatBubble's assistant layout: plain text on the
+    // background, no bubble, so text does not jump when done.
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 56, 4),
+      padding: const EdgeInsets.fromLTRB(20, 10, 56, 4),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Container(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-          decoration: BoxDecoration(
-            color: t.surface,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: t.hairline, width: 0.5),
-            boxShadow: t.isDark
-                ? null
-                : [
-                    BoxShadow(
-                        color: t.shadow,
-                        blurRadius: 22,
-                        offset: const Offset(0, 8)),
-                  ],
-          ),
-          child: Column(
+        Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (isImageGen)
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: t.fill,
-                      borderRadius: BorderRadius.circular(18),
-                    ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
                     child: _ImageGenIndicator(
                         controller: controller, isDark: isDark),
                   )
@@ -1457,7 +1437,6 @@ class ChatView extends GetView<ChatController> {
                     ]),
                 ],
               ]),
-        ),
         if (hasText && !isImageGen)
           Obx(() {
             final inf = Get.find<InferenceService>();

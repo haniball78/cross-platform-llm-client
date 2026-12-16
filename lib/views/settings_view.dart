@@ -1118,174 +1118,100 @@ class SettingsView extends GetView<SettingsController> {
 
     return AppGroup(children: [
       Padding(
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 2),
+        child: Row(children: [
+          Icon(Icons.memory_rounded, size: 18, color: t.accent),
+          const SizedBox(width: 8),
+          Text('الموديل والمعالج · Model & processor',
+              style: t.body.copyWith(fontWeight: FontWeight.w700)),
+        ]),
+      ),
+      // Backend
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Backend', style: t.body),
+          const SizedBox(height: 2),
+          Text(controller.imageGpuLabel(), style: t.caption),
+          const SizedBox(height: 12),
+          AppSegmented<bool>(
+            items: const [(false, 'CPU'), (true, 'GPU')],
+            selected: selectedBackend != Backend.cpu,
+            onChanged: (useGpu) {
+              if (useGpu == (selectedBackend != Backend.cpu)) return;
+              // Never silently swallow the tap: when GPU is
+              // unavailable the controller explains why below.
+              controller.setImageBackendMode(useGpu);
+            },
+          ),
+          if (controller.imageBackendNote.value.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(controller.imageBackendNote.value,
+                style: t.small.copyWith(color: t.orange)),
+          ],
+          if (selectedBackend != Backend.cpu) ...[
+            const SizedBox(height: 10),
+            Text(
+                'GPU is experimental. Models at or above GPU Safety '
+                'size load on CPU and say why; a GPU load or '
+                'generation failure falls back to CPU automatically. '
+                'GPU generation can make the phone stutter while it '
+                'runs; CPU is slower but keeps the phone smoother.',
+                style: t.small.copyWith(color: t.orange)),
+          ],
+          // Actual backend of the loaded model, with the reason
+          // when it differs from the choice above.
+          if (Get.isRegistered<LocalImageService>() &&
+              Get.find<LocalImageService>().isModelLoaded.value) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Loaded model runs on '
+              '${Get.find<LocalImageService>().currentBackend.value.displayName}.'
+              '${Get.find<LocalImageService>().backendFallbackNote.value.isEmpty ? '' : ' ${Get.find<LocalImageService>().backendFallbackNote.value}'}',
+              style: t.small,
+            ),
+          ],
+        ]),
+      ),
+      // GPU safety
+      _sliderRow(
+        context,
+        label: 'GPU safety',
+        valueLabel: guard <= 0 ? 'Off' : '$guard MB',
+        value: guard.toDouble().clamp(0, 4096),
+        min: 0,
+        max: 4096,
+        divisions: 16,
+        caption:
+            'Models at or above this size use CPU. Smaller models can use GPU Experimental.',
+        onChanged: (v) => controller.setImageGenGpuGuardMb(v.toInt()),
+        below: [
+          if (guard <= 0 || guard >= 2048)
+            AppNotice(
+                guard <= 0
+                    ? 'GPU Safety is off. Large models may crash or freeze on GPU.'
+                    : 'High GPU Safety allows larger models on GPU and may crash, freeze, or overheat some phones.',
+                icon: Icons.warning_amber_rounded,
+                color: t.orange),
+        ],
+      ),
+
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 2),
+        child: Row(children: [
+          Icon(Icons.tune_rounded, size: 18, color: t.accent),
+          const SizedBox(width: 8),
+          Text('إعدادات التوليد · Generation settings',
+              style: t.body.copyWith(fontWeight: FontWeight.w700)),
+        ]),
+      ),
+      Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
         child: Text(
           'A model starts from its recommended preset. Your edits '
           'below are saved for that model and always win when it '
           'loads again.',
           style: t.small,
-        ),
-      ),
-
-      // Image improvements: each quality fix is switchable. Light
-      // ones cost no generation time; heavy ones are off by
-      // default and OFF restores the original light behaviour.
-      // Manual edits saved for a model always win over toggles.
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('تحسينات الصور · Image improvements', style: t.body),
-          const SizedBox(height: 2),
-          Text(
-            'Each improvement can be turned on or off. Off returns '
-            'the original light behaviour. Your own saved edits for '
-            'a model always win.',
-            style: t.small,
-          ),
-          const SizedBox(height: 10),
-          Text('خفيفة — بدون ثقل · Light — no extra cost',
-              style: t.small.copyWith(color: t.muted)),
-        ]),
-      ),
-      _improvementToggleRow(
-        context,
-        title: 'Negative prompt ضد التشوه',
-        explanation:
-            'Sends the anti-deformity negative prompt by default. '
-            'No extra generation time.',
-        value: controller.imageImproveNegativePrompt.value,
-        onChanged: controller.setImageImproveNegativePrompt,
-      ),
-      _improvementToggleRow(
-        context,
-        title: 'إعدادات الموديل الجاهزة · Preset quality',
-        explanation:
-            'Uses each model\'s recommended CFG and sampler. '
-            'No extra generation time.',
-        value: controller.imageImprovePresetQuality.value,
-        onChanged: controller.setImageImprovePresetQuality,
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
-        child: Text('ثقيلة — أبطأ · Heavy — slower',
-            style: t.small.copyWith(color: t.muted)),
-      ),
-      _improvementToggleRow(
-        context,
-        title: 'إصلاح الوجه · Face fix',
-        explanation:
-            'Detects faces and refines each one after generation. '
-            'Costs one extra generation per face.',
-        value: controller.imageFaceFixEnabled.value,
-        onChanged: controller.setImageFaceFixEnabled,
-      ),
-      if (controller.imageFaceFixEnabled.value) ...[
-        _sliderRow(
-          context,
-          label: 'Face-fix strength',
-          valueLabel: controller.imageFaceFixStrength.value
-              .toStringAsFixed(2),
-          value: controller.imageFaceFixStrength.value
-              .clamp(AppConstants.minImageFaceFixStrength,
-                  AppConstants.maxImageFaceFixStrength)
-              .toDouble(),
-          min: AppConstants.minImageFaceFixStrength,
-          max: AppConstants.maxImageFaceFixStrength,
-          divisions: 14,
-          caption:
-              'How strongly the face crop is re-rendered. About 0.40 '
-              'repairs features without changing the face; higher '
-              'changes more and can drift identity.',
-          onChanged: controller.setImageFaceFixStrength,
-        ),
-        _sliderRow(
-          context,
-          label: 'Face-fix crop margin',
-          valueLabel:
-              '${controller.imageFaceFixMargin.value.toStringAsFixed(2)}×',
-          value: controller.imageFaceFixMargin.value
-              .clamp(AppConstants.minImageFaceFixMargin,
-                  AppConstants.maxImageFaceFixMargin)
-              .toDouble(),
-          min: AppConstants.minImageFaceFixMargin,
-          max: AppConstants.maxImageFaceFixMargin,
-          divisions: 13,
-          caption:
-              'How much context around the face is included in the '
-              'refine crop. About 1.75× covers hairline and jaw.',
-          onChanged: controller.setImageFaceFixMargin,
-        ),
-      ],
-      _improvementToggleRow(
-        context,
-        title: 'أبعاد كبيرة · Large dimensions',
-        explanation:
-            'Portrait 512×768-class size. Off uses the original '
-            'small 384px-class size, much faster.',
-        value: controller.imageImproveLargeDimensions.value,
-        onChanged: controller.setImageImproveLargeDimensions,
-      ),
-      _improvementToggleRow(
-        context,
-        title: 'خطوات أكثر · More steps',
-        explanation:
-            'Uses the model\'s recommended step count (e.g. 28). '
-            'Off uses the original light count (15).',
-        value: controller.imageImproveMoreSteps.value,
-        onChanged: controller.setImageImproveMoreSteps,
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-        child: Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              OutlinedButton(
-                onPressed: controller.applyOriginalLightImageMode,
-                child:
-                    const Text('الوضع الخفيف الأصلي · Original light mode'),
-              ),
-              OutlinedButton(
-                onPressed: () async {
-                  final confirmed = await showDialog<bool>(
-                    context: context,
-                    builder: (dialogContext) => AlertDialog(
-                      title: const Text(
-                          'إعدادات الصور الأصلية · Original image settings'),
-                      content: const Text(
-                          'بيرجع كل إعدادات الصور متل ما كانت قبل أي تعديل: '
-                          'CPU، حجم 384×384، خطوات خفيفة، بدون تحسينات، '
-                          'وبينمسح تعديلاتك المحفوظة لكل موديل. '
-                          'الموديلات والمحادثات والمفاتيح ما بينمسحوا.\n\n'
-                          'Restores every image setting to before any '
-                          'modification: CPU, 384x384, light steps, no '
-                          'improvements, saved per-model edits cleared. '
-                          'Models, chats, and keys are not deleted.'),
-                      actions: [
-                        TextButton(
-                          onPressed: () =>
-                              Navigator.of(dialogContext).pop(false),
-                          child: const Text('إلغاء · Cancel'),
-                        ),
-                        TextButton(
-                          onPressed: () =>
-                              Navigator.of(dialogContext).pop(true),
-                          child: const Text('رجّعها · Restore'),
-                        ),
-                      ],
-                    ),
-                  );
-                  if (confirmed == true) {
-                    await controller.resetImageSettingsToOriginal();
-                  }
-                },
-                child: const Text(
-                    'إعدادات الصور الأصلية · Original image settings'),
-              ),
-            ],
-          ),
         ),
       ),
 
@@ -1413,76 +1339,182 @@ class SettingsView extends GetView<SettingsController> {
         ]),
       ),
 
-      // GPU safety
-      _sliderRow(
-        context,
-        label: 'GPU safety',
-        valueLabel: guard <= 0 ? 'Off' : '$guard MB',
-        value: guard.toDouble().clamp(0, 4096),
-        min: 0,
-        max: 4096,
-        divisions: 16,
-        caption:
-            'Models at or above this size use CPU. Smaller models can use GPU Experimental.',
-        onChanged: (v) => controller.setImageGenGpuGuardMb(v.toInt()),
-        below: [
-          if (guard <= 0 || guard >= 2048)
-            AppNotice(
-                guard <= 0
-                    ? 'GPU Safety is off. Large models may crash or freeze on GPU.'
-                    : 'High GPU Safety allows larger models on GPU and may crash, freeze, or overheat some phones.',
-                icon: Icons.warning_amber_rounded,
-                color: t.orange),
-        ],
-      ),
-
-      // Backend
+      // Image improvements: each quality fix is switchable. Light
+      // ones cost no generation time; heavy ones are off by
+      // default and OFF restores the original light behaviour.
+      // Manual edits saved for a model always win over toggles.
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Backend', style: t.body),
+          Row(children: [
+            Icon(Icons.auto_fix_high_rounded, size: 18, color: t.accent),
+            const SizedBox(width: 8),
+            Text('تحسينات الصور · Image improvements',
+                style: t.body.copyWith(fontWeight: FontWeight.w700)),
+          ]),
           const SizedBox(height: 2),
-          Text(controller.imageGpuLabel(), style: t.caption),
-          const SizedBox(height: 12),
-          AppSegmented<bool>(
-            items: const [(false, 'CPU'), (true, 'GPU')],
-            selected: selectedBackend != Backend.cpu,
-            onChanged: (useGpu) {
-              if (useGpu == (selectedBackend != Backend.cpu)) return;
-              // Never silently swallow the tap: when GPU is
-              // unavailable the controller explains why below.
-              controller.setImageBackendMode(useGpu);
-            },
+          Text(
+            'Each improvement can be turned on or off. Off returns '
+            'the original light behaviour. Your own saved edits for '
+            'a model always win.',
+            style: t.small,
           ),
-          if (controller.imageBackendNote.value.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(controller.imageBackendNote.value,
-                style: t.small.copyWith(color: t.orange)),
-          ],
-          if (selectedBackend != Backend.cpu) ...[
-            const SizedBox(height: 10),
-            Text(
-                'GPU is experimental. Models at or above GPU Safety '
-                'size load on CPU and say why; a GPU load or '
-                'generation failure falls back to CPU automatically. '
-                'GPU generation can make the phone stutter while it '
-                'runs; CPU is slower but keeps the phone smoother.',
-                style: t.small.copyWith(color: t.orange)),
-          ],
-          // Actual backend of the loaded model, with the reason
-          // when it differs from the choice above.
-          if (Get.isRegistered<LocalImageService>() &&
-              Get.find<LocalImageService>().isModelLoaded.value) ...[
-            const SizedBox(height: 10),
-            Text(
-              'Loaded model runs on '
-              '${Get.find<LocalImageService>().currentBackend.value.displayName}.'
-              '${Get.find<LocalImageService>().backendFallbackNote.value.isEmpty ? '' : ' ${Get.find<LocalImageService>().backendFallbackNote.value}'}',
-              style: t.small,
-            ),
-          ],
+          const SizedBox(height: 10),
+          Text('خفيفة — بدون ثقل · Light — no extra cost',
+              style: t.small.copyWith(color: t.muted)),
         ]),
       ),
+      _improvementToggleRow(
+        context,
+        title: 'Negative prompt ضد التشوه',
+        explanation:
+            'Sends the anti-deformity negative prompt by default. '
+            'No extra generation time.',
+        value: controller.imageImproveNegativePrompt.value,
+        onChanged: controller.setImageImproveNegativePrompt,
+      ),
+      _improvementToggleRow(
+        context,
+        title: 'إعدادات الموديل الجاهزة · Preset quality',
+        explanation:
+            'Uses each model\'s recommended CFG and sampler. '
+            'No extra generation time.',
+        value: controller.imageImprovePresetQuality.value,
+        onChanged: controller.setImageImprovePresetQuality,
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+        child: Text('ثقيلة — أبطأ · Heavy — slower',
+            style: t.small.copyWith(color: t.muted)),
+      ),
+      _improvementToggleRow(
+        context,
+        title: 'إصلاح الوجه · Face fix',
+        explanation:
+            'Detects faces and refines each one after generation. '
+            'Costs one extra generation per face.',
+        value: controller.imageFaceFixEnabled.value,
+        onChanged: controller.setImageFaceFixEnabled,
+      ),
+      if (controller.imageFaceFixEnabled.value) ...[
+        _sliderRow(
+          context,
+          label: 'Face-fix strength',
+          valueLabel: controller.imageFaceFixStrength.value
+              .toStringAsFixed(2),
+          value: controller.imageFaceFixStrength.value
+              .clamp(AppConstants.minImageFaceFixStrength,
+                  AppConstants.maxImageFaceFixStrength)
+              .toDouble(),
+          min: AppConstants.minImageFaceFixStrength,
+          max: AppConstants.maxImageFaceFixStrength,
+          divisions: 14,
+          caption:
+              'How strongly the face crop is re-rendered. About 0.40 '
+              'repairs features without changing the face; higher '
+              'changes more and can drift identity.',
+          onChanged: controller.setImageFaceFixStrength,
+        ),
+        _sliderRow(
+          context,
+          label: 'Face-fix crop margin',
+          valueLabel:
+              '${controller.imageFaceFixMargin.value.toStringAsFixed(2)}×',
+          value: controller.imageFaceFixMargin.value
+              .clamp(AppConstants.minImageFaceFixMargin,
+                  AppConstants.maxImageFaceFixMargin)
+              .toDouble(),
+          min: AppConstants.minImageFaceFixMargin,
+          max: AppConstants.maxImageFaceFixMargin,
+          divisions: 13,
+          caption:
+              'How much context around the face is included in the '
+              'refine crop. About 1.75× covers hairline and jaw.',
+          onChanged: controller.setImageFaceFixMargin,
+        ),
+      ],
+      _improvementToggleRow(
+        context,
+        title: 'أبعاد كبيرة · Large dimensions',
+        explanation:
+            'Portrait 512×768-class size. Off uses the original '
+            'small 384px-class size, much faster.',
+        value: controller.imageImproveLargeDimensions.value,
+        onChanged: controller.setImageImproveLargeDimensions,
+      ),
+      _improvementToggleRow(
+        context,
+        title: 'خطوات أكثر · More steps',
+        explanation:
+            'Uses the model\'s recommended step count (e.g. 28). '
+            'Off uses the original light count (15).',
+        value: controller.imageImproveMoreSteps.value,
+        onChanged: controller.setImageImproveMoreSteps,
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 2),
+        child: Row(children: [
+          Icon(Icons.restart_alt_rounded, size: 18, color: t.accent),
+          const SizedBox(width: 8),
+          Text('إعادة تعيين · Reset',
+              style: t.body.copyWith(fontWeight: FontWeight.w700)),
+        ]),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              OutlinedButton(
+                onPressed: controller.applyOriginalLightImageMode,
+                child:
+                    const Text('الوضع الخفيف الأصلي · Original light mode'),
+              ),
+              OutlinedButton(
+                onPressed: () async {
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (dialogContext) => AlertDialog(
+                      title: const Text(
+                          'إعدادات الصور الأصلية · Original image settings'),
+                      content: const Text(
+                          'بيرجع كل إعدادات الصور متل ما كانت قبل أي تعديل: '
+                          'CPU، حجم 384×384، خطوات خفيفة، بدون تحسينات، '
+                          'وبينمسح تعديلاتك المحفوظة لكل موديل. '
+                          'الموديلات والمحادثات والمفاتيح ما بينمسحوا.\n\n'
+                          'Restores every image setting to before any '
+                          'modification: CPU, 384x384, light steps, no '
+                          'improvements, saved per-model edits cleared. '
+                          'Models, chats, and keys are not deleted.'),
+                      actions: [
+                        TextButton(
+                          onPressed: () =>
+                              Navigator.of(dialogContext).pop(false),
+                          child: const Text('إلغاء · Cancel'),
+                        ),
+                        TextButton(
+                          onPressed: () =>
+                              Navigator.of(dialogContext).pop(true),
+                          child: const Text('رجّعها · Restore'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirmed == true) {
+                    await controller.resetImageSettingsToOriginal();
+                  }
+                },
+                child: const Text(
+                    'إعدادات الصور الأصلية · Original image settings'),
+              ),
+            ],
+          ),
+        ),
+      ),
+
     ]);
   }
 

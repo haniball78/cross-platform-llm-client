@@ -122,7 +122,7 @@ class ChatBubble extends StatelessWidget {
     );
   }
 
-  // ── Assistant: white card, quiet actions underneath ──
+  // ── Assistant: plain text on the background, no bubble ──
   Widget _buildAssistant(BuildContext context, bool isDark,
       ThoughtParts thoughtParts, String answerContent,
       [List<SharedFileInfo> sharedFiles = const []]) {
@@ -136,32 +136,16 @@ class ChatBubble extends StatelessWidget {
     // Phase 5: a plan/step progress line renders as a task card, not
     // raw text. Anything else renders exactly as before.
     final agentCard = parseAgentCard(answerContent);
-    final t = AppTokens.of(context);
     final hasContent = thoughtParts.hasThought ||
         agentCard != null ||
         answerContent.isNotEmpty ||
         sharedFiles.isNotEmpty ||
         message.fileName != null;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 56, 4),
+      padding: const EdgeInsets.fromLTRB(20, 10, 56, 4),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         if (hasContent)
-          Container(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-            decoration: BoxDecoration(
-              color: t.surface,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: t.hairline, width: 0.5),
-              boxShadow: t.isDark
-                  ? null
-                  : [
-                      BoxShadow(
-                          color: t.shadow,
-                          blurRadius: 22,
-                          offset: const Offset(0, 8)),
-                    ],
-            ),
-            child: Column(
+          Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (thoughtParts.hasThought)
@@ -191,7 +175,6 @@ class ChatBubble extends StatelessWidget {
                     ),
                   ],
                 ]),
-          ),
         const SizedBox(height: 4),
         // Nudge left so the copy glyph lines up with the text edge.
         Transform.translate(
@@ -408,13 +391,8 @@ class _AgentCard extends StatelessWidget {
   Widget _planCard(BuildContext context) {
     final steps = data.steps;
     final t = AppTokens.of(context);
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-      decoration: BoxDecoration(
-        // Inset fill inside the white answer card.
-        color: t.fill,
-        borderRadius: BorderRadius.circular(18),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

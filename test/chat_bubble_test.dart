@@ -48,6 +48,11 @@ void main() {
       await File('${dir.path}/Inter_${entry.key}_${entry.value}.ttf')
           .writeAsBytes(iconBytes);
     }
+    // Assistant markdown code style uses FiraCode; seed it too or
+    // google_fonts tries the network inside the test.
+    await File('${dir.path}/FiraCode_regular_'
+            '4540c487fc61613210e8c63f1d1bea87c5ee4faa34f41e67d174b9eb40af64f4.ttf')
+        .writeAsBytes(iconBytes);
   });
 
   tearDown(() async {
@@ -134,4 +139,37 @@ void main() {
     expect(dark.checkmarkColor, const Color(0xFF3FA37A));
     expect(dark.selectedColor, const Color(0xFF22362B));
   });
+
+  // 2026-12-16: user wants the AI reply as plain text on the app
+  // background, no white bubble/card behind it (tool results too).
+  for (final (name, dark, surface) in [
+    ('light', false, Colors.white),
+    ('dark', true, const Color(0xFF1B211D)),
+  ]) {
+    ThemeData theme() => dark ? AppTheme.darkTheme : AppTheme.lightTheme;
+    testWidgets('assistant reply has no bubble/card, $name', (tester) async {
+      await pumpBubble(
+          tester, message('assistant', 'plain answer 4'), theme());
+      expect(find.textContaining('plain answer 4'), findsOneWidget);
+      for (final c in tester.widgetList<Container>(find.byType(Container))) {
+        final d = c.decoration;
+        if (d is BoxDecoration) {
+          expect(d.color, isNot(surface),
+              reason: 'assistant text must not sit on a surface card');
+          expect(d.boxShadow, isNull);
+        }
+      }
+    });
+
+    testWidgets('tool result has no white box, $name', (tester) async {
+      await pumpBubble(tester,
+          message('assistant', 'Used tool [local]: opencodeRun \u2192 4'),
+          theme());
+      expect(find.textContaining('opencodeRun'), findsOneWidget);
+      for (final c in tester.widgetList<Container>(find.byType(Container))) {
+        final d = c.decoration;
+        if (d is BoxDecoration) expect(d.color, isNot(surface));
+      }
+    });
+  }
 }
