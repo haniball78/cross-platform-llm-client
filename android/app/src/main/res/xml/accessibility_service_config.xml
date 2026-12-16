@@ -6,10 +6,14 @@
      the chat model to (tap / swipe / click text / back / home /
      screen dump); it never acts by itself, and the Phone Bot
      safety gate still refuses taps while the user is using
-     another app. -->
+     another app.
+     flagRetrieveInteractiveWindows: right after an app switch
+     rootInActiveWindow is often null/stale, so dumpScreen falls
+     back to getWindows() (active/focused window root) — that API
+     returns nothing without this flag. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeAllMask"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
     android:notificationTimeout="100" />

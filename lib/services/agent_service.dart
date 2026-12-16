@@ -4341,7 +4341,15 @@ class AgentService extends GetxService {
           await _notePhoneForeground();
           return 'opened recents';
         case 'dumpScreen':
-          final dump = await _dumpScreen();
+          var dump = await _dumpScreen();
+          if (dump.isEmpty) {
+            // One retry after a beat: right after an app switch
+            // the active window can still be settling even past
+            // the native ~2s poll.
+            await Future<void>.delayed(
+                const Duration(milliseconds: 700));
+            dump = await _dumpScreen();
+          }
           if (dump.isEmpty) {
             return 'Screen is empty or the accessibility service cannot read it.';
           }
@@ -4358,7 +4366,8 @@ class AgentService extends GetxService {
             return 'openApp failed: no app matching "$query" found';
           }
           return _verifyAfterAction('opened $launched',
-              settle: const Duration(milliseconds: 900));
+              settle: const Duration(milliseconds: 1600),
+              expectedPackage: launched);
         case 'typeText':
           final text = '${call['text'] ?? ''}';
           if (text.isEmpty) return 'typeText failed: text is required';
@@ -6743,20 +6752,44 @@ class AgentService extends GetxService {
   /// foreground package plus the top screen labels — so the loop
   /// verifies each step landed instead of trusting the gesture.
   /// An unreadable screen is said plainly, never invented.
+  ///
+  /// Cross-app (openApp): [expectedPackage] is the launched app.
+  /// Right after a switch the foreground query and the dump can
+  /// still report the old/null window (device proof 2026-12-17:
+  /// dump empty after openApp Clock/Termux), so poll the
+  /// foreground until it matches (bounded), then retry an empty
+  /// dump a few times before calling the screen unreadable. The
+  /// native dumpScreen already polls ~2s; these retries cover a
+  /// window that settles slower than that.
   Future<String> _verifyAfterAction(
     String result, {
     Duration settle = const Duration(milliseconds: 600),
+    String? expectedPackage,
   }) async {
     await Future<void>.delayed(settle);
-    final fg = await _foregroundPackage();
+    var fg = await _foregroundPackage();
+    if (expectedPackage != null) {
+      for (var i = 0;
+          i < 8 && fg?.packageName != expectedPackage;
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        fg = await _foregroundPackage();
+      }
+    }
     if (fg?.packageName != null) {
       _phoneBotLastSeenPackage = fg!.packageName;
     }
     var dump = '';
-    try {
-      dump = await _dumpScreen();
-    } catch (_) {
-      dump = '';
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        dump = await _dumpScreen();
+      } catch (_) {
+        dump = '';
+      }
+      if (ScreenSnapshot.topLabels(dump).isNotEmpty) break;
+      if (attempt < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+      }
     }
     final labels = ScreenSnapshot.topLabels(dump);
     final where = fg?.packageName ?? 'unknown app';

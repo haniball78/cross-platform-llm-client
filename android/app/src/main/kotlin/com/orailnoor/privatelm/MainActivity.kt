@@ -526,7 +526,20 @@ class MainActivity : FlutterActivity() {
                         result.success(
                             if (text.isEmpty()) false else service.typeText(text))
                     }
-                    "agentDumpScreen" -> result.success(service.dumpScreen())
+                    "agentDumpScreen" -> {
+                        // dumpScreen polls up to ~2s for the
+                        // just-opened app's window to settle —
+                        // never sleep on the main thread.
+                        thread {
+                            val dump = try {
+                                service.dumpScreen()
+                            } catch (e: Exception) {
+                                Log.w("PrivateLmA11y", "dumpScreen failed", e)
+                                ""
+                            }
+                            mainHandler.post { result.success(dump) }
+                        }
+                    }
                     "agentForegroundPackage" -> {
                         // Phone Bot safety: which app is in front, and
                         // whether it is the default launcher (nothing

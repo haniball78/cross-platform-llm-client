@@ -38,6 +38,33 @@ void main() {
     final config = await readConfig();
     expect(config, contains('android:canRetrieveWindowContent="true"'));
     expect(config, contains('android:accessibilityEventTypes="typeAllMask"'));
-    expect(config, contains('android:accessibilityFlags="flagDefault"'));
+    // flagRetrieveInteractiveWindows is load-bearing: without it
+    // getWindows() returns nothing and dumpScreen has no fallback
+    // when rootInActiveWindow is null/stale right after openApp
+    // (cross-app empty dump, device proof 2026-12-17).
+    expect(
+        config,
+        contains('android:accessibilityFlags='
+            '"flagDefault|flagRetrieveInteractiveWindows"'));
+  });
+
+  test('native dumpScreen polls and falls back to getWindows', () async {
+    final service = await File(
+            'android/app/src/main/kotlin/com/orailnoor/privatelm/'
+            'PrivateLmAccessibilityService.kt')
+        .readAsString();
+    // Poll, not single-shot; windows fallback; overlay exclusion
+    // is by active/focused application windows only.
+    expect(service, contains('DUMP_POLL_MS'));
+    expect(service, contains('candidateRoots()'));
+    expect(service, contains('TYPE_APPLICATION'));
+    expect(service, contains('rootInActiveWindow'));
+    // The poll sleeps, so MainActivity must run it off-main.
+    final main = await File(
+            'android/app/src/main/kotlin/com/orailnoor/privatelm/'
+            'MainActivity.kt')
+        .readAsString();
+    final dumpCase = main.substring(main.indexOf('"agentDumpScreen"'));
+    expect(dumpCase.substring(0, 600), contains('thread {'));
   });
 }

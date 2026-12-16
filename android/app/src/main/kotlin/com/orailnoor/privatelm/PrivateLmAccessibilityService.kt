@@ -15,6 +15,7 @@ import android.provider.CalendarContract
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 
 /**
  * Accessibility hands for the on-device agent.
@@ -83,14 +84,15 @@ class PrivateLmAccessibilityService : AccessibilityService() {
      * the launcher, or the screen the bot already opened is in
      * front — never while the user is using another app.
      */
-    fun foregroundPackage(): String? = rootInActiveWindow?.packageName?.toString()
+    fun foregroundPackage(): String? =
+        bestRoot()?.packageName?.toString()
 
     /**
      * Clicks the first visible node whose text (or content description)
      * contains [text], walking up to the nearest clickable ancestor.
      */
     fun clickText(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = bestRoot() ?: return false
         val node = findText(root, text) ?: return false
         var target: AccessibilityNodeInfo? = node
         var clicked = false
@@ -113,7 +115,7 @@ class PrivateLmAccessibilityService : AccessibilityService() {
      */
     fun typeText(text: String): Boolean {
         if (text.isEmpty()) return false
-        val root = rootInActiveWindow ?: return false
+        val root = bestRoot() ?: return false
         val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?.takeIf { it.isEditable }
             ?: findFocusedEditable(root)
@@ -156,9 +158,98 @@ class PrivateLmAccessibilityService : AccessibilityService() {
      * node's class short name (Button, EditText, TextView…) and
      * `editable` / `focused` markers when they hold. Capped so the
      * prompt stays small.
+     *
+     * Cross-app fix (device proof 2026-12-17: in-app dump PASS,
+     * after openApp Clock/Termux dump empty): right after an app
+     * switch rootInActiveWindow is null, childless, or label-less
+     * while the new window settles, and a single-shot read returns
+     * "". So poll for up to [DUMP_POLL_MS] until a candidate root
+     * renders non-empty, trying rootInActiveWindow AND the
+     * getWindows() active/focused application window (needs
+     * flagRetrieveInteractiveWindows in the service config).
+     * Own overlay/bubble windows are excluded — they are never
+     * the screen the user means. MUST be called off the main
+     * thread (it sleeps between polls); MainActivity does that.
+     * Format is unchanged.
      */
     fun dumpScreen(): String {
-        val root = rootInActiveWindow ?: return ""
+        val deadline = System.currentTimeMillis() + DUMP_POLL_MS
+        while (true) {
+            for (root in candidateRoots()) {
+                val dump = renderDump(root)
+                if (dump.isNotBlank()) return dump
+            }
+            if (System.currentTimeMillis() >= deadline) return ""
+            try {
+                Thread.sleep(DUMP_POLL_INTERVAL_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return ""
+            }
+        }
+    }
+
+    /**
+     * The best single root right now, or null: the active/focused
+     * application window from getWindows(), else
+     * rootInActiveWindow. Used by foregroundPackage / clickText /
+     * typeText, which share dumpScreen's stale-root failure right
+     * after an app switch.
+     */
+    private fun bestRoot(): AccessibilityNodeInfo? =
+        candidateRoots().firstOrNull()
+
+    /**
+     * Candidate roots in preference order, de-duplicated by
+     * package+window: (1) getWindows() application windows that
+     * are active, then focused — another app's window before our
+     * own, so a stale MindLoca window never shadows the app just
+     * opened; (2) rootInActiveWindow. Background windows,
+     * accessibility/magnification overlays, and our own bubble
+     * overlay (never active/focused) are excluded.
+     */
+    private fun candidateRoots(): List<AccessibilityNodeInfo> {
+        val own = packageName
+        val windows = try {
+            windows.orEmpty()
+        } catch (e: Exception) {
+            Log.w(TAG, "getWindows failed", e)
+            emptyList()
+        }
+        fun usable(w: AccessibilityWindowInfo): Boolean =
+            w.type == AccessibilityWindowInfo.TYPE_APPLICATION ||
+                // A focused input-method window is not the screen;
+                // system windows (status shade) only when active.
+                (w.type == AccessibilityWindowInfo.TYPE_SYSTEM && w.isActive)
+        val appWindows = windows.filter { usable(it) }
+        val ordered = appWindows.sortedWith(
+            compareByDescending<AccessibilityWindowInfo> { it.isActive }
+                .thenByDescending { it.isFocused }
+                .thenBy { it.root?.packageName?.toString() == own }
+                .thenByDescending { it.layer }
+        )
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        val seen = mutableSetOf<String>()
+        fun add(root: AccessibilityNodeInfo?) {
+            if (root == null) return
+            val key = "${root.packageName}|${root.windowId}"
+            if (seen.add(key)) roots.add(root)
+        }
+        // Active/focused windows first (another app before own).
+        // Non-active background windows are deliberately NOT
+        // candidates: if the foreground renders empty (secure
+        // window, still settling) the poll waits and finally
+        // returns "" honestly instead of dumping a background
+        // app and claiming it is the screen. This also excludes
+        // our own bubble overlay, which is never active/focused.
+        ordered.filter { it.isActive || it.isFocused }
+            .forEach { add(it.root) }
+        add(rootInActiveWindow)
+        return roots
+    }
+
+    /** Renders one root in the dump format; "" when label-less. */
+    private fun renderDump(root: AccessibilityNodeInfo): String {
         val density = resources.displayMetrics.density
         val out = StringBuilder()
         var count = 0
@@ -243,6 +334,10 @@ class PrivateLmAccessibilityService : AccessibilityService() {
         private const val TAP_MS = 100L
         private const val MAX_DUMP_NODES = 80
         private const val MAX_DUMP_CHARS = 6000
+        // Cross-app dump poll: a just-opened app's window can
+        // take a beat to become the active, labelled root.
+        private const val DUMP_POLL_MS = 2000L
+        private const val DUMP_POLL_INTERVAL_MS = 150L
 
         /** The running service, or null when the user has not enabled it. */
         @Volatile

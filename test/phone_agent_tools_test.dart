@@ -127,6 +127,10 @@ void main() {
     };
     var clickCalls = 0;
     var openAppQueries = <String>[];
+    // Cross-app dump fix knobs: empty dumps / stale foreground
+    // answers to serve before the real ones.
+    var dumpFailuresLeft = 0;
+    var foregroundStaleCalls = 0;
 
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('phone_agent_tools');
@@ -138,6 +142,8 @@ void main() {
       };
       clickCalls = 0;
       openAppQueries = [];
+      dumpFailuresLeft = 0;
+      foregroundStaleCalls = 0;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(agentChannel, (call) async {
         switch (call.method) {
@@ -146,8 +152,19 @@ void main() {
           case 'agentAccessibilityEnabled':
             return true;
           case 'agentForegroundPackage':
+            if (foregroundStaleCalls > 0) {
+              foregroundStaleCalls--;
+              return {
+                'package': 'com.orailnoor.privatelm',
+                'isLauncher': false,
+              };
+            }
             return foreground;
           case 'agentDumpScreen':
+            if (dumpFailuresLeft > 0) {
+              dumpFailuresLeft--;
+              return '';
+            }
             return 'WhatsApp [0,0,400,80] TextView\n'
                 'Send [300,700,360,750]* Button\n';
           case 'agentOpenApp':
@@ -202,6 +219,39 @@ void main() {
         availability: ToolAvailability.all(),
       );
       expect(result, contains('no app matching'));
+    });
+
+    test('dumpScreen retries an empty dump once', () async {
+      dumpFailuresLeft = 1;
+      final result = await agent.executeTool(
+        {'tool': 'dumpScreen'},
+        availability: ToolAvailability.all(),
+      );
+      expect(result, startsWith('Screen:\n'));
+      expect(result, contains('WhatsApp'));
+    });
+
+    test('openApp verify waits for the launched package', () async {
+      // Foreground still reports MindLoca for the first answers
+      // after the switch; verify must poll, not report stale.
+      foregroundStaleCalls = 3;
+      final result = await agent.executeTool(
+        {'tool': 'openApp', 'query': 'WhatsApp'},
+        availability: ToolAvailability.all(),
+      );
+      expect(result, contains('Verify: foreground com.whatsapp'));
+      expect(result, contains('screen shows:'));
+    });
+
+    test('openApp verify retries an empty dump', () async {
+      dumpFailuresLeft = 2;
+      final result = await agent.executeTool(
+        {'tool': 'openApp', 'query': 'WhatsApp'},
+        availability: ToolAvailability.all(),
+      );
+      expect(result, contains('Verify: foreground com.whatsapp'));
+      expect(result, contains('WhatsApp'));
+      expect(result, isNot(contains('screen unreadable')));
     });
 
     test('typeText types without sending and verifies', () async {
