@@ -531,9 +531,27 @@ class InferenceService extends GetxService {
             defaultValue: AppConstants.defaultMaxTokens,
           ) ??
           AppConstants.defaultMaxTokens;
-      final effectiveMaxTokens = (maxTokens != null && maxTokens > 0)
+      var effectiveMaxTokens = (maxTokens != null && maxTokens > 0)
           ? (maxTokens < settingMaxTokens ? maxTokens : settingMaxTokens)
           : settingMaxTokens;
+      // Never ask the native engine for more than the window has
+      // left after the prompt: overflow crashed LiteRT natively
+      // (2026-12-16 SIGSEGV) instead of erroring. Estimate is
+      // chars/4 like ContextBuilder; keep a small reserve.
+      final ctxTotal = contextTokensTotal.value;
+      if (ctxTotal > 0) {
+        var promptChars = prompt.length +
+            (systemPrompt ?? AppConstants.systemPrompt).length;
+        for (final turn in budgetedHistory ?? const <Map<String, String>>[]) {
+          promptChars += (turn['content'] ?? '').length;
+        }
+        final remaining = ctxTotal -
+            (promptChars / AppConstants.contextCharsPerToken).ceil() -
+            64;
+        if (remaining < effectiveMaxTokens) {
+          effectiveMaxTokens = remaining < 32 ? 32 : remaining;
+        }
+      }
 
       // GPU-pending marker, strictly around the native call: a native
       // crash inside generate() is exactly the death this mechanism

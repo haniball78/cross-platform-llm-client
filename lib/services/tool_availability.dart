@@ -55,6 +55,16 @@ class ToolAvailability {
   /// faked.
   final bool visionSupported;
 
+  /// A usable opencode key is saved (opencode key, or an explicitly
+  /// picked Groq model with a Groq key). Without one opencodeRun is
+  /// never offered — a tool that can only fail with "no key" must
+  /// not be selected by the model (live proof 2026-12-16: Qwen
+  /// tried claudeRun with no Anthropic key and burned the run).
+  final bool opencodeKeyReady;
+
+  /// A usable Anthropic key is saved (claudeRun gate, same rule).
+  final bool claudeKeyReady;
+
   const ToolAvailability({
     this.accessibility = false,
     this.wirelessPaired = false,
@@ -65,6 +75,8 @@ class ToolAvailability {
     this.browserReady = false,
     this.browserInstalled = false,
     this.visionSupported = false,
+    this.opencodeKeyReady = false,
+    this.claudeKeyReady = false,
   });
 
   /// Every tool available — for tests and for the "unknown tool"
@@ -79,6 +91,8 @@ class ToolAvailability {
         browserReady: true,
         browserInstalled: true,
         visionSupported: true,
+        opencodeKeyReady: true,
+        claudeKeyReady: true,
       );
 
   /// True when at least one action tool is available (wirelessStatus
@@ -136,7 +150,8 @@ class ToolAvailability {
       names.addAll(['guestDownload', 'guestSearch']);
     }
     if (guestReady && backgroundTasks) names.add('backgroundShell');
-    if (guestReady) names.addAll(['opencodeRun', 'claudeRun']);
+    if (guestReady && opencodeKeyReady) names.add('opencodeRun');
+    if (guestReady && claudeKeyReady) names.add('claudeRun');
     return names;
   }
 }

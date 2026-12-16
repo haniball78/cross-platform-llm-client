@@ -174,14 +174,16 @@ void main() {
   });
 
   group('a skill never widens the tool universe', () {
-    test('Phone Bot + diagnose skill: prompt loads, guestShell stays out',
-        () async {
+    test('Phone Bot + diagnose skill: skill does not load, guestShell '
+        'stays out', () async {
       // The diagnose skill names guestShell/guestRead/opencodeRun —
-      // all outside the Phone Bot's universe. The skill block still
-      // loads (instructions only), but the tools do not.
+      // all outside the Phone Bot's universe. Since the 2026-12-16
+      // alignment fix the skill block does NOT load for a bot that
+      // cannot use any tool it names (instructing unavailable tools
+      // caused the research failure), and the tools stay out.
       final prompt = await runSystemPrompt(
           Bot.byId(Bot.phoneBotId), 'fix the crash on my phone');
-      expect(prompt, contains('Skill: Diagnose and Fix.'));
+      expect(prompt, isNot(contains('Skill: Diagnose and Fix.')));
 
       final policy = AgentService.policyToolsFor(
           Bot.byId(Bot.phoneBotId), null, ToolBundle.builtIns)!;

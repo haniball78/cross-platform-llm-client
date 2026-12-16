@@ -502,11 +502,27 @@ class HiveService extends GetxService {
   /// never leaves a caller with a stale tool bundle.
   ToolBundle? getToolBundle(String id) {
     final value = _settingsBox.get('$_toolBundlePrefix$id');
-    if (value is Map) return ToolBundle.fromMap(value);
+    ToolBundle? builtIn;
     for (final toolBundle in ToolBundle.builtIns) {
-      if (toolBundle.id == id) return toolBundle;
+      if (toolBundle.id == id) builtIn = toolBundle;
     }
-    return null;
+    if (value is Map) {
+      final stored = ToolBundle.fromMap(value);
+      if (builtIn == null) return stored;
+      // A stored built-in override (e.g. a toggle saved before a
+      // tool existed) must never hide tools added to the built-in
+      // since: union the tool lists, built-in order first, stored
+      // extras kept. Live proof 2026-12-16: a pre-webSearch stored
+      // Browser bundle made webSearch "not available for the
+      // General Bot" while the research skill told the model to
+      // use it. The user's enabled/name/card edits still win.
+      final tools = <String>[...builtIn.toolNames];
+      for (final t in stored.toolNames) {
+        if (!tools.contains(t)) tools.add(t);
+      }
+      return stored.copyWith(toolNames: tools);
+    }
+    return builtIn;
   }
 
   /// Every tool bundle: the built-ins in their catalog order (with stored

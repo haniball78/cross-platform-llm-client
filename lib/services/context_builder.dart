@@ -74,6 +74,7 @@ class ContextBuilder {
     int recentTurns = AppConstants.contextRecentTurns,
     int maxMemoryFacts = AppConstants.contextMaxMemoryFacts,
     int maxToolResultChars = AppConstants.contextMaxToolResultChars,
+    int? maxEstimatedTokens,
   }) {
     final memory = selectedMemory.take(maxMemoryFacts).toList();
     var system = systemPrompt;
@@ -90,7 +91,41 @@ class ContextBuilder {
       recentTurns: recentTurns,
       maxToolResultChars: maxToolResultChars,
     );
-    final turns = List<Map<String, String>>.from(budgeted.turns);
+    var turns = List<Map<String, String>>.from(budgeted.turns);
+    // Hard fit: the packet must never exceed the model's window
+    // minus the reply reserve the caller subtracted. Overflow is
+    // not a soft failure on-device — LiteRT answered 4146>=4096
+    // with a stream error and a later run SIGSEGV'd (2026-12-16).
+    // Drop oldest turns first (the current turn is last and always
+    // kept), then shrink the system prompt keeping head and tail
+    // (the plan format rides at the tail and must survive).
+    if (maxEstimatedTokens != null && maxEstimatedTokens > 0) {
+      int est() {
+        var chars = system.length;
+        for (final t in turns) {
+          chars += (t['content'] ?? '').length;
+        }
+        return (chars / AppConstants.contextCharsPerToken).ceil();
+      }
+
+      while (est() > maxEstimatedTokens && turns.length > 1) {
+        turns.removeAt(0);
+      }
+      if (est() > maxEstimatedTokens) {
+        final turnChars = turns.fold<int>(
+            0, (a, t) => a + (t['content'] ?? '').length);
+        final systemBudget =
+            maxEstimatedTokens * AppConstants.contextCharsPerToken -
+                turnChars;
+        if (systemBudget >= 400 && system.length > systemBudget) {
+          const marker = '\n…[trimmed to fit context]…\n';
+          final head = systemBudget * 2 ~/ 3;
+          final tail = systemBudget - head - marker.length;
+          system = '${system.substring(0, head)}$marker'
+              '${system.substring(system.length - tail)}';
+        }
+      }
+    }
 
     final messages = <Map<String, String>>[
       {'role': 'system', 'content': system},
@@ -107,7 +142,8 @@ class ContextBuilder {
       estimatedTokens:
           (chars / AppConstants.contextCharsPerToken).ceil(),
       turnsKept: turns.length,
-      turnsDropped: budgeted.turnsDropped,
+      turnsDropped:
+          budgeted.turnsDropped + (budgeted.turns.length - turns.length),
       toolResultsFolded: budgeted.toolResultsFolded,
       memoryFactsUsed: memory.length,
     );

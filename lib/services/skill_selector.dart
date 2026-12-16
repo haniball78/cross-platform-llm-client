@@ -30,29 +30,37 @@ List<AgentSkill> selectSkillsForTask(
 ) {
   final task = taskText.toLowerCase();
   if (task.trim().isEmpty) return const [];
-  final selected = <AgentSkill>[];
+  final scored = <(int, AgentSkill)>[];
   for (final skill in allSkills) {
     if (!skill.enabled) continue;
-    if (_matches(skill, task)) selected.add(skill);
+    final strength = _matchStrength(skill, task);
+    if (strength > 0) scored.add((strength, skill));
   }
-  selected.sort((a, b) {
-    final order = a.sortOrder.compareTo(b.sortOrder);
-    return order != 0 ? order : a.name.compareTo(b.name);
+  // Strong matches (trigger or name) rank before description-word
+  // matches, so a capped selection keeps the skill the task
+  // actually named (2026-12-16: a research task loaded Diagnose
+  // and Create Image on description words and overflowed context).
+  scored.sort((a, b) {
+    if (a.$1 != b.$1) return b.$1.compareTo(a.$1);
+    final order = a.$2.sortOrder.compareTo(b.$2.sortOrder);
+    return order != 0 ? order : a.$2.name.compareTo(b.$2.name);
   });
-  return selected;
+  return [for (final s in scored) s.$2];
 }
 
-bool _matches(AgentSkill skill, String task) {
+/// 2 = trigger or name match, 1 = description-word match, 0 = none.
+int _matchStrength(AgentSkill skill, String task) {
   for (final trigger in skill.triggers) {
     final t = trigger.trim().toLowerCase();
-    if (t.isNotEmpty && task.contains(t)) return true;
+    if (t.isNotEmpty && task.contains(t)) return 2;
   }
   if (skill.name.toLowerCase().isNotEmpty &&
       task.contains(skill.name.toLowerCase())) {
-    return true;
+    return 2;
   }
-  for (final word in skill.description.toLowerCase().split(RegExp(r'[^a-z0-9]+'))) {
-    if (word.length >= 4 && task.contains(word)) return true;
+  for (final word
+      in skill.description.toLowerCase().split(RegExp(r'[^a-z0-9]+'))) {
+    if (word.length >= 4 && task.contains(word)) return 1;
   }
-  return false;
+  return 0;
 }

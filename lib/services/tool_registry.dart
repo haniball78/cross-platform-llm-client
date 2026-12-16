@@ -48,6 +48,12 @@ enum ToolNeed {
 
   /// The agent-memory toggle is on (remember).
   memory,
+
+  /// Guest set up AND a usable opencode key is saved.
+  opencodeKey,
+
+  /// Guest set up AND a usable Anthropic key is saved.
+  claudeKey,
 }
 
 /// One phone tool: its name, what it does, the exact JSON shape the
@@ -93,6 +99,10 @@ class ToolDefinition {
         ToolNeed.browserVision =>
           availability.browserReady && availability.visionSupported,
         ToolNeed.memory => availability.memoryEnabled,
+        ToolNeed.opencodeKey =>
+          availability.guestReady && availability.opencodeKeyReady,
+        ToolNeed.claudeKey =>
+          availability.guestReady && availability.claudeKeyReady,
       };
 
   /// True when [filter] (one or more words) describes this tool:
@@ -264,9 +274,10 @@ class ToolRegistry {
     ),
     ToolDefinition(
       name: 'guestShell',
-      description: 'runs one command in the guest bash; pipes, '
-          'redirects and && work; the working directory persists '
-          'across calls',
+      description: 'runs one direct shell command in the guest bash; '
+          'pipes, redirects and && work; the working directory '
+          'persists across calls; NOT for coding tasks — writing or '
+          'editing code goes through opencodeRun',
       example: '{"tool":"guestShell","command":"ls -la","timeout":30}',
       requiredArgs: ['command'],
       keywords: ['shell', 'linux', 'command'],
@@ -451,15 +462,15 @@ class ToolRegistry {
     ),
     ToolDefinition(
       name: 'opencodeRun',
-      description: 'runs a coding task with opencode in the Linux guest '
-          '(headless, uses the opencode API key saved in Settings → CLI '
-          'tools; a Groq model runs only when one is picked and a Groq '
-          'key is saved); one instruction per call — pass "timeout" in '
-          'seconds (max 300) for a long task',
+      description: 'THE coding agent: runs a coding task with opencode '
+          'in the Linux guest — use this for writing, editing or '
+          'debugging code and for compute-by-code tasks, never '
+          'guestShell for code; one instruction per call — pass '
+          '"timeout" in seconds (max 300) for a long task',
       example: '{"tool":"opencodeRun","task":"..."}',
       requiredArgs: ['task'],
       keywords: ['opencode', 'code', 'coding', 'cli'],
-      need: ToolNeed.guestReady,
+      need: ToolNeed.opencodeKey,
     ),
     ToolDefinition(
       name: 'claudeRun',
@@ -470,7 +481,7 @@ class ToolRegistry {
       example: '{"tool":"claudeRun","task":"..."}',
       requiredArgs: ['task'],
       keywords: ['claude', 'code', 'coding', 'cli'],
-      need: ToolNeed.guestReady,
+      need: ToolNeed.claudeKey,
     ),
   ];
 

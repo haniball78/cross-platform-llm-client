@@ -946,7 +946,35 @@ class AgentService extends GetxService {
     // above and the policy below are computed before this and are
     // untouched by it; a selected skill that names a tool outside
     // the run's available set changes nothing about that tool.
-    final selectedSkills = selectSkillsForTask(lastUserText, _storedAgentSkills);
+    // Alignment + budget (2026-12-16 chain): a skill loads only
+    // when this run can actually use at least one tool it names
+    // (or it names none) — never instruct the model to call a tool
+    // the bot/bundle policy forbids. And at most two skills, within
+    // a quarter of the context window: four skill blocks overflowed
+    // a 4096 window (4146 tokens) and the run died before any tool.
+    final runToolSet =
+        (allowedToolNames ?? availability.toolNames).toSet();
+    final alignedSkills = [
+      for (final s in selectSkillsForTask(lastUserText, _storedAgentSkills))
+        if (s.allowedTools.isEmpty ||
+            s.allowedTools.any(runToolSet.contains))
+          s
+    ];
+    final ctxForSkills = _localContextSize ?? 4096;
+    final skillCharBudget =
+        (ctxForSkills * AppConstants.contextCharsPerToken ~/ 4)
+            .clamp(3000, 9000);
+    final selectedSkills = <AgentSkill>[];
+    var skillChars = 0;
+    for (final s in alignedSkills) {
+      if (selectedSkills.length >= 2) break;
+      final len = s.promptBlock.length;
+      if (selectedSkills.isNotEmpty && skillChars + len > skillCharBudget) {
+        continue;
+      }
+      selectedSkills.add(s);
+      skillChars += len;
+    }
     // One honest line per run: which skills loaded, so per-task
     // selection is provable from app-log.txt after the fact.
     if (Get.isRegistered<AppLogService>()) {
@@ -1076,6 +1104,11 @@ class AgentService extends GetxService {
     // the streak: the model is still stuck on the same call.
     String? lastExecutedCallJson;
     var consecutiveIdenticalCount = 0;
+    // Idempotent tools (remember/listTools/now) also cap by NAME:
+    // rewording the fact evaded the identical-args guard and looped
+    // (2026-12-16 Qwen). Third consecutive same-name call stops.
+    String? lastExecutedToolName;
+    var consecutiveSameToolCount = 0;
 
     for (var round = 1; round <= maxToolRounds; round++) {
       if (shouldStop?.call() == true) {
@@ -1087,7 +1120,14 @@ class AgentService extends GetxService {
       // Prompt for this round: a plan probe on round 1, the current
       // step's goal in plan mode, the tool result otherwise.
       var prompt = lastUserTurn;
-      if (round == 1 && smartPlanningEnabled.value && plan == null) {
+      if (round == 1 &&
+          smartPlanningEnabled.value &&
+          plan == null &&
+          intent != AgentIntent.chat) {
+        // Plain chat / a fact statement answers directly — probing
+        // for a plan made a weak model invent steps (remember loop,
+        // claudeRun without a key) for "my favorite color is teal"
+        // (2026-12-16). Single tool calls still work free-form.
         prompt = '$lastUserText\n\n$_planProbeInstruction';
       } else if (plan != null) {
         // A step mid-retry keeps the retry prompt built after its
@@ -1709,6 +1749,28 @@ class AgentService extends GetxService {
       // neither counts nor breaks the streak: the model is still
       // stuck on the same call.
       if (!repeated && missing == null) {
+        const idempotentTools = {'remember', 'listTools', 'now'};
+        if (idempotentTools.contains(name)) {
+          consecutiveSameToolCount =
+              name == lastExecutedToolName ? consecutiveSameToolCount + 1 : 1;
+          if (consecutiveSameToolCount > maxIdenticalCallsPerRun) {
+            _recordAgentEvent(AgentEvent(
+              kind: AgentEventKind.error,
+              text: 'Repeated $name '
+                  '$consecutiveSameToolCount times in a row',
+              details: _head(replyText, rawReplyLogMaxChars),
+              tool: name,
+              round: round,
+            ));
+            finalText = 'I kept repeating the same tool call ($name) '
+                'without making progress, so I stopped — please ask '
+                'again in smaller parts.';
+            break;
+          }
+        } else {
+          consecutiveSameToolCount = 0;
+        }
+        lastExecutedToolName = name;
         final callJson = _canonicalCallJson(call);
         consecutiveIdenticalCount = callJson == lastExecutedCallJson
             ? consecutiveIdenticalCount + 1
@@ -2495,6 +2557,16 @@ class AgentService extends GetxService {
     // only the last tool result — not the loop's full message list.
     // The loop keeps its own working list untouched; only what is
     // sent is budgeted.
+    // Hard context fit for the local leg: packet + prompt + reply
+    // reserve must fit the loaded model's window (2026-12-16:
+    // 4146 >= 4096 overflow, then a native crash on a later run).
+    final ctxSize = _localContextSize;
+    final packetBudget = ctxSize == null
+        ? null
+        : ctxSize -
+            maxTokens -
+            (prompt.length / AppConstants.contextCharsPerToken).ceil() -
+            128;
     final packet = ContextBuilder.build(
       systemPrompt: systemPrompt,
       history: history ?? const [],
@@ -2502,6 +2574,8 @@ class AgentService extends GetxService {
       recentTurns: recentTurns ?? AppConstants.contextRecentTurns,
       maxToolResultChars:
           maxToolResultChars ?? AppConstants.contextMaxToolResultChars,
+      maxEstimatedTokens:
+          (packetBudget != null && packetBudget > 256) ? packetBudget : null,
     );
     lastContextEstimateTokens.value = packet.estimatedTokens;
     lastContextTurns.value = packet.turnsKept;
@@ -3300,7 +3374,29 @@ class AgentService extends GetxService {
       // Mode-aware (see [_visionSupported]): the screenshot tool is
       // offered only when the model answering this run can see images.
       visionSupported: _visionSupported(),
+      opencodeKeyReady: _opencodeKeyReady(),
+      claudeKeyReady:
+          _cliKeys(AppConstants.keyAnthropicKey,
+                  AppConstants.keyAnthropicKeyBackups)
+              .isNotEmpty,
     );
+  }
+
+  /// A usable opencode key exists: the opencode key itself, or an
+  /// explicitly picked Groq model with a Groq key (the same
+  /// resolution the opencodeRun call site uses). Presence only —
+  /// the value never leaves Hive here.
+  bool _opencodeKeyReady() {
+    if (_cliKey(AppConstants.keyOpencodeKey).trim().isNotEmpty) {
+      return true;
+    }
+    if (!Get.isRegistered<HiveService>()) return false;
+    final hive = Get.find<HiveService>();
+    final groqModel = hive.getSetting<String>(AppConstants.keyGroqModel);
+    final groqKey = hive.getSetting<String>(AppConstants.keyGroqKey) ?? '';
+    return groqModel != null &&
+        groqModel.trim().isNotEmpty &&
+        groqKey.trim().isNotEmpty;
   }
 
   /// The in-app browser is usable right now — and started on demand
@@ -3955,11 +4051,24 @@ class AgentService extends GetxService {
       case 'guestList':
       case 'guestShare':
       case 'guestWriteDocx':
+        if (!availability.guestReady) {
+          return '$name is not available — the Linux guest is not set '
+              'up yet. Open the Terminal tab to set it up.';
+        }
       case 'opencodeRun':
       case 'claudeRun':
         if (!availability.guestReady) {
           return '$name is not available — the Linux guest is not set '
               'up yet. Open the Terminal tab to set it up.';
+        }
+        final keyReady = name == 'opencodeRun'
+            ? availability.opencodeKeyReady
+            : availability.claudeKeyReady;
+        if (!keyReady) {
+          return '$name is not available — no '
+              '${name == 'opencodeRun' ? 'opencode' : 'Anthropic'} API '
+              'key is saved. Add one in Settings → CLI tools, or '
+              'answer without this tool.';
         }
       case 'guestDownload':
       case 'guestSearch':

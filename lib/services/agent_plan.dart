@@ -237,6 +237,7 @@ class AgentPlan {
     // before.
     if (!_looksLikeJsonPlan(candidate)) return null;
     var repaired = candidate;
+    repaired = _fixCommaSlips(repaired);
     repaired = _removeTrailingCommas(repaired);
     final afterCommas = _decodeAny(repaired);
     if (afterCommas != null) return afterCommas;
@@ -273,6 +274,12 @@ class AgentPlan {
     try {
       final decoded = jsonDecode(jsonText);
       if (decoded is! Map<String, dynamic>) return null;
+      // Wrapped plan: {"plan": {...}} — unwrap one level.
+      final wrapped = decoded['plan'];
+      if (wrapped is Map<String, dynamic> &&
+          !decoded.containsKey('steps')) {
+        return _decodePlan(jsonEncode(wrapped), relaxed: relaxed);
+      }
       // A tool call is never a plan: a top-level "tool" key means
       // the model called a tool, even when the call carries a
       // "steps" array of strings (a confused model echoing plan
@@ -281,13 +288,21 @@ class AgentPlan {
       // and the call would never execute.
       if (decoded.containsKey('tool')) return null;
       String? goal;
-      final rawGoal = decoded['goal'];
+      final rawGoal =
+          decoded['goal'] ?? decoded['objective'] ?? decoded['task'];
       if (rawGoal is String && rawGoal.trim().isNotEmpty) {
         goal = rawGoal.trim();
       } else if (!relaxed) {
         return null;
       }
-      final rawSteps = decoded['steps'];
+      var rawSteps = decoded['steps'] ?? decoded['plan_steps'];
+      // Steps as an object: {"1": "...", "2": {...}} — order by key.
+      if (rawSteps is Map) {
+        final keys = rawSteps.keys.map((k) => '$k').toList()
+          ..sort((a, b) =>
+              (int.tryParse(a) ?? 0).compareTo(int.tryParse(b) ?? 0));
+        rawSteps = [for (final k in keys) rawSteps[k]];
+      }
       if (rawSteps is! List || rawSteps.isEmpty) return null;
       final steps = <AgentPlanStep>[];
       for (final raw in rawSteps) {
@@ -303,14 +318,19 @@ class AgentPlan {
           continue;
         }
         if (raw is! Map) return null;
-        final title = raw['title'];
+        final title = raw['title'] ??
+            raw['step'] ??
+            raw['action'] ??
+            raw['description'] ??
+            raw['text'] ??
+            raw['name'];
         if (title is! String || title.trim().isEmpty) return null;
         var stepText = title.trim();
         if (stepText.length > maxStepChars) {
           stepText = '${stepText.substring(0, maxStepChars)}…';
         }
-        final doneWhen = raw['doneWhen'];
-        final toolHint = raw['toolHint'];
+        final doneWhen = raw['doneWhen'] ?? raw['done_when'];
+        final toolHint = raw['toolHint'] ?? raw['tool'] ?? raw['tool_hint'];
         steps.add(AgentPlanStep(
           stepText,
           doneWhen: doneWhen is String && doneWhen.trim().isNotEmpty
@@ -419,6 +439,21 @@ class AgentPlan {
             ? part
             : part.replaceAllMapped(
                 RegExp(r',\s*([}\]])'), (m) => m[1]!),
+      );
+
+  /// Repair (a2): comma slips weak models make — doubled commas,
+  /// a comma right after `[` or `{`, and a missing comma between
+  /// two step objects (`}{`). String-aware via [_mapJsonParts]:
+  /// commas inside a title are never touched.
+  static String _fixCommaSlips(String text) => _mapJsonParts(
+        text,
+        (part, isString, _) => isString
+            ? part
+            : part
+                .replaceAll(RegExp(r',\s*,'), ',')
+                .replaceAllMapped(
+                    RegExp(r'([\[{])\s*,'), (m) => m[1]!)
+                .replaceAll(RegExp(r'}\s*{'), '},{'),
       );
 
   /// Repair (b): converts single-quoted strings to double-quoted
