@@ -13,6 +13,8 @@ import '../controllers/server_controller.dart';
 /// running state as observables for Settings.
 class OverlayService extends GetxService with WidgetsBindingObserver {
   static const _channel = MethodChannel('com.orailnoor.privatelm/overlay');
+  static const _agentChannel =
+      MethodChannel('com.orailnoor.privatelm/agent');
 
   @override
   void onInit() {
@@ -41,8 +43,19 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
   /// Whether the floating bubble is on screen right now.
   final isBubbleRunning = false.obs;
 
-  /// Reads both flags from the platform. Safe to call when the channel
+  /// MindLoca's accessibility service is switched on in system
+  /// Settings (the user's one manual enable).
+  final accessibilityEnabled = false.obs;
+
+  /// The accessibility service is actually bound right now. Samsung
+  /// battery saving can kill the bound service while the setting
+  /// stays on — enabled-but-not-bound is its own honest state.
+  final accessibilityBound = false.obs;
+
+  /// Reads the flags from the platform. Safe to call when the channel
   /// has no handler (e.g. web): everything defaults to false.
+  /// Runs on resume (see [didChangeAppLifecycleState]), so coming
+  /// back from system Settings shows the new state at once.
   Future<bool> refreshStatus() async {
     try {
       canDrawOverlays.value =
@@ -52,6 +65,15 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
     } catch (_) {
       canDrawOverlays.value = false;
       isBubbleRunning.value = false;
+    }
+    try {
+      final state = await _agentChannel
+          .invokeMethod<Map<Object?, Object?>>('agentAccessibilityState');
+      accessibilityEnabled.value = state?['enabled'] == true;
+      accessibilityBound.value = state?['bound'] == true;
+    } catch (_) {
+      accessibilityEnabled.value = false;
+      accessibilityBound.value = false;
     }
     return canDrawOverlays.value;
   }

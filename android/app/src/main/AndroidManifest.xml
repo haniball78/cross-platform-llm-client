@@ -21,6 +21,17 @@
     <!-- Wi-Fi address shown in the wireless debugging section -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Phone agent: set an alarm through the clock app -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+
+    <!-- Phone agent openApp: see launcher apps so one can be opened
+         by name. Scoped to MAIN/LAUNCHER — not QUERY_ALL_PACKAGES. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:label="MindLoca"

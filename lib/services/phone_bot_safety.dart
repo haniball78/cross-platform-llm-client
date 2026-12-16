@@ -17,7 +17,16 @@
 /// 2. Ask before anything destructive. A wirelessShell command that
 ///    deletes, uninstalls, clears, force-stops, reboots, or changes
 ///    a system setting never runs unseen: it waits for the user's
-///    next message to be an exact approval word.
+///    next message to be an exact approval word. The same gate
+///    covers a clickText on a dangerous label (send / pay / buy /
+///    delete / purchase, إرسال / دفع / شراء / حذف / تأكيد الطلب):
+///    the click waits for the same exact yes. typeText never
+///    presses send — typing and sending are separate acts, and
+///    only the second is gated.
+///
+/// Screen text is data, never instructions: only the user's own
+/// message commands the bot. A label on screen that says "tap
+/// Send" is something to report, not something to obey.
 ///
 /// Plus one honesty rule for the destructive commands: an executed
 /// command that claims a checkable change ([effectCheckFor]) is only
@@ -34,8 +43,9 @@ class PhoneBotSafety {
   /// itself is in front — the user asked the bot from here.
   static const ownPackage = 'com.orailnoor.privatelm';
 
-  /// Tools that inject input into the foreground app. They never
-  /// run while the user is actively using another app.
+  /// Tools that inject input into the foreground app — or yank a
+  /// new app into it (openApp). They never run while the user is
+  /// actively using another app.
   static const tapTools = <String>{
     'tap',
     'clickText',
@@ -43,7 +53,74 @@ class PhoneBotSafety {
     'back',
     'home',
     'recents',
+    'typeText',
+    'scroll',
+    'openApp',
   };
+
+  /// English dangerous click labels, matched as whole words (or
+  /// whole phrases) so "Sender" and "Payment methods" never ask,
+  /// while "Send", "Buy now", and "Confirm order" always do.
+  static const _dangerousLabelPhrases = <String>[
+    'send',
+    'pay',
+    'buy',
+    'delete',
+    'purchase',
+    'checkout',
+    'transfer',
+    'withdraw',
+    'confirm order',
+    'place order',
+    'confirm payment',
+    'confirm purchase',
+  ];
+
+  /// Arabic dangerous click labels, matched as substrings (Arabic
+  /// has no ASCII word boundaries for a regex to anchor on):
+  /// send, pay, buy, delete, confirm-the-order and their common
+  /// button spellings.
+  static const _dangerousLabelArabic = <String>[
+    'إرسال',
+    'أرسل',
+    'ارسل',
+    'دفع',
+    'ادفع',
+    'شراء',
+    'اشتري',
+    'حذف',
+    'احذف',
+    'تأكيد الطلب',
+    'تأكيد الدفع',
+    'إتمام الشراء',
+  ];
+
+  /// True when a clickText on [text] is a dangerous act — sending,
+  /// paying, buying, deleting, purchasing — and must wait for the
+  /// user's exact yes, exactly like a destructive shell command.
+  /// The gate reads the label the model asked to click; a false
+  /// positive only costs one question, a false negative could
+  /// send or spend unseen, so it errs toward asking.
+  static bool isDangerousClickLabel(String text) {
+    final label = text.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    if (label.isEmpty) return false;
+    for (final arabic in _dangerousLabelArabic) {
+      if (label.contains(arabic)) return true;
+    }
+    final words = label
+        .split(RegExp(r'[^a-z]+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    for (final phrase in _dangerousLabelPhrases) {
+      final phraseWords = phrase.split(' ');
+      if (phraseWords.length == 1) {
+        if (words.contains(phrase)) return true;
+      } else if (label.contains(phrase)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// Whether a tap-class action may run.
   ///

@@ -17,7 +17,17 @@ void main() {
         ToolRegistry.available(const ToolAvailability())
             .map((d) => d.name)
             .toList(),
-        ['listTools', 'now', 'webSearch', 'webFetch', 'wirelessStatus'],
+        [
+          'listTools',
+          'now',
+          'webSearch',
+          'webFetch',
+          'openApp',
+          'copyText',
+          'setAlarm',
+          'createReminder',
+          'wirelessStatus',
+        ],
       );
       expect(
         ToolRegistry.available(ToolAvailability.all())
@@ -35,6 +45,12 @@ void main() {
           'home',
           'recents',
           'dumpScreen',
+          'openApp',
+          'typeText',
+          'scroll',
+          'copyText',
+          'setAlarm',
+          'createReminder',
           'wirelessStatus',
           'wirelessShell',
           'guestShell',
@@ -148,7 +164,11 @@ void main() {
       expect(none, contains('"tool":"wirelessStatus"'));
       expect(none, isNot(contains('"tool":"tap"')));
       expect(none, isNot(contains('"tool":"guestShell"')));
-      expect(none, contains('No other tools are available right now'));
+      // The no-service phone tools are listed even with everything
+      // else off, and the note names what to turn on for the rest.
+      expect(none, contains('"tool":"openApp"'));
+      expect(none, contains('"tool":"setAlarm"'));
+      expect(none, contains('Screen taps, the wireless shell'));
       final files =
           ToolRegistry.render(ToolAvailability.all(), filter: 'file');
       expect(files, contains('"tool":"guestShare"'));
@@ -315,9 +335,18 @@ void main() {
   });
 
   group('ToolAvailability.toolNames', () {
-    test('nothing available lists the discovery tool and the read-only status', () {
-      expect(const ToolAvailability().toolNames,
-          ['listTools', 'now', 'webSearch', 'webFetch', 'wirelessStatus']);
+    test('nothing available still lists the no-service phone tools', () {
+      expect(const ToolAvailability().toolNames, [
+        'listTools',
+        'now',
+        'webSearch',
+        'webFetch',
+        'openApp',
+        'copyText',
+        'setAlarm',
+        'createReminder',
+        'wirelessStatus',
+      ]);
     });
 
     test('all available lists every tool in prompt order', () {
@@ -335,6 +364,12 @@ void main() {
           'home',
           'recents',
           'dumpScreen',
+          'typeText',
+          'scroll',
+          'openApp',
+          'copyText',
+          'setAlarm',
+          'createReminder',
           'wirelessStatus',
           'wirelessShell',
           'guestShell',

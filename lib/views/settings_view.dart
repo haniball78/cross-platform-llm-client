@@ -1716,7 +1716,22 @@ class SettingsView extends GetView<SettingsController> {
       AppRow(
         icon: Icons.accessibility_new_rounded,
         title: 'Accessibility',
-        subtitle: 'Enable MindLoca in system Accessibility settings',
+        subtitle: overlay.accessibilityBound.value
+            ? 'On and running — the phone agent can read and tap '
+                'the screen'
+            : overlay.accessibilityEnabled.value
+                ? 'Enabled in Settings but not running — Samsung may '
+                    'have stopped it; tap to check, or toggle it off '
+                    'and on'
+                : 'Off — tap to enable MindLoca in system '
+                    'Accessibility settings',
+        trailing: Text(
+            overlay.accessibilityBound.value
+                ? 'On'
+                : overlay.accessibilityEnabled.value
+                    ? 'Not running'
+                    : 'Off',
+            style: t.caption.copyWith(fontSize: 14)),
         chevron: true,
         onTap: () => overlay.openAccessibilitySettings(),
       ),

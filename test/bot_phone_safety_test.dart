@@ -164,7 +164,8 @@ void main() {
         availability: ToolAvailability.all(),
       );
 
-      expect(result, 'tapped (120.0, 300.0)');
+      expect(result, contains('tapped (120.0, 300.0)'));
+      expect(result, contains('Verify: foreground'));
       expect(tapCalls, 1);
     });
 
@@ -178,7 +179,8 @@ void main() {
         availability: ToolAvailability.all(),
       );
 
-      expect(result, 'clicked "Settings"');
+      expect(result, contains('clicked "Settings"'));
+      expect(result, contains('Verify: foreground'));
       expect(tapCalls, 1);
     });
 
@@ -208,13 +210,14 @@ void main() {
         {'tool': 'tap', 'x': 120, 'y': 300},
         availability: ToolAvailability.all(),
       );
-      expect(first, 'tapped (120.0, 300.0)');
+      expect(first, contains('tapped (120.0, 300.0)'));
 
       final second = await agent.executeTool(
         {'tool': 'tap', 'x': 200, 'y': 400},
         availability: ToolAvailability.all(),
       );
-      expect(second, 'tapped (200.0, 400.0)');
+      expect(second, contains('tapped (200.0, 400.0)'));
+      expect(second, contains('com.sec.android.app.camera'));
       expect(tapCalls, 2);
     });
   });

@@ -143,4 +143,69 @@ void main() {
       }
     });
   });
+
+  group('tapTools — input injection waits for an idle phone', () {
+    test('typeText, scroll and openApp are tap-class', () {
+      for (final tool in ['typeText', 'scroll', 'openApp']) {
+        expect(PhoneBotSafety.tapTools, contains(tool), reason: tool);
+      }
+      // No-service one-shots do not inject input or yank an app
+      // into the foreground: they are not tap-class.
+      for (final tool in ['copyText', 'setAlarm', 'createReminder']) {
+        expect(PhoneBotSafety.tapTools, isNot(contains(tool)),
+            reason: tool);
+      }
+    });
+  });
+
+  group('isDangerousClickLabel — send/pay/buy/delete ask first', () {
+    test('English dangerous labels ask', () {
+      for (final label in [
+        'Send',
+        'Send message',
+        'Pay',
+        'Pay now',
+        'Buy',
+        'Buy now',
+        'Delete',
+        'Delete account',
+        'Purchase',
+        'Confirm order',
+        'Place order',
+        'Checkout',
+      ]) {
+        expect(PhoneBotSafety.isDangerousClickLabel(label), isTrue,
+            reason: label);
+      }
+    });
+
+    test('Arabic dangerous labels ask', () {
+      for (final label in [
+        'إرسال',
+        'أرسل',
+        'دفع',
+        'شراء',
+        'حذف',
+        'تأكيد الطلب',
+      ]) {
+        expect(PhoneBotSafety.isDangerousClickLabel(label), isTrue,
+            reason: label);
+      }
+    });
+
+    test('ordinary labels do not ask', () {
+      for (final label in [
+        'Settings',
+        'Sender',
+        'Payment methods',
+        'Search',
+        'Back',
+        'الرسائل',
+        '',
+      ]) {
+        expect(PhoneBotSafety.isDangerousClickLabel(label), isFalse,
+            reason: label);
+      }
+    });
+  });
 }

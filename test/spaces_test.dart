@@ -87,6 +87,12 @@ void main() {
         'home',
         'recents',
         'dumpScreen',
+        'openApp',
+        'typeText',
+        'scroll',
+        'copyText',
+        'setAlarm',
+        'createReminder',
         'wirelessStatus',
         'wirelessShell',
       ]) {

@@ -38,6 +38,7 @@ import 'guest_tools.dart';
 import 'hive_service.dart';
 import 'inference_service.dart';
 import 'phone_bot_safety.dart';
+import 'screen_snapshot.dart';
 import 'skill_selector.dart';
 import 'tool_availability.dart';
 import 'tool_registry.dart';
@@ -4035,6 +4036,8 @@ class AgentService extends GetxService {
       case 'home':
       case 'recents':
       case 'dumpScreen':
+      case 'typeText':
+      case 'scroll':
         if (!availability.accessibility) {
           return 'Accessibility service is not enabled. Enable '
               'MindLoca in Settings → Accessibility first.';
@@ -4231,17 +4234,34 @@ class AgentService extends GetxService {
     // reboots, or changes a setting never runs unseen. The first
     // time it is asked, it is stored and the model is told to ask
     // the user; the user's next message answers it (an exact
-    // approval word runs it, anything else cancels it).
-    if (name == 'wirelessShell' &&
-        !approvedDestructive &&
+    // approval word runs it, anything else cancels it). Phone
+    // agent: the same gate covers a clickText on a dangerous label
+    // (send/pay/buy/delete/purchase, إرسال/دفع/شراء/حذف/تأكيد
+    // الطلب) — typing a message is free, sending it is not. The
+    // foreground package is stored with the click so the approved
+    // re-run can return to that app first (the yes is given from
+    // MindLoca, where the button is not on screen).
+    final destructiveShell = name == 'wirelessShell' &&
         PhoneBotSafety.isDestructiveShellCommand(
-            '${call['command'] ?? ''}')) {
+            '${call['command'] ?? ''}');
+    final dangerousClick = name == 'clickText' &&
+        PhoneBotSafety.isDangerousClickLabel('${call['text'] ?? ''}');
+    if (!approvedDestructive && (destructiveShell || dangerousClick)) {
       _pendingDestructiveCall = Map<String, dynamic>.from(call);
+      if (dangerousClick) {
+        final fg = await _foregroundPackage();
+        if (fg?.packageName != null) {
+          _pendingDestructiveCall!['_foregroundPackage'] = fg!.packageName;
+        }
+      }
       // Durable BEFORE the question goes out: a restart between the
       // question and the user's yes must not lose the call.
       await _persistPendingDestructive(_pendingDestructiveCall);
+      final what = destructiveShell
+          ? '`${call['command']}`'
+          : 'clicking "${call['text']}"';
       return '${PhoneBotSafety.pendingConfirmationPrefix}: '
-          '`${call['command']}`. Tell the user '
+          '$what. Tell the user '
           'what it would do and ask them to confirm. Do not run it '
           'again until they say yes.';
     }
@@ -4279,10 +4299,10 @@ class AgentService extends GetxService {
           }
           final ok = await _callBool('agentTap', {'x': x, 'y': y});
           if (!ok) return 'tap failed';
-          // The tap may have opened another app: record the screen
-          // it landed on, so the next tap this run is allowed there.
-          await _notePhoneForeground();
-          return 'tapped ($x, $y)';
+          // Verify-after-action: record the screen it landed on
+          // (so the next tap this run is allowed there) and report
+          // what is actually in front now.
+          return _verifyAfterAction('tapped ($x, $y)');
         case 'swipe':
           final x1 = (call['x1'] as num?)?.toDouble();
           final y1 = (call['y1'] as num?)?.toDouble();
@@ -4307,8 +4327,7 @@ class AgentService extends GetxService {
           }
           final ok = await _callBool('agentClickText', {'text': text});
           if (!ok) return 'nothing matching "$text" found';
-          await _notePhoneForeground();
-          return 'clicked "$text"';
+          return _verifyAfterAction('clicked "$text"');
         case 'back':
           if (!await _callBool('agentBack')) return 'back failed';
           await _notePhoneForeground();
@@ -4327,6 +4346,97 @@ class AgentService extends GetxService {
             return 'Screen is empty or the accessibility service cannot read it.';
           }
           return 'Screen:\n$dump';
+        case 'openApp':
+          final query = '${call['query'] ?? ''}'.trim();
+          if (query.isEmpty) {
+            return 'openApp failed: query is required — the app name '
+                'or package, e.g. "WhatsApp"';
+          }
+          final launched = await _callString(
+              'agentOpenApp', {'query': query});
+          if (launched.isEmpty) {
+            return 'openApp failed: no app matching "$query" found';
+          }
+          return _verifyAfterAction('opened $launched',
+              settle: const Duration(milliseconds: 900));
+        case 'typeText':
+          final text = '${call['text'] ?? ''}';
+          if (text.isEmpty) return 'typeText failed: text is required';
+          final ok = await _callBool('agentTypeText', {'text': text});
+          if (!ok) {
+            return 'typeText failed: no editable field is focused — '
+                'clickText or tap the field first, then type';
+          }
+          return _verifyAfterAction(
+              'typed ${text.length} characters (not sent)');
+        case 'scroll':
+          final direction =
+              '${call['direction'] ?? ''}'.trim().toLowerCase();
+          // Content direction: "down" shows more below, so the
+          // finger swipes up. Coordinates are generic dp around the
+          // middle of a phone screen.
+          final swipe = switch (direction) {
+            'down' => (200.0, 650.0, 200.0, 250.0),
+            'up' => (200.0, 250.0, 200.0, 650.0),
+            'left' => (320.0, 450.0, 80.0, 450.0),
+            'right' => (80.0, 450.0, 320.0, 450.0),
+            _ => null,
+          };
+          if (swipe == null) {
+            return 'scroll failed: direction must be down, up, left, '
+                'or right';
+          }
+          final ok = await _callBool('agentSwipe', {
+            'x1': swipe.$1,
+            'y1': swipe.$2,
+            'x2': swipe.$3,
+            'y2': swipe.$4,
+          });
+          if (!ok) return 'scroll failed';
+          return _verifyAfterAction('scrolled $direction');
+        case 'copyText':
+          final text = '${call['text'] ?? ''}';
+          if (text.isEmpty) return 'copyText failed: text is required';
+          final ok = await _callBool('agentCopyText', {'text': text});
+          return ok
+              ? 'copied ${text.length} characters to the clipboard'
+              : 'copyText failed';
+        case 'setAlarm':
+          final hour = (call['hour'] as num?)?.toInt();
+          final minute = (call['minute'] as num?)?.toInt();
+          if (hour == null || minute == null) {
+            return 'setAlarm failed: hour (0-23) and minute (0-59) '
+                'are required';
+          }
+          if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            return 'setAlarm failed: hour must be 0-23 and minute '
+                '0-59, got $hour:$minute';
+          }
+          final label = '${call['label'] ?? ''}'.trim();
+          final ok = await _callBool('agentSetAlarm',
+              {'hour': hour, 'minute': minute, 'label': label});
+          final time =
+              '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
+          return ok
+              ? 'alarm set for $time${label.isEmpty ? '' : ' ($label)'}'
+              : 'setAlarm failed: no clock app accepted the alarm';
+        case 'createReminder':
+          final title = '${call['title'] ?? ''}'.trim();
+          final epochMillis = (call['epochMillis'] as num?)?.toInt();
+          if (title.isEmpty || epochMillis == null || epochMillis <= 0) {
+            return 'createReminder failed: title and epochMillis '
+                '(start time in milliseconds since epoch — call now '
+                'first) are required';
+          }
+          final ok = await _callBool('agentCreateReminder',
+              {'title': title, 'epochMillis': epochMillis});
+          if (!ok) {
+            return 'createReminder failed: no calendar app accepted '
+                'the reminder';
+          }
+          final when = DateTime.fromMillisecondsSinceEpoch(epochMillis);
+          return 'calendar editor opened for "$title" at $when — '
+              'the user reviews and saves it there';
         case 'wirelessStatus':
           return await wirelessStatus();
         case 'wirelessShell':
@@ -6627,6 +6737,37 @@ class AgentService extends GetxService {
     }
   }
 
+  /// Verify-after-action: after a tap-class action, wait a beat for
+  /// the screen to settle, record the foreground package (the next
+  /// tap this run is allowed there), and append a compact check —
+  /// foreground package plus the top screen labels — so the loop
+  /// verifies each step landed instead of trusting the gesture.
+  /// An unreadable screen is said plainly, never invented.
+  Future<String> _verifyAfterAction(
+    String result, {
+    Duration settle = const Duration(milliseconds: 600),
+  }) async {
+    await Future<void>.delayed(settle);
+    final fg = await _foregroundPackage();
+    if (fg?.packageName != null) {
+      _phoneBotLastSeenPackage = fg!.packageName;
+    }
+    var dump = '';
+    try {
+      dump = await _dumpScreen();
+    } catch (_) {
+      dump = '';
+    }
+    final labels = ScreenSnapshot.topLabels(dump);
+    final where = fg?.packageName ?? 'unknown app';
+    if (labels.isEmpty) {
+      return '$result\nVerify: foreground $where; screen unreadable '
+          '— call dumpScreen to check before claiming done.';
+    }
+    return '$result\nVerify: foreground $where; screen shows: '
+        '${labels.join(' | ')}';
+  }
+
   /// Whether a destructive command is waiting for the user's yes.
   bool get hasPendingDestructive => _pendingDestructiveCall != null;
 
@@ -6657,8 +6798,11 @@ class AgentService extends GetxService {
       await hive.setSetting(
         AppConstants.keyPendingDestructiveCall,
         jsonEncode({
-          'tool': 'wirelessShell',
-          'command': '${call['command'] ?? ''}',
+          'tool': '${call['tool'] ?? 'wirelessShell'}',
+          if (call['command'] != null) 'command': '${call['command']}',
+          if (call['text'] != null) 'text': '${call['text']}',
+          if (call['_foregroundPackage'] != null)
+            '_foregroundPackage': '${call['_foregroundPackage']}',
           if (_activeRunSessionId != null)
             'sessionId': _activeRunSessionId,
           'createdAt': DateTime.now().toIso8601String(),
@@ -6679,8 +6823,14 @@ class AgentService extends GetxService {
     if (raw == null || raw.isEmpty) return;
     try {
       final decoded = jsonDecode(raw);
+      final tool = decoded is Map ? '${decoded['tool'] ?? ''}' : '';
       final command = decoded is Map
           ? '${decoded['command'] ?? ''}'.trim()
+          : '';
+      final text =
+          decoded is Map ? '${decoded['text'] ?? ''}'.trim() : '';
+      final foregroundPackage = decoded is Map
+          ? '${decoded['_foregroundPackage'] ?? ''}'.trim()
           : '';
       final createdAt = decoded is Map
           ? DateTime.tryParse('${decoded['createdAt'] ?? ''}')
@@ -6688,19 +6838,30 @@ class AgentService extends GetxService {
       final expired = createdAt == null ||
           DateTime.now().difference(createdAt) >
               pendingDestructiveMaxAge;
-      if (command.isEmpty || expired) {
+      // Only a call the gate would still stop is restored — a
+      // stored record that no longer reads as destructive or
+      // dangerous is dropped, never run on a later yes.
+      final restorable = !expired &&
+          ((tool == 'wirelessShell' &&
+                  PhoneBotSafety.isDestructiveShellCommand(command)) ||
+              (tool == 'clickText' &&
+                  PhoneBotSafety.isDangerousClickLabel(text)));
+      if (!restorable) {
         unawaited(
             hive.deleteSetting(AppConstants.keyPendingDestructiveCall));
         return;
       }
       _pendingDestructiveCall = {
-        'tool': 'wirelessShell',
-        'command': command,
+        'tool': tool,
+        if (tool == 'wirelessShell') 'command': command,
+        if (tool == 'clickText') 'text': text,
+        if (foregroundPackage.isNotEmpty)
+          '_foregroundPackage': foregroundPackage,
       };
       if (Get.isRegistered<AppLogService>()) {
         Get.find<AppLogService>().info(
             'Pending destructive call restored after restart: '
-            '${_short(command)}');
+            '${_short(tool == 'clickText' ? text : command)}');
       }
     } catch (_) {
       // Unreadable record: drop it rather than restore a mystery.
@@ -6730,10 +6891,29 @@ class AgentService extends GetxService {
     // must never re-offer a command that already started.
     await _persistPendingDestructive(null);
     if (call == null) return null;
+    final name = '${call['tool'] ?? 'wirelessShell'}';
+    // An approved dangerous click: the yes was given from MindLoca,
+    // so return to the app the button lives in first, and record
+    // it as the screen the bot opened so the idle gate lets the
+    // click land there — and only there.
+    if (name == 'clickText') {
+      final target = '${call['_foregroundPackage'] ?? ''}'.trim();
+      if (target.isNotEmpty && target != PhoneBotSafety.ownPackage) {
+        final launched =
+            await _callString('agentOpenApp', {'query': target});
+        if (launched.isEmpty) {
+          return 'I did not click "${call['text']}": I could not '
+              'return to $target. Open it yourself and ask again.';
+        }
+        _phoneBotLastSeenPackage = launched;
+        await Future<void>.delayed(
+            const Duration(milliseconds: 900));
+      }
+    }
     return _executeToolTimed(
       call,
       availability: await toolAvailability(),
-      name: 'wirelessShell',
+      name: name,
       approvedDestructive: true,
     );
   }

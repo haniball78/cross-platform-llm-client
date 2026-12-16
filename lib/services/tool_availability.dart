@@ -12,7 +12,9 @@
 /// running anything (defense in depth).
 class ToolAvailability {
   /// The accessibility service is enabled (tap / clickText / swipe /
-  /// back / home / recents / dumpScreen).
+  /// back / home / recents / dumpScreen / typeText / scroll).
+  /// openApp / copyText / setAlarm / createReminder need no service
+  /// and are always on.
   final bool accessibility;
 
   /// The phone is paired for wireless debugging (wirelessShell).
@@ -95,10 +97,6 @@ class ToolAvailability {
         claudeKeyReady: true,
       );
 
-  /// True when at least one action tool is available (wirelessStatus
-  /// is always listed, so it does not count here).
-  bool get anyActionTool => accessibility || wirelessPaired || guestReady;
-
   /// The tool names the model may call, in prompt order. Used for the
   /// "Unknown tool" message so it never names a hidden tool.
   /// `listTools` is always first and `now` (read-only clock) is always
@@ -117,8 +115,12 @@ class ToolAvailability {
         'home',
         'recents',
         'dumpScreen',
+        'typeText',
+        'scroll',
       ]);
     }
+    // No accessibility service needed: intents and clipboard.
+    names.addAll(['openApp', 'copyText', 'setAlarm', 'createReminder']);
     names.add('wirelessStatus');
     if (wirelessPaired) names.add('wirelessShell');
     if (guestReady) {

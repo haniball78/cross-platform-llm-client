@@ -343,36 +343,49 @@ class MainActivity : FlutterActivity() {
             // which only exists while the service is bound). The agent
             // only learns about the tap/click tools when this is true.
             if (call.method == "agentAccessibilityEnabled") {
-                val enabled = try {
-                    Settings.Secure.getInt(
-                        contentResolver,
-                        Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
-                } catch (_: Exception) {
-                    false
-                }
-                val services = try {
-                    Settings.Secure.getString(
-                        contentResolver,
-                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-                        .orEmpty()
-                } catch (_: Exception) {
-                    ""
-                }
-                // The system stores the service as the flattened
-                // ComponentName form "pkg/pkg.Class" — the shorthand
-                // "pkg/.Class" never equals it, so comparing against
-                // the shorthand alone always read false (live proof
-                // 2026-12-07, test #18: the service was enabled and
-                // bound, yet the agent never saw its tools). Accept
-                // both forms so the check survives either spelling.
-                val oursFlattened =
-                    "com.orailnoor.privatelm/com.orailnoor.privatelm.PrivateLmAccessibilityService"
-                val oursShort =
-                    "com.orailnoor.privatelm/.PrivateLmAccessibilityService"
+                result.success(accessibilityEnabledInSettings())
+                return@setMethodCallHandler
+            }
+            // Enabled in Settings vs actually bound right now: Samsung
+            // can kill the bound service while the setting stays on,
+            // and the honest Settings row must say which state it is.
+            if (call.method == "agentAccessibilityState") {
+                result.success(mapOf(
+                    "enabled" to accessibilityEnabledInSettings(),
+                    "bound" to (PrivateLmAccessibilityService.instance != null),
+                ))
+                return@setMethodCallHandler
+            }
+            // Phone-agent actions that never needed accessibility:
+            // they run even while the service is unbound, so they sit
+            // before the service-null gate below.
+            if (call.method == "agentOpenApp") {
+                val query = call.argument<String>("query").orEmpty()
                 result.success(
-                    enabled && services.split(":").any {
-                        it == oursFlattened || it == oursShort
-                    })
+                    PrivateLmAccessibilityService.openApp(this, query))
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentCopyText") {
+                val text = call.argument<String>("text").orEmpty()
+                result.success(
+                    PrivateLmAccessibilityService.copyText(this, text))
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentSetAlarm") {
+                val hour = (call.argument<Any>("hour") as? Number)?.toInt() ?: -1
+                val minute =
+                    (call.argument<Any>("minute") as? Number)?.toInt() ?: -1
+                val label = call.argument<String>("label").orEmpty()
+                result.success(PrivateLmAccessibilityService.setAlarm(
+                    this, hour, minute, label))
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentCreateReminder") {
+                val title = call.argument<String>("title").orEmpty()
+                val epochMillis =
+                    (call.argument<Any>("epochMillis") as? Number)?.toLong() ?: 0L
+                result.success(PrivateLmAccessibilityService.createReminder(
+                    this, title, epochMillis))
                 return@setMethodCallHandler
             }
             // Linux guest: setup and agent tools. No accessibility needed.
@@ -508,6 +521,11 @@ class MainActivity : FlutterActivity() {
                         val text = call.argument<String>("text").orEmpty()
                         result.success(if (text.isEmpty()) false else service.clickText(text))
                     }
+                    "agentTypeText" -> {
+                        val text = call.argument<String>("text").orEmpty()
+                        result.success(
+                            if (text.isEmpty()) false else service.typeText(text))
+                    }
                     "agentDumpScreen" -> result.success(service.dumpScreen())
                     "agentForegroundPackage" -> {
                         // Phone Bot safety: which app is in front, and
@@ -587,6 +605,43 @@ class MainActivity : FlutterActivity() {
             intent, PackageManager.MATCH_DEFAULT_ONLY
         )
         return resolve?.activityInfo?.packageName
+    }
+
+    /**
+     * Whether our accessibility service is switched on in system
+     * Settings — distinct from bound (the live instance), which
+     * Samsung battery saving can kill while the setting stays on.
+     */
+    private fun accessibilityEnabledInSettings(): Boolean {
+        val enabled = try {
+            Settings.Secure.getInt(
+                contentResolver,
+                Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
+        } catch (_: Exception) {
+            false
+        }
+        val services = try {
+            Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                .orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        // The system stores the service as the flattened
+        // ComponentName form "pkg/pkg.Class" — the shorthand
+        // "pkg/.Class" never equals it, so comparing against
+        // the shorthand alone always read false (live proof
+        // 2026-12-07, test #18: the service was enabled and
+        // bound, yet the agent never saw its tools). Accept
+        // both forms so the check survives either spelling.
+        val oursFlattened =
+            "com.orailnoor.privatelm/com.orailnoor.privatelm.PrivateLmAccessibilityService"
+        val oursShort =
+            "com.orailnoor.privatelm/.PrivateLmAccessibilityService"
+        return enabled && services.split(":").any {
+            it == oursFlattened || it == oursShort
+        }
     }
 
     private fun updatesDir(): File =
