@@ -4450,65 +4450,9 @@ class AgentService extends GetxService {
               'while the app is in the background; see Settings → '
               'Background tasks.';
         case 'opencodeRun':
-          // t28g — which provider opencode runs with, from what is
-          // actually saved. The RAW stored groq_model value (null
-          // when the user never picked one: the code default is NOT
-          // an explicit configuration) plus the saved Groq key
-          // decide it — see CliTools.resolveOpencodeRun. Default is
-          // opencode's own model with the opencode key; a Groq run
-          // needs an explicitly configured Groq model AND a Groq
-          // key, so the opencode key is never sent to Groq (the
-          // t28f 401). The model is always named explicitly: with
-          // no --model, opencode hangs in startup after its `init`
-          // line (t28, 4/4 agent runs stuck, 120s timeout).
-          final hive = Get.isRegistered<HiveService>()
-              ? Get.find<HiveService>()
-              : null;
-          final storedGroqModel =
-              hive?.getSetting<String>(AppConstants.keyGroqModel);
-          final groqKey =
-              hive?.getSetting<String>(AppConstants.keyGroqKey) ?? '';
-          final target = CliTools.resolveOpencodeRun(
-            groqModel: storedGroqModel,
-            hasGroqKey: groqKey.trim().isNotEmpty,
-          );
-          // Extra providers' keys, plus the Groq key on an opencode
-          // run so opencode still sees Groq too (on a Groq run it
-          // is the primary key instead — never passed twice).
-          final extraEnv = Map<String, String>.of(_opencodeExtraEnv());
-          if (target.envVar != CliTools.groqEnvVar &&
-              groqKey.trim().isNotEmpty) {
-            extraEnv[CliTools.groqEnvVar] = groqKey.trim();
-          }
-          if (target.envVar == CliTools.groqEnvVar) {
-            return await _runCliTool(
-              tool: 'opencodeRun',
-              binary: CliTools.opencodeBinary,
-              hiveKey: AppConstants.keyGroqKey,
-              backupHiveKey: AppConstants.keyGroqKeyBackups,
-              keyLabel: 'Groq API key',
-              task: '${call['task'] ?? ''}',
-              timeout: (call['timeout'] as num?)?.toInt(),
-              buildCommand: (task, key) =>
-                  CliTools.buildOpencodeCommand(task, key,
-                      extraEnv: extraEnv,
-                      envVar: CliTools.groqEnvVar,
-                      model: target.model),
-            );
-          }
-          return await _runCliTool(
-            tool: 'opencodeRun',
-            binary: CliTools.opencodeBinary,
-            hiveKey: AppConstants.keyOpencodeKey,
-            backupHiveKey: null,
-            keyLabel: 'opencode API key',
+          return await _runOpencode(
             task: '${call['task'] ?? ''}',
             timeout: (call['timeout'] as num?)?.toInt(),
-            buildCommand: (task, key) =>
-                CliTools.buildOpencodeCommand(task, key,
-                    extraEnv: extraEnv,
-                    envVar: CliTools.opencodeEnvVar,
-                    model: target.model),
           );
         case 'claudeRun':
           return await _runCliTool(
@@ -5395,6 +5339,92 @@ class AgentService extends GetxService {
     return null;
   }
 
+  /// One opencode run with the provider resolution both callers
+  /// share (the opencodeRun tool and direct chat): opencode's own
+  /// model + key by default, Groq only when explicitly configured
+  /// with a Groq key — the opencode key is never sent to Groq
+  /// (t28f 401). [sessionId] continues an existing opencode
+  /// session (direct chat continuity); [onRawOutput] sees the raw
+  /// guest output so the caller can harvest the session id.
+  Future<String> _runOpencode({
+    required String task,
+    int? timeout,
+    String? sessionId,
+    void Function(String raw)? onRawOutput,
+  }) async {
+    final hive =
+        Get.isRegistered<HiveService>() ? Get.find<HiveService>() : null;
+    final storedGroqModel =
+        hive?.getSetting<String>(AppConstants.keyGroqModel);
+    final groqKey = hive?.getSetting<String>(AppConstants.keyGroqKey) ?? '';
+    final target = CliTools.resolveOpencodeRun(
+      groqModel: storedGroqModel,
+      hasGroqKey: groqKey.trim().isNotEmpty,
+    );
+    final extraEnv = Map<String, String>.of(_opencodeExtraEnv());
+    if (target.envVar != CliTools.groqEnvVar &&
+        groqKey.trim().isNotEmpty) {
+      extraEnv[CliTools.groqEnvVar] = groqKey.trim();
+    }
+    final isGroq = target.envVar == CliTools.groqEnvVar;
+    return _runCliTool(
+      tool: 'opencodeRun',
+      binary: CliTools.opencodeBinary,
+      hiveKey: isGroq ? AppConstants.keyGroqKey : AppConstants.keyOpencodeKey,
+      backupHiveKey: isGroq ? AppConstants.keyGroqKeyBackups : null,
+      keyLabel: isGroq ? 'Groq API key' : 'opencode API key',
+      task: task,
+      timeout: timeout,
+      onRawOutput: onRawOutput,
+      buildCommand: (task, key) => CliTools.buildOpencodeCommand(
+        task,
+        key,
+        extraEnv: extraEnv,
+        envVar: target.envVar,
+        model: target.model,
+        sessionId: sessionId,
+      ),
+    );
+  }
+
+  /// Direct opencode chat: the user's message goes straight to
+  /// opencode in the guest — no local model, no plan/tool layer.
+  /// Returns the clean reply text and the opencode session id to
+  /// continue next time (the previous one when the run produced
+  /// none). Missing key / guest / binary come back as honest
+  /// bilingual guidance, never a crash or a silent failure.
+  Future<({String text, String? sessionId})> runOpencodeDirect({
+    required String task,
+    String? sessionId,
+  }) async {
+    String? harvested;
+    final result = await _runOpencode(
+      task: task,
+      sessionId: sessionId,
+      onRawOutput: (raw) =>
+          harvested = CliTools.parseOpencodeSessionId(raw) ?? harvested,
+    );
+    var text = result;
+    if (result.startsWith('opencodeRun failed: no ') &&
+        result.contains('saved')) {
+      text = 'ما في مفتاح opencode محفوظ. ادخله من Models ← CLI tools '
+          'وبعدها ارجع احكي معه مباشرة.\n'
+          'No opencode key saved — add it in Models → CLI tools, '
+          'then talk to opencode directly here.';
+    } else if (result.contains('Linux guest is not set up')) {
+      text = 'بيئة اللينكس لسا مو جاهزة. افتح تبويب Terminal لتجهيزها، '
+          'وبعدها ارجع هون.\n'
+          'The Linux guest is not set up yet — open the Terminal '
+          'tab to set it up.';
+    } else if (result.contains('not installed in the Linux guest')) {
+      text = 'opencode مو مثبّت ببيئة اللينكس. ثبّته من Models ← CLI '
+          'tools وبعدها ارجع هون.\n'
+          'opencode is not installed in the Linux guest — install '
+          'it from Models → CLI tools.';
+    }
+    return (text: text, sessionId: harvested ?? sessionId);
+  }
+
   /// Runs one headless CLI coding task in the Linux guest
   /// (`opencodeRun` / `claudeRun`): the key is read from Hive at
   /// call time and passed to the guest as an environment variable
@@ -5415,6 +5445,7 @@ class AgentService extends GetxService {
     required String task,
     required int? timeout,
     required String Function(String task, String key) buildCommand,
+    void Function(String raw)? onRawOutput,
   }) async {
     final invalid = CliTools.validateTask(tool, task);
     if (invalid != null) return invalid;
@@ -5430,6 +5461,7 @@ class AgentService extends GetxService {
         'command': command,
         'timeout': CliTools.clampTimeout(timeout),
       });
+      onRawOutput?.call(out);
       if (out.isEmpty) {
         _logToolFailure('$tool failed: no output from the guest');
         return '$tool failed: no output from the guest — open the '

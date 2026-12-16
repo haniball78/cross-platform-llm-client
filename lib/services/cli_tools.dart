@@ -446,15 +446,48 @@ class CliTools {
   static String buildOpencodeCommand(String task, String key,
           {Map<String, String> extraEnv = const {},
           String envVar = opencodeEnvVar,
-          String model = defaultOpencodeModel}) =>
+          String model = defaultOpencodeModel,
+          String? sessionId}) =>
       _buildCommand(
         binary: opencodeBinary,
         envVar: envVar,
         key: key,
         args: 'run ${shellQuote(task)} --format json '
-            '--model ${shellQuote(model)}',
+            '--model ${shellQuote(model)}'
+            '${sessionId != null && sessionId.trim().isNotEmpty ? ' --session ${shellQuote(sessionId.trim())}' : ''}',
         extraEnv: extraEnv,
       );
+
+  /// The opencode session id carried by a `--format json` run's
+  /// events (`sessionID` on the event and/or its part), or null
+  /// when none is present. Direct chat stores it so the next
+  /// message continues the same opencode session. Pure.
+  static String? parseOpencodeSessionId(String output) {
+    for (final rawLine in output.split('\n')) {
+      final line = rawLine.trim();
+      if (!line.startsWith('{')) continue;
+      Object? decoded;
+      try {
+        decoded = jsonDecode(line);
+      } catch (_) {
+        continue;
+      }
+      if (decoded is! Map) continue;
+      final id = _sessionIdIn(decoded.cast<String, dynamic>());
+      if (id != null) return id;
+    }
+    return null;
+  }
+
+  static String? _sessionIdIn(Map<String, dynamic> json) {
+    for (final key in ['sessionID', 'sessionId', 'session_id']) {
+      final value = json[key];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+    final part = json['part'];
+    if (part is Map) return _sessionIdIn(part.cast<String, dynamic>());
+    return null;
+  }
 
   /// Builds the guest bash command for `claude -p <task>
   /// --output-format json` with [key] as an env var for this

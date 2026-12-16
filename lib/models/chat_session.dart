@@ -18,6 +18,15 @@ class ChatSession {
   /// General Bot.
   final String? botId;
 
+  /// Who answers in this chat: 'bot' (the local model, default) or
+  /// 'opencode' (direct opencode in the guest, no local model).
+  /// Null on older sessions reads as 'bot'.
+  final String? chatMode;
+
+  /// The opencode session this chat continues, once opencode has
+  /// created one. Null until the first direct reply lands.
+  final String? opencodeSessionId;
+
   ChatSession({
     required this.id,
     String? title,
@@ -26,6 +35,8 @@ class ChatSession {
     this.lastMessage,
     this.spaceId,
     this.botId,
+    this.chatMode,
+    this.opencodeSessionId,
   })  : title = title ?? 'New Chat',
         createdAt = createdAt ?? DateTime.now(),
         updatedAt = updatedAt ?? DateTime.now();
@@ -38,6 +49,8 @@ class ChatSession {
         'lastMessage': lastMessage,
         'spaceId': spaceId,
         'botId': botId,
+        'chatMode': chatMode,
+        'opencodeSessionId': opencodeSessionId,
       };
 
   factory ChatSession.fromMap(Map<dynamic, dynamic> map) => ChatSession(
@@ -53,6 +66,11 @@ class ChatSession {
         botId: map['botId'] is String && (map['botId'] as String).isNotEmpty
             ? map['botId'] as String
             : null,
+        chatMode: map['chatMode'] == 'opencode' ? 'opencode' : null,
+        opencodeSessionId: map['opencodeSessionId'] is String &&
+                (map['opencodeSessionId'] as String).isNotEmpty
+            ? map['opencodeSessionId'] as String
+            : null,
       );
 
   ChatSession copyWith({
@@ -61,6 +79,8 @@ class ChatSession {
     String? lastMessage,
     String? spaceId,
     String? botId,
+    String? chatMode,
+    String? opencodeSessionId,
   }) =>
       ChatSession(
         id: id,
@@ -70,5 +90,7 @@ class ChatSession {
         lastMessage: lastMessage ?? this.lastMessage,
         spaceId: spaceId ?? this.spaceId,
         botId: botId ?? this.botId,
+        chatMode: chatMode ?? this.chatMode,
+        opencodeSessionId: opencodeSessionId ?? this.opencodeSessionId,
       );
 }

@@ -1086,7 +1086,10 @@ class ChatView extends GetView<ChatController> {
                           bot.isBuiltIn
                               ? Icon(_botIcon(bot.icon),
                                   size: 20,
-                                  color: bot.id == activeId ? blue : hint)
+                                  color: bot.id == activeId &&
+                                          !controller.isOpencodeDirect
+                                      ? blue
+                                      : hint)
                               : _BotLetterAvatar(bot.name,
                                   active: bot.id == activeId),
                           const SizedBox(width: 12),
@@ -1128,12 +1131,57 @@ class ChatView extends GetView<ChatController> {
                                 ]),
                           ),
                           const SizedBox(width: 8),
-                          if (bot.id == activeId)
+                          if (bot.id == activeId &&
+                              !controller.isOpencodeDirect)
                             Icon(Icons.check_circle_rounded,
                                 size: 20, color: blue),
                         ]),
                       ),
                     ),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () {
+                      Haptics.selectionClick();
+                      controller.setChatMode('opencode');
+                      Navigator.of(ctx).pop();
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 10),
+                      child: Row(children: [
+                        Icon(Icons.terminal_rounded,
+                            size: 20,
+                            color: controller.isOpencodeDirect
+                                ? blue
+                                : hint),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                              crossAxisAlignment:
+                                  CrossAxisAlignment.start,
+                              children: [
+                                Text('opencode مباشر',
+                                    style: GoogleFonts.inter(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                        color: text)),
+                                const SizedBox(height: 2),
+                                Text(
+                                    'تحكي مع opencode مباشرة، بدون '
+                                    'الموديل المحلي وبدون متصفح',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.inter(
+                                        fontSize: 12.5, color: hint)),
+                              ]),
+                        ),
+                        const SizedBox(width: 8),
+                        if (controller.isOpencodeDirect)
+                          Icon(Icons.check_circle_rounded,
+                              size: 20, color: blue),
+                      ]),
+                    ),
+                  ),
                   InkWell(
                     borderRadius: BorderRadius.circular(12),
                     onTap: () async {
@@ -1533,6 +1581,7 @@ class ChatView extends GetView<ChatController> {
             // all, exactly as before spaces — the bot chip stays.
             Obx(() {
               final bot = controller.activeBot;
+              final direct = controller.isOpencodeDirect;
               final accent = _accent(context);
               return Padding(
                 padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
@@ -1551,9 +1600,14 @@ class ChatView extends GetView<ChatController> {
                             width: 0.5),
                       ),
                       child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        Icon(_botIcon(bot.icon), size: 13, color: accent),
+                        Icon(
+                            direct
+                                ? Icons.terminal_rounded
+                                : _botIcon(bot.icon),
+                            size: 13,
+                            color: accent),
                         const SizedBox(width: 6),
-                        Text(bot.name,
+                        Text(direct ? 'opencode مباشر' : bot.name,
                             style: GoogleFonts.inter(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w600,

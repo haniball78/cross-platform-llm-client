@@ -122,6 +122,12 @@ class ChatController extends GetxController {
   /// for every chat, old or new.
   Bot get policyBot => activeBot;
 
+  // Direct opencode mode: this chat talks straight to opencode in
+  // the guest — no local model, no plan/tool layer. Stored per
+  // session ('opencode'), restored on open, exactly like the bot.
+  final activeChatMode = 'bot'.obs;
+  bool get isOpencodeDirect => activeChatMode.value == 'opencode';
+
   final isLoading = false.obs;
   final inputText = ''.obs;
   final selectedImagePath = Rxn<String>();
@@ -318,6 +324,7 @@ class ChatController extends GetxController {
       title: 'New Chat',
       spaceId: spacesEnabled ? activeSpaceId.value : null,
       botId: activeBotId.value,
+      chatMode: isOpencodeDirect ? 'opencode' : null,
     );
     _hive.saveSession(id, session.toMap());
     sessions.insert(0, session);
@@ -362,6 +369,7 @@ class ChatController extends GetxController {
   Future<void> setActiveBot(String botId) async {
     final bot = _hive.getBot(botId) ?? Bot.generalBot;
     activeBotId.value = bot.id;
+    activeChatMode.value = 'bot';
 
     // Bind the chat first, synchronously, so the UI flips at once; the
     // small writes below only persist what is already decided.
@@ -370,12 +378,33 @@ class ChatController extends GetxController {
       if (messages.isNotEmpty) {
         createNewChat();
       } else {
-        final updated = current.copyWith(botId: bot.id);
+        final updated =
+            current.copyWith(botId: bot.id, chatMode: 'bot');
         await _hive.saveSession(updated.id, updated.toMap());
         _replaceSession(updated);
       }
     }
     await _hive.setSetting(AppConstants.keyLastBotId, bot.id);
+  }
+
+  /// Switches this chat between bot mode and direct opencode.
+  /// Same rule as bots: a chat with history is never reinterpreted
+  /// — switching starts a fresh chat in the chosen mode, and the
+  /// old session keeps the mode (and opencode session) it ran in.
+  Future<void> setChatMode(String mode) async {
+    final target = mode == 'opencode' ? 'opencode' : 'bot';
+    if (target == activeChatMode.value) return;
+    activeChatMode.value = target;
+    final current = _currentSession;
+    if (current != null) {
+      if (messages.isNotEmpty) {
+        createNewChat();
+      } else {
+        final updated = current.copyWith(chatMode: target);
+        await _hive.saveSession(updated.id, updated.toMap());
+        _replaceSession(updated);
+      }
+    }
   }
 
   ChatSession? get _currentSession {
@@ -405,6 +434,11 @@ class ChatController extends GetxController {
         sessions.firstWhereOrNull((s) => s.id == sessionId)?.botId;
     activeBotId.value =
         (_hive.getBot(sessionBot ?? '') ?? Bot.generalBot).id;
+    activeChatMode.value =
+        sessions.firstWhereOrNull((s) => s.id == sessionId)?.chatMode ==
+                'opencode'
+            ? 'opencode'
+            : 'bot';
     // A chat reads the space it was created in; pre-space sessions are
     // General. Switching happens only through setActiveSpace().
     // While spaces are off the live space is left alone: nothing reads
@@ -959,7 +993,9 @@ class ChatController extends GetxController {
     // was ever saved. Awaiting here means the fact is stored before
     // the run starts, so this run's own context already includes it.
     // A save failure never breaks sending.
-    await _saveExplicitRememberRequest(text);
+    if (!isOpencodeDirect) {
+      await _saveExplicitRememberRequest(text);
+    }
 
     final fileName = selectedFileName.value;
     final fileContent = selectedFileContent.value;
@@ -1021,6 +1057,17 @@ class ChatController extends GetxController {
       _hive.saveSession(updated.id, updated.toMap());
       final idx = sessions.indexWhere((s) => s.id == updated.id);
       if (idx >= 0) sessions[idx] = updated;
+    }
+
+    // Direct opencode: the message goes straight to opencode in
+    // the guest. No local model is loaded or invoked, no plan or
+    // tool layer runs — the reply is opencode's own words.
+    if (isOpencodeDirect) {
+      await _sendOpencodeDirect(
+        task: effectiveText,
+        hasImage: imagePath != null || imgBase64 != null,
+      );
+      return;
     }
 
     // Safety net: local may be used but no model is loaded yet — try the
@@ -1480,6 +1527,70 @@ class ChatController extends GetxController {
       _sendStopGuard.generationEnded();
       isLoading.value = false;
       _scrollToBottom();
+    }
+  }
+
+  /// One direct-opencode turn. Busy was already marked by
+  /// sendMessage's guard; stopGenerating bumps the serial, and a
+  /// reply that lands after a stop is discarded, never saved.
+  Future<void> _sendOpencodeDirect({
+    required String task,
+    required bool hasImage,
+  }) async {
+    final generationId = ++_generationSerial;
+    isStreaming.value = true;
+    streamingResponse.value = '';
+    _followStreaming = true;
+    _scrollToBottom(force: true);
+    try {
+      if (hasImage) {
+        _saveAssistantMessage(
+          content: 'وضع opencode المباشر ما بيقدر يشوف الصور. '
+              'ابعت طلبك كنص أو ملف كود.\n'
+              'Direct opencode cannot view images — send text or '
+              'a code file instead.',
+        );
+        return;
+      }
+      if (!Get.isRegistered<AgentService>()) {
+        _saveAssistantMessage(
+          content: 'opencode غير متاح هلق. افتح تبويب Terminal '
+              'للتأكد إن بيئة اللينكس شغالة.\n'
+              'opencode is not available right now — open the '
+              'Terminal tab to check the Linux guest.',
+        );
+        return;
+      }
+      final session = _currentSession;
+      final result = await Get.find<AgentService>().runOpencodeDirect(
+        task: task,
+        sessionId: session?.opencodeSessionId,
+      );
+      if (generationId != _generationSerial) return;
+      if (session != null &&
+          result.sessionId != null &&
+          result.sessionId != session.opencodeSessionId) {
+        final updated =
+            session.copyWith(opencodeSessionId: result.sessionId);
+        await _hive.saveSession(updated.id, updated.toMap());
+        _replaceSession(updated);
+      }
+      _saveAssistantMessage(content: result.text);
+    } catch (e) {
+      if (generationId != _generationSerial) return;
+      Get.find<AppLogService>()
+          .error('Direct opencode failed', details: e);
+      _saveAssistantMessage(
+        content: 'فشل opencode: $e\nopencode failed: $e',
+      );
+    } finally {
+      if (generationId == _generationSerial) {
+        _sendStopGuard.generationEnded();
+        isLoading.value = false;
+        isStreaming.value = false;
+        streamingResponse.value = '';
+        _scrollToBottom();
+      }
     }
   }
 
