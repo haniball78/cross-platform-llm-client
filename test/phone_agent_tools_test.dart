@@ -213,6 +213,22 @@ void main() {
       expect(result, contains('WhatsApp'));
     });
 
+    test('openApp accepts the app alias for query', () async {
+      // Live proof 2026-12-17: Gemma emitted
+      // {"tool":"openApp","app":"Clock"} and the step failed as
+      // missing-args. The alias must normalize, not fail.
+      expect(
+          AgentService.missingToolArgs(
+              {'tool': 'openApp', 'app': 'WhatsApp'}),
+          isNull);
+      final result = await agent.executeTool(
+        {'tool': 'openApp', 'app': 'WhatsApp'},
+        availability: ToolAvailability.all(),
+      );
+      expect(result, contains('opened com.whatsapp'));
+      expect(openAppQueries, contains('WhatsApp'));
+    });
+
     test('openApp for a missing app fails honestly', () async {
       final result = await agent.executeTool(
         {'tool': 'openApp', 'query': 'NoSuchApp'},

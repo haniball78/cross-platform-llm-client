@@ -4199,6 +4199,7 @@ class AgentService extends GetxService {
     // approval gate for that one call; every other gate still runs.
     bool approvedDestructive = false,
   }) async {
+    normalizeToolArgAliases(call);
     final name = '${call['tool'] ?? call['action'] ?? ''}';
     final avail = availability ?? await toolAvailability();
     // Phase 4 slice 3 — the space's allow-list is a hard gate here
@@ -6294,8 +6295,28 @@ class AgentService extends GetxService {
   /// as unknown. Live proof 2026-12-03: every tool call in chat
   /// b405973a had an empty path/command, and each burned the step's
   /// retry as a doomed execution.
+  /// Repairs natural argument-name aliases in place before
+  /// validation/execution. Live proof 2026-12-17: Gemma emitted
+  /// {"tool":"openApp","app":"Clock"} despite the registry
+  /// example naming "query", the step failed as missing-args,
+  /// and the bot never opened Clock. The model's intent was
+  /// unambiguous, so map app/name/package/appName onto query
+  /// (only when query itself is empty — an explicit query wins).
+  static void normalizeToolArgAliases(Map<String, dynamic> call) {
+    final name = '${call['tool'] ?? call['action'] ?? ''}';
+    if (name == 'openApp' && _isEmptyArg(call['query'])) {
+      for (final alias in ['app', 'name', 'package', 'appName']) {
+        if (!_isEmptyArg(call[alias])) {
+          call['query'] = call[alias];
+          break;
+        }
+      }
+    }
+  }
+
   static String? missingToolArgs(Map<String, dynamic> call,
       {String? exampleFile}) {
+    normalizeToolArgAliases(call);
     final name = '${call['tool'] ?? call['action'] ?? ''}';
     final required = ToolRegistry.byName(name)?.requiredArgs;
     if (required == null || required.isEmpty) return null;
