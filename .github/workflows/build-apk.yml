@@ -135,7 +135,26 @@ jobs:
           keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
           storeFile=upload-keystore.jks
           EOF
-      - run: flutter build apk --debug
+      # Build output is tee'd to a file uploaded as an artifact below:
+      # job logs are unreachable unauthenticated, so a failure here
+      # (c9e659a, run 49860898424) was undiagnosable from outside.
+      - name: Build debug APK (log captured)
+        run: |
+          set -o pipefail
+          flutter build apk --debug 2>&1 | tee build-debug.log
+      - name: Print debug build failure tail
+        if: failure()
+        run: |
+          echo "=== last 120 lines of build-debug.log ==="
+          tail -n 120 build-debug.log || true
+          tail -n 30 build-debug.log | while IFS= read -r line; do echo "::error::$line"; done || true
+      - name: Upload debug build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-debug-log
+          path: build-debug.log
+          if-no-files-found: ignore
       # Inspect the PACKAGED native libraries: every libsd_jni*.so in
       # the APK must export the FFI surface the Dart side looks up,
       # and the arm64 GPU variants must be present. This is the gate
@@ -147,7 +166,17 @@ jobs:
         with:
           name: app-debug
           path: build/app/outputs/flutter-apk/app-debug.apk
-      - run: flutter build apk --release
+      - name: Build release APK (log captured)
+        run: |
+          set -o pipefail
+          flutter build apk --release 2>&1 | tee build-release.log
+      - name: Upload release build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-release-log
+          path: build-release.log
+          if-no-files-found: ignore
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
