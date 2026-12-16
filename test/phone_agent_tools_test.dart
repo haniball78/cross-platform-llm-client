@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import 'package:hive/hive.dart';
 import 'package:privatelm/models/bot.dart';
 import 'package:privatelm/models/tool_bundle.dart';
+import 'package:privatelm/services/agent_plan.dart';
 import 'package:privatelm/services/agent_service.dart';
 import 'package:privatelm/services/hive_service.dart';
 import 'package:privatelm/services/phone_bot_safety.dart';
@@ -227,6 +228,26 @@ void main() {
       );
       expect(result, contains('opened com.whatsapp'));
       expect(openAppQueries, contains('WhatsApp'));
+    });
+
+    test('plan-done prompt carries the retained screen dump', () {
+      // History collapses dumpScreen to "Screen:", so the final
+      // answer prompt must re-inject the dump or the model cannot
+      // describe the screen (Clock/Termux live proof 2026-12-17).
+      final plan = AgentPlan([
+        AgentPlanStep('open Clock', status: AgentPlanStepStatus.done),
+        AgentPlanStep('dump', status: AgentPlanStepStatus.done),
+      ]);
+      final prompt = AgentService.planDonePrompt(plan,
+          retainedScreenDump:
+              'Previously dumped screen:\nScreen:\ntest [0,0,10,10]');
+      expect(prompt, contains('test [0,0,10,10]'));
+      expect(prompt, contains('Answer from this content directly'));
+      // app_name is a natural alias too (Termux live proof).
+      expect(
+          AgentService.missingToolArgs(
+              {'tool': 'openApp', 'app_name': 'Termux'}),
+          isNull);
     });
 
     test('openApp for a missing app fails honestly', () async {

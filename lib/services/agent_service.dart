@@ -1141,7 +1141,9 @@ class AgentService extends GetxService {
             plan.current!.retried &&
             plan.current!.status == AgentPlanStepStatus.doing;
         prompt = plan.isComplete
-            ? _planDonePrompt(plan)
+            ? planDonePrompt(plan,
+                retainedRead: retainedRead,
+                retainedScreenDump: retainedScreenDump)
             : (retrying
                 ? lastUserTurn
                 : _planStepPrompt(plan,
@@ -2153,7 +2155,9 @@ class AgentService extends GetxService {
           );
         } else {
           lastUserTurn = plan.isComplete
-              ? _planDonePrompt(plan)
+              ? planDonePrompt(plan,
+                  retainedRead: retainedRead,
+                  retainedScreenDump: retainedScreenDump)
               : _planStepPrompt(plan,
                   retainedRead: retainedRead,
                   retainedDump: _retainedDumpText(),
@@ -2400,7 +2404,24 @@ class AgentService extends GetxService {
   /// of the request remain, otherwise the final answer. The loop
   /// adopts a JSON plan in any round, so answering with a plan here
   /// chains straight into the next plan instead of ending the run.
-  String _planDonePrompt(AgentPlan plan) {
+  ///
+  /// The retained read/screen dump ride along: history collapses a
+  /// tool result to its first line ("Screen:"), so without this the
+  /// final-answer model cannot see what dumpScreen returned and
+  /// deflects instead of describing the screen (live proof
+  /// 2026-12-17, Clock and Termux both). Static/pure for tests.
+  static String planDonePrompt(AgentPlan plan,
+      {String? retainedRead, String? retainedScreenDump}) {
+    final retained = [
+      if (retainedRead != null && retainedRead.isNotEmpty) retainedRead,
+      if (retainedScreenDump != null && retainedScreenDump.isNotEmpty)
+        retainedScreenDump,
+    ].join('\n\n');
+    final suffix = retained.isEmpty
+        ? ''
+        : '\n\n$retained\n\nAnswer from this content directly — '
+            'name the exact texts/times it shows; do not ask the '
+            'user what is on the screen.';
     final done =
         plan.steps.where((s) => s.status == AgentPlanStepStatus.done).length;
     if (done < plan.steps.length) {
@@ -2415,12 +2436,13 @@ class AgentService extends GetxService {
           'request remain, reply with a new short plan (at most 5 steps) '
           'as JSON like before (or as PLAN: text). Otherwise reply with '
           'your final answer as plain text, naming the steps that failed '
-          'and what went wrong with each.';
+          'and what went wrong with each.$suffix';
     }
     return 'All ${plan.steps.length} plan steps are done ($done '
         'succeeded). If parts of the request remain, reply with a new '
         'short plan (at most 5 steps) as JSON like before (or as PLAN: '
-        'text). Otherwise reply with your final answer as plain text.';
+        'text). Otherwise reply with your final answer as plain '
+        'text.$suffix';
   }
 
   // ── Brain: local first, cloud on failure ──────────────────────────
@@ -6305,7 +6327,7 @@ class AgentService extends GetxService {
   static void normalizeToolArgAliases(Map<String, dynamic> call) {
     final name = '${call['tool'] ?? call['action'] ?? ''}';
     if (name == 'openApp' && _isEmptyArg(call['query'])) {
-      for (final alias in ['app', 'name', 'package', 'appName']) {
+      for (final alias in ['app', 'name', 'package', 'appName', 'app_name']) {
         if (!_isEmptyArg(call[alias])) {
           call['query'] = call[alias];
           break;
