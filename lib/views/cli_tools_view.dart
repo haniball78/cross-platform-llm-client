@@ -35,7 +35,10 @@ String cliToolsSummary() {
 /// built inside an Obx — GetX throws when an Obx builder registers
 /// zero observables. The install card manages its own Obx.
 class CliToolsPage extends StatefulWidget {
-  const CliToolsPage({super.key});
+  /// Embedded as the fourth Models top tab («أدوات CLI»): no own
+  /// Scaffold/app bar, the Models screen provides them.
+  final bool embedded;
+  const CliToolsPage({super.key, this.embedded = false});
 
   @override
   State<CliToolsPage> createState() => _CliToolsPageState();
@@ -66,10 +69,7 @@ class _CliToolsPageState extends State<CliToolsPage> {
     final agent = Get.isRegistered<AgentService>()
         ? Get.find<AgentService>()
         : null;
-    return Scaffold(
-      backgroundColor: t.bg,
-      appBar: appScreenBar(context, title: 'CLI tools', showBack: true),
-      body: ListView(
+    final body = ListView(
         padding: kPagePadding,
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         children: [
@@ -213,7 +213,12 @@ class _CliToolsPageState extends State<CliToolsPage> {
               },
             ),
         ],
-      ),
+      );
+    if (widget.embedded) return body;
+    return Scaffold(
+      backgroundColor: t.bg,
+      appBar: appScreenBar(context, title: 'CLI tools', showBack: true),
+      body: body,
     );
   }
 }

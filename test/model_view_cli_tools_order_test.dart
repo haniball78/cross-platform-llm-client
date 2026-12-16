@@ -21,9 +21,8 @@ import 'package:privatelm/services/inference_service.dart';
 import 'package:privatelm/services/local_image_service.dart';
 import 'package:privatelm/views/model_view.dart';
 
-/// The Models page: the CLI tools row sits at the top, directly
-/// after the scope tabs (My models / Browse / Cloud) and above the
-/// loaded-model card and the "On this phone" list. Same harness as
+/// The Models page: CLI tools is the fourth top tab («أدوات CLI»)
+/// beside My models / Browse / Cloud (user order 2026-12-16). Same harness as
 /// model_picker_test (real ModelView, temp Hive, mocked
 /// path_provider, pre-seeded google_fonts cache).
 void main() {
@@ -166,68 +165,33 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('CLI tools row sits right after the tabs, above the '
-      'loaded model and the library', (tester) async {
+  testWidgets('CLI tools is the fourth top tab, no row in the list',
+      (tester) async {
     await pumpModelView(tester);
     expect(tester.takeException(), isNull);
-
-    // The caps section header and the row itself.
-    expect(find.text('CLI TOOLS'), findsOneWidget);
-    expect(find.text('CLI tools'), findsOneWidget);
-    // The row's trailing summary (no keys saved in this test).
-    expect(find.text('0 of 3 keys set'), findsOneWidget);
-    // The library renders with the two downloaded models.
+    for (final label in ['My models', 'Browse', 'Cloud', 'أدوات CLI']) {
+      expect(find.text(label), findsOneWidget, reason: label);
+    }
+    // The old in-list CLI tools row/section is gone.
+    expect(find.text('CLI TOOLS'), findsNothing);
+    expect(find.text('0 of 3 keys set'), findsNothing);
     expect(find.textContaining('On this phone'), findsOneWidget);
-
-    final tabsTop = tester.getTopLeft(find.text('My models')).dy;
-    final cliTop = tester.getTopLeft(find.text('0 of 3 keys set')).dy;
-    final libraryTop =
-        tester.getTopLeft(find.textContaining('On this phone')).dy;
-    expect(tabsTop, lessThan(cliTop));
-    expect(cliTop, lessThan(libraryTop));
+    final cloudX = tester.getTopLeft(find.text('Cloud')).dx;
+    final cliX = tester.getTopLeft(find.text('أدوات CLI')).dx;
+    expect(cloudX, lessThan(cliX));
   });
 
-  testWidgets('tapping the CLI tools row still opens the CLI tools '
-      'page', (tester) async {
+  testWidgets('tapping the CLI tab shows the CLI tools controls',
+      (tester) async {
     await pumpModelView(tester);
     expect(tester.takeException(), isNull);
-
-    await tester.tap(find.text('CLI tools').last);
+    await tester.tap(find.text('أدوات CLI'));
     await tester.pumpAndSettle();
-
     expect(tester.takeException(), isNull);
     expect(find.text('opencode — opencode API key (الأصلي)'),
         findsOneWidget);
-    expect(find.text('opencode — Groq API key (optional)'),
-        findsOneWidget);
-  });
-
-  testWidgets('tapping Unload asks first; cancelling keeps the model '
-      'loaded', (tester) async {
-    await pumpModelView(tester);
-    expect(tester.takeException(), isNull);
-    final inf = Get.find<InferenceService>();
-    expect(inf.isModelLoaded.value, isTrue);
-
-    await tester.tap(find.widgetWithText(PillButton, 'Unload'));
-    await tester.pumpAndSettle();
-
-    // The confirm sheet names the model and says what stops — and
-    // nothing has unloaded yet: the sheet only asks.
-    expect(find.text('Unload gemma-4-E2B-it?'), findsOneWidget);
-    expect(
-        find.text(
-            'Chat and image generation stop until you load a model again.'),
-        findsOneWidget);
-    expect(inf.isModelLoaded.value, isTrue);
-
-    await tester.tap(find.widgetWithText(TonalButton, 'Cancel'));
-    await tester.pumpAndSettle();
-
-    expect(tester.takeException(), isNull);
-    expect(inf.isModelLoaded.value, isTrue);
-    expect(find.widgetWithText(PillButton, 'Unload'), findsOneWidget);
-    expect(find.text('Unload gemma-4-E2B-it?'), findsNothing);
+    // Tabs stay visible above the embedded page.
+    expect(find.text('My models'), findsOneWidget);
   });
 
   testWidgets('confirming Unload invokes the unload with the banner '

@@ -45,7 +45,8 @@ class ModelView extends GetView<ModelController> {
         title: 'Models',
         actions: [
           Obx(() {
-            if (controller.modelScope.value == 'online') {
+            if (controller.modelScope.value == 'online' ||
+                controller.modelScope.value == 'cli') {
               return const SizedBox.shrink();
             }
             return _TextAction(
@@ -59,7 +60,17 @@ class ModelView extends GetView<ModelController> {
           }),
         ],
       ),
-      body: RefreshIndicator(
+      body: Obx(() {
+        if (controller.modelScope.value == 'cli') {
+          return Column(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+              child: _buildScopeToggle(context),
+            ),
+            const Expanded(child: CliToolsPage(embedded: true)),
+          ]);
+        }
+        return RefreshIndicator(
         onRefresh: () async {
           if (controller.modelScope.value != 'online') {
             await controller.refreshDownloaded();
@@ -73,28 +84,6 @@ class ModelView extends GetView<ModelController> {
             children: [
               _buildScopeToggle(context),
               const SizedBox(height: 16),
-              const SectionHeader('CLI tools',
-                  padding: EdgeInsets.fromLTRB(4, 20, 4, 8)),
-              AppGroup(
-                dividerIndent: 68,
-                children: [
-                  AppRow(
-                    icon: Icons.terminal_rounded,
-                    title: 'CLI tools',
-                    trailing: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 140),
-                      child: Text(
-                        cliToolsSummary(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: t.caption.copyWith(fontSize: 14),
-                      ),
-                    ),
-                    chevron: true,
-                    onTap: () => Get.to(() => const CliToolsPage()),
-                  ),
-                ],
-              ),
               _buildActiveModelBanner(context),
               _buildActiveDownloadsBanner(context),
               if (scope == 'local') ...[
@@ -109,7 +98,8 @@ class ModelView extends GetView<ModelController> {
             ],
           );
         }),
-      ),
+        );
+      }),
     );
   }
 
@@ -119,6 +109,7 @@ class ModelView extends GetView<ModelController> {
             ('local', 'My models'),
             ('browse', 'Browse'),
             ('online', 'Cloud'),
+            ('cli', 'أدوات CLI'),
           ],
           selected: controller.modelScope.value,
           onChanged: (value) => controller.modelScope.value = value,
