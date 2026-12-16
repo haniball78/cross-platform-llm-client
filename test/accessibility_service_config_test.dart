@@ -59,6 +59,9 @@ void main() {
     expect(service, contains('candidateRoots()'));
     expect(service, contains('TYPE_APPLICATION'));
     expect(service, contains('rootInActiveWindow'));
+    // openApp package fallback: "Clock" must match
+    // com.sec.android.app.clockpackage when the label is Arabic.
+    expect(service, contains('packageSubstringMatch'));
     // The poll sleeps, so MainActivity must run it off-main.
     final main = await File(
             'android/app/src/main/kotlin/com/orailnoor/privatelm/'

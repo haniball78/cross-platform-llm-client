@@ -354,9 +354,14 @@ class PrivateLmAccessibilityService : AccessibilityService() {
         /**
          * Launches an app by package name ("com.whatsapp") or by its
          * launcher label ("WhatsApp", case-insensitive; exact match
-         * first, then prefix, then substring). Returns the launched
-         * package, or null when nothing matched or the launch was
-         * refused — never a guessed success.
+         * first, then prefix, then substring, then package-name
+         * substring). The package fallback matters on a non-English
+         * locale: live proof 2026-12-17, "Clock" matched no label
+         * (Samsung Clock is labelled in Arabic) while its package
+         * com.sec.android.app.clockpackage contains "clock".
+         * Returns the launched package, or null when nothing
+         * matched or the launch was refused — never a guessed
+         * success.
          */
         fun openApp(context: Context, query: String): String? {
             val q = query.trim()
@@ -384,7 +389,7 @@ class PrivateLmAccessibilityService : AccessibilityService() {
                 labelOf(it).startsWith(q, ignoreCase = true)
             } ?: candidates.firstOrNull {
                 labelOf(it).contains(q, ignoreCase = true)
-            } ?: return null
+            } ?: packageSubstringMatch(candidates, q) ?: return null
             val pkg = match.activityInfo?.packageName ?: return null
             val intent = pm.getLaunchIntentForPackage(pkg)
                 ?: Intent(Intent.ACTION_MAIN)
@@ -392,6 +397,26 @@ class PrivateLmAccessibilityService : AccessibilityService() {
                     .setComponent(
                         ComponentName(pkg, match.activityInfo.name))
             return if (launch(context, intent)) pkg else null
+        }
+
+        /**
+         * Last-resort openApp match: the query (spaces removed,
+         * at least 3 chars) inside the package name, shortest
+         * package first so the most specific app wins
+         * ("clock" -> com.sec.android.app.clockpackage).
+         */
+        private fun packageSubstringMatch(
+            candidates: List<android.content.pm.ResolveInfo>,
+            q: String,
+        ): android.content.pm.ResolveInfo? {
+            val needle = q.lowercase().replace(" ", "")
+            if (needle.length < 3 || needle.contains('.')) return null
+            return candidates
+                .filter {
+                    it.activityInfo?.packageName
+                        ?.lowercase()?.contains(needle) == true
+                }
+                .minByOrNull { it.activityInfo?.packageName?.length ?: Int.MAX_VALUE }
         }
 
         private fun launch(context: Context, intent: Intent): Boolean {
