@@ -3190,7 +3190,10 @@ class AgentService extends GetxService {
       '"toolHint": "<tool name>"}]}\n'
       'At most 5 steps, one action each. If you cannot write JSON, use '
       'this plain format instead:\nPLAN:\n'
-      '1. <first action>\n2. <second action>\n';
+      '1. <first action>\n2. <second action>\n'
+      'Sending a WhatsApp or SMS message is ONE step only, toolHint '
+      '"prepareMessage" — never plan openApp/click/type steps for it; '
+      'prepareMessage opens the composer and stops for approval.\n';
 
   /// Tools slice 4 — the tool bundles a run loads: the bot's assigned
   /// tool bundles that are enabled, resolved against [allToolBundles] (the
