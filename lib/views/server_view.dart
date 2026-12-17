@@ -22,7 +22,7 @@ class ServerView extends GetView<ServerController> {
 
     return Scaffold(
       backgroundColor: t.bg,
-      appBar: appScreenBar(context, title: 'Server'),
+      appBar: appScreenBar(context, title: 'Server', showBack: true),
       body: Obx(() {
         final isRunning = controller.isRunning.value;
         final isStarting = controller.isStarting.value;

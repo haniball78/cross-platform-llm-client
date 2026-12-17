@@ -13,6 +13,7 @@ import 'controllers/cloud_model_controller.dart';
 import 'controllers/server_controller.dart';
 import 'controllers/model_controller.dart';
 import 'core/theme.dart';
+import 'core/l10n.dart';
 //////
 import 'core/routes.dart';
 import 'services/hive_service.dart';
@@ -257,12 +258,18 @@ class PrivateLMApp extends StatelessWidget {
         themeMode: themeMode,
         initialRoute: AppRoutes.home,
         getPages: AppPages.pages,
-        builder: (ctx, child) => MediaQuery(
-          data: MediaQuery.of(ctx).copyWith(
-            textScaler: TextScaler.linear(scale),
-          ),
-          child: child!,
-        ),
+        builder: (ctx, child) => Obx(() => KeyedSubtree(
+              key: ValueKey(L10n.code.value),
+              child: Directionality(
+                textDirection: L10n.direction,
+                child: MediaQuery(
+                  data: MediaQuery.of(ctx).copyWith(
+                    textScaler: TextScaler.linear(scale),
+                  ),
+                  child: child!,
+                ),
+              ),
+            )),
       );
     });
   }

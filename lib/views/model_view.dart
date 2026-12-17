@@ -10,7 +10,8 @@ import '../models/ai_model.dart';
 import '../services/download_service.dart';
 import '../services/inference_service.dart';
 import '../services/local_image_service.dart';
-import 'cli_tools_view.dart';
+import 'settings_view.dart' show ImageSettingsView;
+import '../core/l10n.dart';
 
 const _tabular = [FontFeature.tabularFigures()];
 
@@ -42,16 +43,16 @@ class ModelView extends GetView<ModelController> {
       backgroundColor: t.bg,
       appBar: appScreenBar(
         context,
-        title: 'Models',
+        title: 'nav_models'.loc,
         actions: [
           Obx(() {
             if (controller.modelScope.value == 'online' ||
-                controller.modelScope.value == 'cli') {
+                controller.modelScope.value == 'image') {
               return const SizedBox.shrink();
             }
             return _TextAction(
               icon: Icons.add_rounded,
-              label: 'Import',
+              label: 'import'.loc,
               color: t.accent,
               onTap: controller.isImporting.value
                   ? null
@@ -61,13 +62,13 @@ class ModelView extends GetView<ModelController> {
         ],
       ),
       body: Obx(() {
-        if (controller.modelScope.value == 'cli') {
+        if (controller.modelScope.value == 'image') {
           return Column(children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
               child: _buildScopeToggle(context),
             ),
-            const Expanded(child: CliToolsPage(embedded: true)),
+            const Expanded(child: ImageSettingsView()),
           ]);
         }
         return RefreshIndicator(
@@ -105,11 +106,11 @@ class ModelView extends GetView<ModelController> {
 
   Widget _buildScopeToggle(BuildContext context) {
     return Obx(() => AppSegmented<String>(
-          items: const [
-            ('local', 'My models'),
-            ('browse', 'Browse'),
-            ('online', 'Cloud'),
-            ('cli', 'أدوات CLI'),
+          items: [
+            ('local', 'my_models'.loc),
+            ('browse', 'browse'.loc),
+            ('online', 'cloud'.loc),
+            ('image', 'image_settings'.loc),
           ],
           selected: controller.modelScope.value,
           onChanged: (value) => controller.modelScope.value = value,

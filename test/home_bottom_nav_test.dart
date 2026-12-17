@@ -37,11 +37,11 @@ void main() {
         expect(tester.takeException(), isNull,
             reason: 'bottom nav must not overflow at ${width}dp');
         for (final label in [
-          'Chat',
-          'Models',
-          'Terminal',
-          'Server',
-          'Settings'
+          'الدردشة',
+          'الموديلات',
+          'الوكيل',
+          'المطوّر',
+          'الإعدادات'
         ]) {
           expect(find.text(label), findsOneWidget,
               reason: 'label $label must render in full');
@@ -61,7 +61,7 @@ void main() {
             HomeBottomNav(current: 0, onTap: (i) => tapped = i),
       ),
     ));
-    await tester.tap(find.text('Settings'));
+    await tester.tap(find.text('الإعدادات'));
     expect(tapped, 4);
   });
 }

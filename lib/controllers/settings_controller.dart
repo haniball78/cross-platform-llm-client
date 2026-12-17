@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import '../core/constants.dart';
 import '../core/haptics.dart';
+import '../core/l10n.dart';
 import '../core/ui.dart';
 import '../services/hive_service.dart';
 import '../services/cli_tools.dart';
@@ -388,6 +389,10 @@ class SettingsController extends GetxController {
             defaultValue: true) ??
         true;
     Haptics.enabled = hapticsEnabled.value;
+    final savedLocale = _hive.getSetting<String>('app_locale');
+    if (savedLocale != null && L10n.supported.containsKey(savedLocale)) {
+      L10n.code.value = savedLocale;
+    }
 
     // Sync controllers with loaded values
     openaiKeyController.text = openaiKey.value;
@@ -1499,6 +1504,12 @@ class SettingsController extends GetxController {
     spacesEnabled.value = value;
     Haptics.selectionClick();
     await _hive.setSetting(AppConstants.keySpacesEnabled, value);
+  }
+
+  Future<void> setAppLocale(String code) async {
+    if (!L10n.supported.containsKey(code)) return;
+    L10n.code.value = code;
+    await _hive.setSetting('app_locale', code);
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {

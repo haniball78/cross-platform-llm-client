@@ -19,17 +19,15 @@ import '../services/update_service.dart';
 import '../services/device_info_service.dart';
 import '../services/device_info_native.dart' as platform_info;
 import '../ffi/sd_ffi_bindings.dart';
-import '../services/cluster_service.dart';
 import '../services/overlay_service.dart';
 import 'package:llama_flutter_android/llama_flutter_android.dart';
-import 'cluster_view.dart';
 import 'agent_skills_view.dart';
-import 'log_view.dart';
 import 'spaces_view.dart';
 import 'tools_view.dart';
 import 'create_bot_sheet.dart';
 import 'bot_skills_sheet.dart';
 import '../core/haptics.dart';
+import '../core/l10n.dart';
 
 const _tabular = [FontFeature.tabularFigures()];
 
@@ -63,8 +61,13 @@ class _BotLetterAvatar extends StatelessWidget {
   }
 }
 
+enum SettingsMode { settings, agent }
+
+/// Settings (5 groups) and Agent sections share one implementation:
+/// reorganization moved sections between tabs, nothing was deleted.
 class SettingsView extends GetView<SettingsController> {
-  const SettingsView({super.key});
+  final SettingsMode mode;
+  const SettingsView({super.key, this.mode = SettingsMode.settings});
 
   /// Deletes a custom bot after a confirm sheet. Chats bound to it
   /// fall back to General Bot: stored sessions do on their own
@@ -103,7 +106,10 @@ class SettingsView extends GetView<SettingsController> {
     final t = AppTokens.of(context);
     return Scaffold(
       backgroundColor: t.bg,
-      appBar: appScreenBar(context, title: 'Settings'),
+      appBar: appScreenBar(context,
+          title: mode == SettingsMode.agent
+              ? 'nav_agent'.loc
+              : 'nav_settings'.loc),
       body: Obx(() {
         final device = Get.find<DeviceInfoService>();
         final showUpdates =
@@ -111,19 +117,37 @@ class SettingsView extends GetView<SettingsController> {
         return ListView(
           padding: kPagePadding,
           children: [
-            const SectionHeader('General',
+            if (mode == SettingsMode.settings) ...[
+            SectionHeader('general'.loc,
                 padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
             AppGroup(dividerIndent: 68, children: [
               _navRow(
                 context,
                 icon: Icons.palette_outlined,
-                title: 'Appearance',
+                title: 'appearance'.loc,
                 value: _themeLabel(),
                 builder: (ctx) => _buildAppearanceGroup(ctx),
               ),
+              _navRow(
+                context,
+                icon: Icons.language_rounded,
+                title: 'language'.loc,
+                value: L10n.supported[L10n.code.value] ?? L10n.code.value,
+                builder: (ctx) => AppGroup(dividerIndent: 68, children: [
+                  for (final e in L10n.supported.entries)
+                    AppRow(
+                      title: e.value,
+                      trailing: L10n.code.value == e.key
+                          ? Icon(Icons.check_rounded,
+                              color: AppTokens.of(ctx).accent)
+                          : null,
+                      onTap: () => controller.setAppLocale(e.key),
+                    ),
+                ]),
+              ),
               AppRow(
                 icon: Icons.vibration_rounded,
-                title: 'Haptic feedback',
+                title: 'haptics'.loc,
                 trailing: Switch(
                   value: controller.hapticsEnabled.value,
                   onChanged: controller.setHapticsEnabled,
@@ -132,47 +156,77 @@ class SettingsView extends GetView<SettingsController> {
                     .setHapticsEnabled(!controller.hapticsEnabled.value),
               ),
             ]),
-            const SectionHeader('Chat'),
+            SectionHeader('chat_section'.loc),
             AppGroup(dividerIndent: 68, children: [
               _navRow(
                 context,
                 icon: Icons.memory_rounded,
-                title: 'Inference mode',
+                title: 'inference_mode'.loc,
                 value: controller.inferenceMode.value == 'local'
-                    ? 'Local'
+                    ? 'local'.loc
                     : 'Cloud',
                 builder: (ctx) => _buildInferenceGroup(ctx),
               ),
               _navRow(
                 context,
                 icon: Icons.chat_bubble_outline_rounded,
-                title: 'System prompt',
+                title: 'system_prompt'.loc,
                 value: controller.globalSystemPrompt.value.trim().isEmpty
-                    ? 'Default'
-                    : 'Custom',
+                    ? 'default_word'.loc
+                    : 'custom'.loc,
                 builder: (ctx) => _buildSystemPromptGroup(ctx),
                 reactive: false,
               ),
               _navRow(
                 context,
                 icon: Icons.tune_rounded,
-                title: 'Model parameters',
+                title: 'model_parameters'.loc,
                 value: controller.temperature.value.toStringAsFixed(2),
                 builder: (ctx) => Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _buildModelParametersGroup(ctx),
-                      const SectionHeader('Stop sequences'),
+                      SectionHeader('stop_sequences'.loc),
                       _buildStopSequencesGroup(ctx),
                     ]),
               ),
             ]),
-            const SectionHeader('Spaces'),
+            ],
+            if (mode == SettingsMode.agent) ...[
+              SectionHeader('phone_agent'.loc,
+                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 8)),
+              AppGroup(dividerIndent: 68, children: [
+                AppRow(
+                  icon: Icons.phone_iphone_rounded,
+                  title: 'phone_agent'.loc,
+                  subtitle: 'phone_agent_hint'.loc,
+                ),
+                if (Get.isRegistered<OverlayService>())
+                  AppRow(
+                    icon: Icons.accessibility_new_rounded,
+                    title: 'accessibility'.loc,
+                    subtitle: Get.find<OverlayService>()
+                            .accessibilityBound
+                            .value
+                        ? 'on'.loc
+                        : Get.find<OverlayService>()
+                                .accessibilityEnabled
+                                .value
+                            ? 'not_running'.loc
+                            : 'off'.loc,
+                    chevron: true,
+                    onTap: () =>
+                        Get.find<OverlayService>().openAccessibilitySettings(),
+                  ),
+              ]),
+            ],
+            if (mode == SettingsMode.agent) ...[
+            SectionHeader('assistants'.loc),
             if (Get.isRegistered<HiveService>())
               AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.workspaces_outline,
-                  title: 'Enable spaces',
+                  title: 'enable_spaces'.loc,
                   subtitle: 'Rules, tools and memory for each kind of chat',
                   trailing: Switch(
                     value: controller.spacesEnabled.value,
@@ -182,7 +236,7 @@ class SettingsView extends GetView<SettingsController> {
                 if (controller.spacesEnabled.value)
                   AppRow(
                     icon: Icons.tune_rounded,
-                    title: 'Manage spaces',
+                    title: 'manage_spaces'.loc,
                     subtitle: 'Edit the rules, tools and memory of each space',
                     trailing: Text(
                         '${Get.find<HiveService>().getSpaces().length} spaces',
@@ -191,7 +245,7 @@ class SettingsView extends GetView<SettingsController> {
                     onTap: () => Get.to(() => const SpacesView()),
                   ),
               ]),
-            const SectionHeader('Bots'),
+            SectionHeader('assistants'.loc),
             // Bots are on by default: the list is always shown.
             // Custom bots can be created here and deleted from
             // their row; built-ins have no delete action. Tapping a
@@ -229,14 +283,14 @@ class SettingsView extends GetView<SettingsController> {
                     ),
                   AppRow(
                     icon: Icons.add_rounded,
-                    title: 'Create bot',
+                    title: 'create_bot'.loc,
                     subtitle: 'Name, instructions and tools for a new bot',
                     chevron: true,
                     onTap: () => showCreateBotSheet(context),
                   ),
                 ]);
               }),
-            const SectionHeader('Tool bundles'),
+            SectionHeader('${'skills'.loc} / ${'tools'.loc}'),
             // The count rebuilds on every tool bundle save/delete, like the
             // Bots list above it. The page itself manages the tool bundles;
             // Settings only navigates to it.
@@ -248,7 +302,7 @@ class SettingsView extends GetView<SettingsController> {
                 return AppGroup(dividerIndent: 68, children: [
                   AppRow(
                     icon: Icons.extension_rounded,
-                    title: 'Tools',
+                    title: 'tools'.loc,
                     subtitle: 'Organised tool bundles for the agent',
                     trailing: Text('${hive.getToolBundles().length} tools',
                         style: t.caption.copyWith(fontSize: 14)),
@@ -257,34 +311,41 @@ class SettingsView extends GetView<SettingsController> {
                   ),
                   AppRow(
                     icon: Icons.auto_awesome_rounded,
-                    title: 'Skills',
+                    title: 'skills'.loc,
                     subtitle: 'Instruction packs the agent loads per task',
                     trailing: Text('${hive.getAgentSkills().length} skills',
                         style: t.caption.copyWith(fontSize: 14)),
                     chevron: true,
                     onTap: () => Get.to(() => const AgentSkillsPage()),
                   ),
+                  AppRow(
+                    icon: Icons.bolt_rounded,
+                    title: 'routines'.loc,
+                    subtitle: 'Saved one-word tasks the agent runs by name',
+                    chevron: true,
+                    onTap: () => Get.to(() => const AgentSkillsPage()),
+                  ),
                 ]);
               }),
-            const SectionHeader('Agent memory'),
+            SectionHeader('agent_memory'.loc),
             if (Get.isRegistered<AgentMemoryService>())
               AppGroup(dividerIndent: 68, children: [
                 _buildMemoryToggleRow(context),
                 _navRow(
                   context,
                   icon: Icons.lightbulb_outline_rounded,
-                  title: 'Saved facts',
+                  title: 'saved_facts'.loc,
                   value:
                       '${Get.find<AgentMemoryService>().facts.length} facts',
                   builder: (ctx) => _buildMemoryFactsPage(ctx),
                 ),
               ]),
-            const SectionHeader('Smart planning'),
+            SectionHeader('smart_planning'.loc),
             if (Get.isRegistered<AgentService>())
               AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.checklist_rounded,
-                  title: 'التخطيط الذكي',
+                  title: 'smart_planning'.loc,
                   subtitle: Get.find<AgentService>()
                           .smartPlanningEnabled
                           .value
@@ -304,12 +365,14 @@ class SettingsView extends GetView<SettingsController> {
                   },
                 ),
               ]),
-            const SectionHeader('Privacy'),
+            ],
+            if (mode == SettingsMode.settings) ...[
+            SectionHeader('privacy_permissions'.loc),
             if (Get.isRegistered<AgentService>())
               AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.privacy_tip_outlined,
-                  title: 'الخصوصية',
+                  title: 'privacy'.loc,
                   subtitle: Get.find<AgentService>().privacyStrict.value
                       ? 'Strict — API keys and tokens are masked before anything is sent to the cloud'
                       : 'Normal — cloud requests are sent unchanged',
@@ -324,41 +387,23 @@ class SettingsView extends GetView<SettingsController> {
                   },
                 ),
               ]),
-            const SectionHeader('Extra guest tools'),
-            if (Get.isRegistered<AgentService>())
-              AppGroup(dividerIndent: 68, children: [
-                AppRow(
-                  icon: Icons.download_rounded,
-                  title: 'Download & search in the guest',
-                  subtitle:
-                      'Lets the agent download files and search file contents in the Linux guest',
-                  trailing: Switch(
-                    value: Get.find<AgentService>()
-                        .extraGuestToolsEnabled
-                        .value,
-                    onChanged: (v) => Get.find<AgentService>()
-                        .setExtraGuestToolsEnabled(v),
-                  ),
-                  onTap: () {
-                    final agent = Get.find<AgentService>();
-                    agent.setExtraGuestToolsEnabled(
-                        !agent.extraGuestToolsEnabled.value);
-                  },
-                ),
-              ]),
-            const SectionHeader('Background tasks'),
+            ],
+            if (mode == SettingsMode.agent) ...[
+            SectionHeader('background_tasks'.loc),
             if (Get.isRegistered<BackgroundTaskService>())
               AppGroup(dividerIndent: 68, children: [
                 _buildBackgroundToggleRow(context),
                 _navRow(
                   context,
                   icon: Icons.work_history_rounded,
-                  title: 'Jobs',
+                  title: 'jobs'.loc,
                   value: _backgroundJobsSummary(),
                   builder: (ctx) => _buildBackgroundJobsPage(ctx),
                 ),
               ]),
-            const SectionHeader('Performance'),
+            ],
+            if (mode == SettingsMode.settings) ...[
+            SectionHeader('performance'.loc),
             AppGroup(dividerIndent: 68, children: [
               _navRow(
                 context,
@@ -371,54 +416,18 @@ class SettingsView extends GetView<SettingsController> {
                 },
                 builder: (ctx) => _buildLiteRtGroup(ctx),
               ),
-              _navRow(
-                context,
-                icon: Icons.image_outlined,
-                title: 'Image generation',
-                // Actual backend of the loaded model when there is
-                // one, else the saved preference — the summary and
-                // the page must never disagree.
-                value: () {
-                  if (Get.isRegistered<LocalImageService>()) {
-                    final img = Get.find<LocalImageService>();
-                    if (img.isModelLoaded.value) {
-                      return img.currentBackend.value == Backend.cpu
-                          ? 'CPU'
-                          : 'GPU';
-                    }
-                  }
-                  return controller.imageGenBackend.value == Backend.cpu
-                      ? 'CPU'
-                      : 'GPU';
-                }(),
-                builder: (ctx) => _buildImageGenerationGroup(ctx),
-              ),
-              if (Get.isRegistered<ClusterService>())
-                AppRow(
-                  icon: Icons.hub_outlined,
-                  title: 'Phone cluster',
-                  trailing: Text(
-                      switch (Get.find<ClusterService>().role) {
-                        ClusterRole.master => 'Master',
-                        ClusterRole.worker => 'Worker',
-                        ClusterRole.off => 'Off',
-                      },
-                      style: AppTokens.of(context).caption.copyWith(fontSize: 14)),
-                  chevron: true,
-                  onTap: () => Get.to(() => const ClusterView()),
-                ),
             ]),
-            const SectionHeader('Permissions & background'),
+            SectionHeader('permissions_background'.loc),
             AppGroup(dividerIndent: 68, children: [
               _buildPermissionsGroup(context),
             ]),
-            const SectionHeader('About'),
+            SectionHeader('about'.loc),
             AppGroup(dividerIndent: 68, children: [
               if (showUpdates) _buildUpdatesRow(context),
               _navRow(
                 context,
                 icon: Icons.smartphone_rounded,
-                title: 'Device',
+                title: 'device'.loc,
                 value: '${device.totalRamGB.value.toStringAsFixed(1)} GB RAM',
                 builder: (ctx) => AppGroup(children: [_buildDeviceCard(ctx)]),
                 reactive: false,
@@ -426,16 +435,10 @@ class SettingsView extends GetView<SettingsController> {
               _navRow(
                 context,
                 icon: Icons.description_outlined,
-                title: 'Licenses',
-                value: 'Open source',
+                title: 'licenses'.loc,
+                value: 'open_source'.loc,
                 builder: (ctx) => _buildLicensesGroup(ctx),
                 reactive: false,
-              ),
-              AppRow(
-                icon: Icons.article_outlined,
-                title: 'Logs',
-                chevron: true,
-                onTap: () => Get.to(() => const LogView()),
               ),
               AppRow(
                 leading: ClipRRect(
@@ -449,6 +452,7 @@ class SettingsView extends GetView<SettingsController> {
                     : 'Version ${controller.appVersion.value} · by orailnoor & techjarves',
               ),
             ]),
+            ],
           ],
         );
       }),
@@ -1796,3 +1800,22 @@ class _SettingsPage extends StatelessWidget {
       );
 }
 
+
+
+/// Image generation settings, moved from Settings > Performance to
+/// the Models section (they are model settings). Same controls.
+class ImageSettingsView extends SettingsView {
+  const ImageSettingsView({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() => ListView(
+          padding: kPagePadding,
+          children: [
+            SectionHeader('image_settings'.loc,
+                padding: const EdgeInsets.fromLTRB(4, 8, 4, 8)),
+            _buildImageGenerationGroup(context),
+          ],
+        ));
+  }
+}

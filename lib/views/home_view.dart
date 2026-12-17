@@ -7,33 +7,33 @@ import '../widgets/chat_drawer.dart';
 import 'chat_view.dart';
 import 'first_run_view.dart';
 import 'model_view.dart';
-import 'server_view.dart';
+import 'developer_view.dart';
 import 'settings_view.dart';
-import 'terminal_view.dart';
 import '../core/haptics.dart';
 import '../core/ui.dart';
+import '../core/l10n.dart';
 
 const _homeTabs = [
   _NavItem(
       icon: Icons.chat_bubble_outline_rounded,
       activeIcon: Icons.chat_bubble_rounded,
-      label: 'Chat'),
+      label: 'nav_chat'),
   _NavItem(
       icon: Icons.layers_outlined,
       activeIcon: Icons.layers_rounded,
-      label: 'Models'),
+      label: 'nav_models'),
   _NavItem(
-      icon: Icons.terminal_outlined,
-      activeIcon: Icons.terminal_rounded,
-      label: 'Terminal'),
+      icon: Icons.smart_toy_outlined,
+      activeIcon: Icons.smart_toy_rounded,
+      label: 'nav_agent'),
   _NavItem(
-      icon: Icons.lan_outlined,
-      activeIcon: Icons.lan_rounded,
-      label: 'Server'),
+      icon: Icons.code_outlined,
+      activeIcon: Icons.code_rounded,
+      label: 'nav_developer'),
   _NavItem(
       icon: Icons.settings_outlined,
       activeIcon: Icons.settings,
-      label: 'Settings'),
+      label: 'nav_settings'),
 ];
 
 class HomeView extends GetView<HomeController> {
@@ -65,8 +65,8 @@ class HomeView extends GetView<HomeController> {
               children: const [
                 ChatView(),
                 ModelView(),
-                TerminalView(),
-                ServerView(),
+                SettingsView(mode: SettingsMode.agent),
+                DeveloperView(),
                 SettingsView()
               ],
             );
@@ -142,7 +142,7 @@ class HomeView extends GetView<HomeController> {
                             Icon(sel ? tab.activeIcon : tab.icon,
                                 color: sel ? accent : muted, size: 20),
                             const SizedBox(height: 3),
-                            Text(tab.label,
+                            Text(tab.label.loc,
                                 style: GoogleFonts.inter(
                                     fontSize: 10,
                                     fontWeight:
@@ -205,7 +205,7 @@ class HomeBottomNav extends StatelessWidget {
                 child: Semantics(
                   selected: current == i,
                   button: true,
-                  label: _homeTabs[i].label,
+                  label: _homeTabs[i].label.loc,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: () => onTap(i),
@@ -239,7 +239,7 @@ class HomeBottomNav extends StatelessWidget {
                             const SizedBox(height: 3),
                             FittedBox(
                               fit: BoxFit.scaleDown,
-                              child: Text(_homeTabs[i].label,
+                              child: Text(_homeTabs[i].label.loc,
                                   maxLines: 1,
                                   softWrap: false,
                                   style: GoogleFonts.inter(
