@@ -66,6 +66,9 @@ class ChatBubble extends StatelessWidget {
                   borderRadius: BorderRadius.circular(18),
                   child: Image.memory(
                     message.decodedImageBytes!,
+                    // Decode at display size, not full resolution:
+                    // full-size decodes made chat scrolling jank.
+                    cacheWidth: 720,
                     gaplessPlayback: true,
                     fit: BoxFit.cover,
                     errorBuilder: (_, __, ___) => Container(
@@ -312,6 +315,7 @@ class ChatBubble extends StatelessWidget {
                 children: [
                   Image.memory(
                     message.decodedImageBytes!,
+                    cacheWidth: 1080,
                     width: double.infinity,
                     gaplessPlayback: true,
                     errorBuilder: (_, __, ___) => Container(

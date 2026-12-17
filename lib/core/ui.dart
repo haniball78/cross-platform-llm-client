@@ -482,7 +482,12 @@ class AppRow extends StatelessWidget {
               Icon(Icons.check_rounded, size: 20, color: t.accent),
             if (chevron) ...[
               const SizedBox(width: 4),
-              Icon(Icons.chevron_right_rounded, size: 20, color: t.faint),
+              Icon(
+                    Directionality.of(context) == TextDirection.rtl
+                        ? Icons.chevron_left_rounded
+                        : Icons.chevron_right_rounded,
+                    size: 20,
+                    color: t.faint),
             ],
           ]),
         ),
@@ -659,10 +664,14 @@ class AppSegmented<T> extends StatelessWidget {
       child: LayoutBuilder(builder: (context, box) {
         final w = box.maxWidth / items.length;
         return Stack(children: [
-          AnimatedPositioned(
+          // Directional: in RTL the Row lays items right-to-left, so a
+          // physical `left` put the thumb under the WRONG item — the
+          // user tapped the highlighted segment and got another tab
+          // (reported 2026-12-17). `start` follows the Row.
+          AnimatedPositionedDirectional(
             duration: const Duration(milliseconds: 220),
             curve: Curves.easeOutCubic,
-            left: w * index,
+            start: w * index,
             top: 0,
             bottom: 0,
             width: w,

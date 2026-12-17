@@ -17,27 +17,40 @@ final _homeTabs = [
   _NavItem(
       icon: Icons.chat_bubble_outline_rounded,
       activeIcon: Icons.chat_bubble_rounded,
-      label: 'ui_chat'.loc),
+      label: 'ui_chat'),
   _NavItem(
       icon: Icons.layers_outlined,
       activeIcon: Icons.layers_rounded,
-      label: 'nav_models'.loc),
+      label: 'nav_models'),
   _NavItem(
       icon: Icons.smart_toy_outlined,
       activeIcon: Icons.smart_toy_rounded,
-      label: 'ui_agent'.loc),
+      label: 'ui_agent'),
   _NavItem(
       icon: Icons.code_outlined,
       activeIcon: Icons.code_rounded,
-      label: 'nav_developer'.loc),
+      label: 'nav_developer'),
   _NavItem(
       icon: Icons.settings_outlined,
       activeIcon: Icons.settings,
-      label: 'ui_settings'.loc),
+      label: 'ui_settings'),
 ];
 
-class HomeView extends GetView<HomeController> {
+class HomeView extends StatefulWidget {
   const HomeView({super.key});
+  @override
+  State<HomeView> createState() => _HomeViewState();
+}
+
+class _HomeViewState extends State<HomeView> {
+  HomeController get controller => Get.find<HomeController>();
+
+  /// Tabs built so far. IndexedStack built ALL five sections at
+  /// startup (two of them full SettingsViews) and kept every Obx
+  /// listener live while hidden — heavy first frame and rebuild
+  /// storms behind the visible tab (jank reported 2026-12-17).
+  /// A tab now builds on first visit and stays alive after that.
+  final _visited = <int>{0};
 
   bool get _isWide {
     // Force bottom navbar for all layouts per user request
@@ -56,18 +69,22 @@ class HomeView extends GetView<HomeController> {
           drawerScrimColor: Colors.black.withValues(alpha: isDark ? 0.6 : 0.32),
           // Edge-swipe only where the sidebar makes sense.
           drawerEnableOpenDragGesture: controller.currentTab.value == 0,
-          drawerEdgeDragWidth: 28,
+          drawerEdgeDragWidth: 16,
           body: showFirstRun
               ? const FirstRunView()
               : Obx(() {
+            final tab = controller.currentTab.value;
+            _visited.add(tab);
+            Widget lazy(int i, Widget child) =>
+                _visited.contains(i) ? child : const SizedBox.shrink();
             final content = IndexedStack(
-              index: controller.currentTab.value,
-              children: const [
-                ChatView(),
-                ModelView(),
-                SettingsView(mode: SettingsMode.agent),
-                DeveloperView(),
-                SettingsView()
+              index: tab,
+              children: [
+                lazy(0, const ChatView()),
+                lazy(1, const ModelView()),
+                lazy(2, const SettingsView(mode: SettingsMode.agent)),
+                lazy(3, const DeveloperView()),
+                lazy(4, const SettingsView()),
               ],
             );
             if (_isWide) {

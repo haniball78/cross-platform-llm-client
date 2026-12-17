@@ -2317,7 +2317,10 @@ class _AttachButton extends StatelessWidget {
         final muted = dark ? const Color(0xFF8E8E93) : const Color(0xFF6E6E73);
         return Stack(children: [
           Positioned(
-            left: origin.dx - 6,
+            // Clamp inside the screen: in RTL the + button sits near
+            // the right edge and origin.dx-6 pushed the 236dp menu
+            // partly off-screen, so taps missed their item.
+            left: (origin.dx - 6).clamp(8.0, screen.width - 244.0),
             bottom: screen.height - origin.dy + 10,
             child: Material(
               color: Colors.transparent,

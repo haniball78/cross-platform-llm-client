@@ -1,10 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-class AttachmentPreview extends StatelessWidget {
+class AttachmentPreview extends StatefulWidget {
   final String fileName;
   final String? fileType;
   final int? fileSize;
@@ -23,6 +24,34 @@ class AttachmentPreview extends StatelessWidget {
     this.onRemove,
     this.compact = false,
   });
+
+  @override
+  State<AttachmentPreview> createState() => _AttachmentPreviewState();
+}
+
+class _AttachmentPreviewState extends State<AttachmentPreview> {
+  // Decoded once, not on every rebuild (base64 of a photo is MBs;
+  // decoding it in build made scrolling/composer jank).
+  Uint8List? _bytes;
+  String? _bytesFor;
+
+  Uint8List? get _decoded {
+    final b64 = widget.imageBase64;
+    if (b64 == null || b64.isEmpty) return null;
+    if (_bytesFor != b64) {
+      _bytesFor = b64;
+      _bytes = base64Decode(b64);
+    }
+    return _bytes;
+  }
+
+  String get fileName => widget.fileName;
+  String? get fileType => widget.fileType;
+  int? get fileSize => widget.fileSize;
+  String? get imagePath => widget.imagePath;
+  String? get imageBase64 => widget.imageBase64;
+  VoidCallback? get onRemove => widget.onRemove;
+  bool get compact => widget.compact;
 
   @override
   Widget build(BuildContext context) {
@@ -134,7 +163,8 @@ class AttachmentPreview extends StatelessWidget {
     if ((fileType ?? _typeFromName(fileName)) != 'image') return null;
     if (imageBase64 != null && imageBase64!.isNotEmpty) {
       return Image.memory(
-        base64Decode(imageBase64!),
+        _decoded!,
+        cacheWidth: 240,
         fit: BoxFit.cover,
         gaplessPlayback: true,
         errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined),
@@ -143,6 +173,7 @@ class AttachmentPreview extends StatelessWidget {
     if (imagePath != null && imagePath!.isNotEmpty) {
       return Image.file(
         File(imagePath!),
+        cacheWidth: 240,
         fit: BoxFit.cover,
         gaplessPlayback: true,
         errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined),
