@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../controllers/chat_controller.dart';
@@ -293,7 +294,7 @@ class _ModelCard extends StatelessWidget {
           title = m.isEmpty ? 'No model selected' : m;
           meta = providerLabel(settings);
           dot = t.accent;
-          action = _ActionChip(t: t, label: 'Change', onTap: _openModels);
+          action = _ActionChip(t: t, label: 'ui_change'.loc, onTap: _openModels);
         case _ModelState.loading:
           icon = Icons.memory_rounded;
           title = _prettyModel(inf.loadedModelName.value.isNotEmpty
@@ -315,7 +316,7 @@ class _ModelCard extends StatelessWidget {
             runtime,
           ].join(' · ');
           dot = t.green;
-          action = _ActionChip(t: t, label: 'Switch', onTap: _openModels);
+          action = _ActionChip(t: t, label: 'ui_switch'.loc, onTap: _openModels);
         case _ModelState.readyImage:
           final backend = img.currentBackend.value;
           icon = Icons.image_outlined;
@@ -323,14 +324,14 @@ class _ModelCard extends StatelessWidget {
           meta =
               'Ready · Image generation · ${backend == Backend.cpu ? 'CPU' : backend.displayName.split(' ').first}';
           dot = t.green;
-          action = _ActionChip(t: t, label: 'Switch', onTap: _openModels);
+          action = _ActionChip(t: t, label: 'ui_switch'.loc, onTap: _openModels);
         case _ModelState.noModels:
           icon = Icons.download_rounded;
           title = 'No model on this device';
           meta = 'Download one to chat offline';
           dot = t.orange;
           action = _ActionChip(
-              t: t, label: 'Browse', primary: true, onTap: _openModels);
+              t: t, label: 'ui_browse'.loc, primary: true, onTap: _openModels);
         case _ModelState.idle:
           final last =
               models.canLoadLastModel ? models.lastLoadedModelName : '';
@@ -342,10 +343,10 @@ class _ModelCard extends StatelessWidget {
           dot = t.faint;
           action = last.isEmpty
               ? _ActionChip(
-                  t: t, label: 'Choose', primary: true, onTap: _openModels)
+                  t: t, label: 'ui_choose'.loc, primary: true, onTap: _openModels)
               : _ActionChip(
                   t: t,
-                  label: 'Load',
+                  label: 'ui_load'.loc,
                   primary: true,
                   onTap: () {
                     Haptics.lightImpact();
@@ -575,7 +576,7 @@ class _GettingStarted extends StatelessWidget {
       ('Chat offline', 'Runs on this device. No account, no server.'),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('How it works', style: t.sectionLabel),
+      Text('ui_how_it_works'.loc, style: t.sectionLabel),
       const SizedBox(height: 14),
       for (var i = 0; i < steps.length; i++)
         Padding(

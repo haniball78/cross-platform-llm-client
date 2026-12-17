@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../core/l10n.dart';
 import 'dart:io' show File, InternetAddressType, NetworkInterface, Platform;
 import 'dart:math' as math;
 
@@ -474,12 +475,12 @@ class ClusterService extends GetxService {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           PrimaryButton(
-            label: 'Load on this phone only',
+            label: 'ui_load_on_this_phone_only'.loc,
             icon: Icons.smartphone_rounded,
             onPressed: () => Navigator.pop(ctx, true),
           ),
-          const SizedBox(height: 10),
-          TonalButton.neutral(ctx, label: 'Cancel', onTap: () => Navigator.pop(ctx, false)),
+          SizedBox(height: 10),
+          TonalButton.neutral(ctx, label: 'ui_cancel'.loc, onTap: () => Navigator.pop(ctx, false)),
         ],
       ),
     );
@@ -492,7 +493,7 @@ class ClusterService extends GetxService {
     if (context == null) return false;
     final share = await showAppSheet<bool>(
       context,
-      title: 'This model fits on this phone',
+      title: 'ui_this_model_fits_on_this_phone'.loc,
       subtitle: '${model.replaceAll(RegExp(r'\.gguf$'), '')} needs about '
           '${_gb(modelMb)}, and this phone has room for it. Running it here '
           'is faster, because sharing sends every word over Wi-Fi. Share it '
@@ -501,7 +502,7 @@ class ClusterService extends GetxService {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           PrimaryButton(
-            label: 'Load on this phone only',
+            label: 'ui_load_on_this_phone_only'.loc,
             icon: Icons.smartphone_rounded,
             onPressed: () => Navigator.pop(ctx, false),
           ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../core/l10n.dart';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -89,12 +90,12 @@ class _CustomBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final hint = Theme.of(context).hintColor;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
         color: hint.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(6),
       ),
-      child: Text('Custom',
+      child: Text('ui_custom'.loc,
           style: GoogleFonts.inter(
               fontSize: 10.5, fontWeight: FontWeight.w600, color: hint)),
     );
@@ -192,7 +193,7 @@ class ChatView extends GetView<ChatController> {
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(0.5),
+        preferredSize: Size.fromHeight(0.5),
         child: Obx(() => Container(
             height: 0.5,
             color: controller.messages.isEmpty
@@ -202,7 +203,7 @@ class ChatView extends GetView<ChatController> {
       titleSpacing: 0,
       leadingWidth: 52,
       leading: IconButton(
-        tooltip: 'Chats',
+        tooltip: 'ui_chats'.loc,
         onPressed: () {
           FocusManager.instance.primaryFocus?.unfocus();
           Get.find<HomeController>().openSidebar();
@@ -275,7 +276,7 @@ class ChatView extends GetView<ChatController> {
         Obx(() {
           if (controller.messages.isEmpty) return const SizedBox.shrink();
           return IconButton(
-            tooltip: 'Agent activity',
+            tooltip: 'ui_agent_activity'.loc,
             icon: Icon(Icons.smart_toy_outlined,
                 size: 20, color: AppTokens.of(context).text),
             onPressed: () => showAgentInspector(context),
@@ -288,7 +289,7 @@ class ChatView extends GetView<ChatController> {
         // zero-file case. No Obx: the button reads no observable
         // (an Obx with nothing to observe throws in GetX).
         IconButton(
-          tooltip: 'Files',
+          tooltip: 'ui_files'.loc,
           icon: Icon(Icons.folder_outlined,
               size: 20, color: AppTokens.of(context).text),
           onPressed: () => _showFilesSheet(context),
@@ -321,7 +322,7 @@ class ChatView extends GetView<ChatController> {
           // empty sessions.
           if (controller.messages.isEmpty) return const SizedBox(width: 8);
           return IconButton(
-              tooltip: 'New chat',
+              tooltip: 'ui_new_chat'.loc,
               icon: Icon(Icons.edit_square,
                   size: 20, color: AppTokens.of(context).text),
               onPressed: () {
@@ -467,8 +468,8 @@ class ChatView extends GetView<ChatController> {
                           borderRadius: BorderRadius.circular(2)),
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  Text('Model',
+                  SizedBox(height: 18),
+                  Text('ui_model'.loc,
                       style: GoogleFonts.inter(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
@@ -496,10 +497,10 @@ class ChatView extends GetView<ChatController> {
                     ),
                   ]),
                   if (usage != null) ...[
-                    const SizedBox(height: 22),
+                    SizedBox(height: 22),
                     Row(children: [
                       Expanded(
-                        child: Text('Context',
+                        child: Text('ui_context'.loc,
                             style: GoogleFonts.inter(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
@@ -523,19 +524,19 @@ class ChatView extends GetView<ChatController> {
                         backgroundColor: isDark
                             ? Colors.white.withValues(alpha: 0.08)
                             : Colors.black.withValues(alpha: 0.06),
-                        color: warn ? const Color(0xFFFF9500) : _accent(ctx),
+                        color: warn ? Color(0xFFFF9500) : _accent(ctx),
                       ),
                     ),
                     if (warn) ...[
-                      const SizedBox(height: 8),
-                      Text('Almost full. Start a new chat for best results.',
+                      SizedBox(height: 8),
+                      Text('ui_almost_full_start_a_new_chat_for_best_results'.loc,
                           style:
                               GoogleFonts.inter(fontSize: 12.5, color: muted)),
                     ],
                   ],
                   if (quickModels.isNotEmpty) ...[
-                    const SizedBox(height: 22),
-                    Text('Local models',
+                    SizedBox(height: 22),
+                    Text('ui_local_models'.loc,
                         style: GoogleFonts.inter(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -625,8 +626,8 @@ class ChatView extends GetView<ChatController> {
                   // greyed out; tapping one opens the Models tab,
                   // where the key is added — never a silent failure.
                   if (cloud != null) ...[
-                    const SizedBox(height: 22),
-                    Text('Cloud models',
+                    SizedBox(height: 22),
+                    Text('ui_cloud_models'.loc,
                         style: GoogleFonts.inter(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -669,13 +670,13 @@ class ChatView extends GetView<ChatController> {
                                   style: GoogleFonts.inter(
                                       fontSize: 12,
                                       color: configured
-                                          ? const Color(0xFF34C759)
-                                          : const Color(0xFFFF9500))),
+                                          ? Color(0xFF34C759)
+                                          : Color(0xFFFF9500))),
                             ]),
                             if (!configured) ...[
-                              const SizedBox(height: 2),
+                              SizedBox(height: 2),
                               Text(
-                                  'Add a key in Models to use these models.',
+                                  'ui_add_a_key_in_models_to_use_these_models'.loc,
                                   style: GoogleFonts.inter(
                                       fontSize: 12, color: muted)),
                             ],
@@ -716,8 +717,8 @@ class ChatView extends GetView<ChatController> {
                   // then cloud grouped by provider — for when he just
                   // wants to pick from everything.
                   if (quickModels.isNotEmpty || cloud != null) ...[
-                    const SizedBox(height: 22),
-                    Text('All',
+                    SizedBox(height: 22),
+                    Text('ui_all'.loc,
                         style: GoogleFonts.inter(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -817,19 +818,19 @@ class ChatView extends GetView<ChatController> {
                         ],
                       ),
                   ],
-                  const SizedBox(height: 24),
+                  SizedBox(height: 24),
                   Row(children: [
                     Expanded(
-                      child: TonalButton.neutral(ctx, label: 'All models',
+                      child: TonalButton.neutral(ctx, label: 'ui_all_models'.loc,
                           onTap: () {
                         Navigator.pop(ctx);
                         Get.find<HomeController>().changeTab(1);
                       }),
                     ),
                     if (info.canUnload) ...[
-                      const SizedBox(width: 10),
+                      SizedBox(width: 10),
                       Expanded(
-                        child: TonalButton.destructive(ctx, label: 'Unload',
+                        child: TonalButton.destructive(ctx, label: 'ui_unload'.loc,
                             onTap: () async {
                           Navigator.pop(ctx);
                           // One tap used to drop both loaded models with no
@@ -851,20 +852,20 @@ class ChatView extends GetView<ChatController> {
                       ),
                     ],
                   ]),
-                  const SizedBox(height: 24),
-                  Text('Phone tools',
+                  SizedBox(height: 24),
+                  Text('ui_phone_tools'.loc,
                       style: GoogleFonts.inter(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                           color: muted)),
-                  const SizedBox(height: 6),
+                  SizedBox(height: 6),
                   Text(
-                      'Let the chat model tap the screen and use wireless debugging.',
+                      'ui_let_the_chat_model_tap_the_screen_and_use_wirele'.loc,
                       style: GoogleFonts.inter(fontSize: 12.5, color: muted)),
-                  const SizedBox(height: 8),
+                  SizedBox(height: 8),
                   Row(children: [
                     Expanded(
-                      child: Text('Phone tools',
+                      child: Text('ui_phone_tools'.loc,
                           style: GoogleFonts.inter(fontSize: 14, color: text)),
                     ),
                     Switch(
@@ -942,14 +943,14 @@ class ChatView extends GetView<ChatController> {
                           borderRadius: BorderRadius.circular(2)),
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  Text('Space',
+                  SizedBox(height: 18),
+                  Text('ui_space'.loc,
                       style: GoogleFonts.inter(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                           color: muted)),
-                  const SizedBox(height: 6),
-                  Text('Rules, tools and memory for this chat',
+                  SizedBox(height: 6),
+                  Text('ui_rules_tools_and_memory_for_this_chat'.loc,
                       style: GoogleFonts.inter(fontSize: 13, color: hint)),
                   const SizedBox(height: 10),
                   for (final space in spaces)
@@ -984,7 +985,7 @@ class ChatView extends GetView<ChatController> {
                                     ),
                                     if (space.cloud ==
                                         SpaceCloudPolicy.localOnly) ...[
-                                      const SizedBox(width: 6),
+                                      SizedBox(width: 6),
                                       Icon(Icons.lock_outline_rounded,
                                           size: 13, color: hint),
                                     ],
@@ -997,16 +998,16 @@ class ChatView extends GetView<ChatController> {
                                           fontSize: 12.5, color: hint)),
                                 ]),
                           ),
-                          const SizedBox(width: 8),
+                          SizedBox(width: 8),
                           if (space.id == activeId)
                             Icon(Icons.check_circle_rounded,
                                 size: 20, color: blue),
                         ]),
                       ),
                     ),
-                  const SizedBox(height: 6),
+                  SizedBox(height: 6),
                   Text(
-                      'Switching space on a chat with history starts a '
+                      'ui_switching_space_on_a_chat_with_history_starts_a'.loc +
                       'new chat.',
                       style: GoogleFonts.inter(fontSize: 11.5, color: hint)),
                 ],
@@ -1062,14 +1063,14 @@ class ChatView extends GetView<ChatController> {
                           borderRadius: BorderRadius.circular(2)),
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  Text('Bot',
+                  SizedBox(height: 18),
+                  Text('ui_bot'.loc,
                       style: GoogleFonts.inter(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                           color: muted)),
-                  const SizedBox(height: 6),
-                  Text('Who you talk to in this chat',
+                  SizedBox(height: 6),
+                  Text('ui_who_you_talk_to_in_this_chat'.loc,
                       style: GoogleFonts.inter(fontSize: 13, color: hint)),
                   const SizedBox(height: 10),
                   for (final bot in bots)
@@ -1155,20 +1156,20 @@ class ChatView extends GetView<ChatController> {
                             color: controller.isOpencodeDirect
                                 ? blue
                                 : hint),
-                        const SizedBox(width: 12),
+                        SizedBox(width: 12),
                         Expanded(
                           child: Column(
                               crossAxisAlignment:
                                   CrossAxisAlignment.start,
                               children: [
-                                Text('opencode مباشر',
+                                Text('ui_direct_opencode'.loc,
                                     style: GoogleFonts.inter(
                                         fontSize: 15,
                                         fontWeight: FontWeight.w600,
                                         color: text)),
-                                const SizedBox(height: 2),
+                                SizedBox(height: 2),
                                 Text(
-                                    'تحكي مع opencode مباشرة، بدون '
+                                    'ui_you_talk_to_opencode_directly_without'.loc +
                                     'الموديل المحلي وبدون متصفح',
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
@@ -1196,19 +1197,19 @@ class ChatView extends GetView<ChatController> {
                           horizontal: 4, vertical: 10),
                       child: Row(children: [
                         Icon(Icons.add_rounded, size: 20, color: blue),
-                        const SizedBox(width: 12),
+                        SizedBox(width: 12),
                         Expanded(
                           child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('Create bot',
+                                Text('ui_create_bot'.loc,
                                     style: GoogleFonts.inter(
                                         fontSize: 15,
                                         fontWeight: FontWeight.w600,
                                         color: text)),
-                                const SizedBox(height: 2),
+                                SizedBox(height: 2),
                                 Text(
-                                    'Name, instructions and tools for a new bot',
+                                    'ui_name_instructions_and_tools_for_a_new_bot'.loc,
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     style: GoogleFonts.inter(
@@ -1218,9 +1219,9 @@ class ChatView extends GetView<ChatController> {
                       ]),
                     ),
                   ),
-                  const SizedBox(height: 6),
+                  SizedBox(height: 6),
                   Text(
-                      'Switching bot on a chat with history starts a '
+                      'ui_switching_bot_on_a_chat_with_history_starts_a'.loc +
                       'new chat.',
                       style: GoogleFonts.inter(fontSize: 11.5, color: hint)),
                 ],
@@ -1266,11 +1267,11 @@ class ChatView extends GetView<ChatController> {
                         fontSize: 18,
                         fontWeight: FontWeight.w600,
                         letterSpacing: -0.3,
-                        color: isDark ? Colors.white : const Color(0xFF0B0B0C))),
-                const SizedBox(height: 12),
+                        color: isDark ? Colors.white : Color(0xFF0B0B0C))),
+                SizedBox(height: 12),
                 if (files.isEmpty)
                   Text(
-                      'No files in this chat yet — ask the agent to share a file.',
+                      'ui_no_files_in_this_chat_yet_ask_the_agent_to_share'.loc,
                       style: GoogleFonts.inter(
                           fontSize: 14, color: Theme.of(ctx).hintColor))
                 else
@@ -1394,12 +1395,12 @@ class ChatView extends GetView<ChatController> {
       if (!inf.isLoadingModel.value) return const SizedBox.shrink();
       final pct = (inf.modelLoadProgress.value * 100).round();
       return Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+        padding: EdgeInsets.fromLTRB(20, 8, 20, 8),
         child:
             Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
             Expanded(
-              child: Text('Loading model',
+              child: Text('ui_loading_model'.loc,
                   style: GoogleFonts.inter(
                       fontSize: 12.5,
                       color: Theme.of(context).hintColor,
@@ -1548,14 +1549,14 @@ class ChatView extends GetView<ChatController> {
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Icon(_spaceIcon(space.kind), size: 13, color: accent),
-          const SizedBox(width: 6),
+          SizedBox(width: 6),
           Text(space.name,
               style: GoogleFonts.inter(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w600,
                   color: accent)),
           if (space.cloud == SpaceCloudPolicy.localOnly) ...[
-            const SizedBox(width: 5),
+            SizedBox(width: 5),
             Icon(Icons.lock_outline_rounded, size: 12, color: accent),
           ],
           const SizedBox(width: 2),
@@ -1672,12 +1673,12 @@ class ChatView extends GetView<ChatController> {
                     color: const Color(0xFFFF3B30).withValues(alpha: 0.10),
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(
-                        color: const Color(0xFFFF3B30).withValues(alpha: 0.3)),
+                        color: Color(0xFFFF3B30).withValues(alpha: 0.3)),
                   ),
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    const _PulsingDot(),
-                    const SizedBox(width: 8),
-                    Text('Listening… tap mic to stop',
+                    _PulsingDot(),
+                    SizedBox(width: 8),
+                    Text('ui_listening_tap_mic_to_stop'.loc,
                         style: GoogleFonts.inter(
                             fontSize: 12,
                             color: const Color(0xFFFF3B30),
@@ -1841,22 +1842,22 @@ class ChatView extends GetView<ChatController> {
                     TextButton(
                       onPressed: () => controller.lastBatchImagesBase64.clear(),
                       style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        minimumSize: const Size(0, 32),
+                        padding: EdgeInsets.symmetric(horizontal: 12),
+                        minimumSize: Size(0, 32),
                         foregroundColor: Theme.of(context).hintColor,
                       ),
-                      child: const Text('Dismiss'),
+                      child: Text('ui_dismiss'.loc),
                     ),
                     const SizedBox(width: 8),
                     FilledButton.icon(
                       onPressed: () => controller.downloadLastBatch(),
                       style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFF34C759),
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        minimumSize: const Size(0, 32),
+                        backgroundColor: Color(0xFF34C759),
+                        padding: EdgeInsets.symmetric(horizontal: 16),
+                        minimumSize: Size(0, 32),
                       ),
-                      icon: const Icon(Icons.download_rounded, size: 16),
-                      label: const Text('Save All'),
+                      icon: Icon(Icons.download_rounded, size: 16),
+                      label: Text('ui_save_all'.loc),
                     ),
                   ],
                 ),
@@ -1893,11 +1894,11 @@ class ChatView extends GetView<ChatController> {
                     TextButton(
                       onPressed: () => controller.batchPrompts.clear(),
                       style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        minimumSize: const Size(0, 32),
+                        padding: EdgeInsets.symmetric(horizontal: 12),
+                        minimumSize: Size(0, 32),
                         foregroundColor: AppTokens.of(context).red,
                       ),
-                      child: const Text('Clear'),
+                      child: Text('ui_clear'.loc),
                     ),
                     const SizedBox(width: 8),
                     FilledButton(
@@ -1906,10 +1907,10 @@ class ChatView extends GetView<ChatController> {
                           : () => controller.generateBatch(),
                       style: FilledButton.styleFrom(
                         backgroundColor: _accent(context),
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        minimumSize: const Size(0, 32),
+                        padding: EdgeInsets.symmetric(horizontal: 16),
+                        minimumSize: Size(0, 32),
                       ),
-                      child: const Text('Start Batch'),
+                      child: Text('ui_start_batch'.loc),
                     ),
                   ],
                 ),
@@ -2068,7 +2069,7 @@ class ChatView extends GetView<ChatController> {
                             if (!controller.batchModeAccepted.value) {
                               final accepted = await confirmSheet(
                                 context,
-                                title: 'Batch generation',
+                                title: 'ui_batch_generation'.loc,
                                 message:
                                     'Generating multiple images back-to-back is demanding. Your device may get warm and use more battery.',
                                 confirmLabel: 'Continue',
@@ -2287,19 +2288,19 @@ class _AttachButton extends StatelessWidget {
     final items = [
       (
         icon: Icons.photo_camera_outlined,
-        label: 'Camera',
+        label: 'ui_camera'.loc,
         enabled: allowMedia,
         onTap: onCamera,
       ),
       (
         icon: Icons.photo_outlined,
-        label: 'Photos',
+        label: 'ui_photos'.loc,
         enabled: allowMedia,
         onTap: onImage,
       ),
       (
         icon: Icons.attach_file_rounded,
-        label: 'Files',
+        label: 'ui_files'.loc,
         enabled: true,
         onTap: onFile,
       ),
@@ -2378,7 +2379,7 @@ class _AttachButton extends StatelessWidget {
                                             letterSpacing: -0.2,
                                             color: fg)),
                                     if (!it.enabled)
-                                      Text('Needs a vision model',
+                                      Text('ui_needs_a_vision_model'.loc,
                                           style: GoogleFonts.inter(
                                               fontSize: 12, color: muted)),
                                   ]),
@@ -2688,11 +2689,11 @@ class _ImageGenIndicatorState extends State<_ImageGenIndicator>
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.stop_rounded,
+                        Icon(Icons.stop_rounded,
                             size: 12, color: Color(0xFFFF3B30)),
-                        const SizedBox(width: 4),
+                        SizedBox(width: 4),
                         Text(
-                          'Cancel',
+                          'ui_cancel'.loc,
                           style: GoogleFonts.inter(
                             fontSize: 11,
                             color: const Color(0xFFFF3B30),

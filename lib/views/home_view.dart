@@ -13,27 +13,27 @@ import '../core/haptics.dart';
 import '../core/ui.dart';
 import '../core/l10n.dart';
 
-const _homeTabs = [
+final _homeTabs = [
   _NavItem(
       icon: Icons.chat_bubble_outline_rounded,
       activeIcon: Icons.chat_bubble_rounded,
-      label: 'nav_chat'),
+      label: 'ui_chat'.loc),
   _NavItem(
       icon: Icons.layers_outlined,
       activeIcon: Icons.layers_rounded,
-      label: 'nav_models'),
+      label: 'nav_models'.loc),
   _NavItem(
       icon: Icons.smart_toy_outlined,
       activeIcon: Icons.smart_toy_rounded,
-      label: 'nav_agent'),
+      label: 'ui_agent'.loc),
   _NavItem(
       icon: Icons.code_outlined,
       activeIcon: Icons.code_rounded,
-      label: 'nav_developer'),
+      label: 'nav_developer'.loc),
   _NavItem(
       icon: Icons.settings_outlined,
       activeIcon: Icons.settings,
-      label: 'nav_settings'),
+      label: 'ui_settings'.loc),
 ];
 
 class HomeView extends GetView<HomeController> {
@@ -141,7 +141,7 @@ class HomeView extends GetView<HomeController> {
                           children: [
                             Icon(sel ? tab.activeIcon : tab.icon,
                                 color: sel ? accent : muted, size: 20),
-                            const SizedBox(height: 3),
+                            SizedBox(height: 3),
                             Text(tab.label.loc,
                                 style: GoogleFonts.inter(
                                     fontSize: 10,
@@ -236,7 +236,7 @@ class HomeBottomNav extends StatelessWidget {
                                 color: current == i ? t.accent : t.muted,
                               ),
                             ),
-                            const SizedBox(height: 3),
+                            SizedBox(height: 3),
                             FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Text(_homeTabs[i].label.loc,

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -406,9 +407,9 @@ class _AgentCard extends StatelessWidget {
               ),
               child: Icon(Icons.list_alt_rounded, size: 16, color: t.accent),
             ),
-            const SizedBox(width: 10),
+            SizedBox(width: 10),
             Text(
-              'Plan',
+              'ui_plan'.loc,
               style: GoogleFonts.inter(
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,

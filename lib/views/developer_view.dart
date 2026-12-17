@@ -25,7 +25,7 @@ class DeveloperView extends StatelessWidget {
             padding: kPagePadding,
             children: [
               SectionHeader('developer_hint'.loc,
-                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 8)),
+                  padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
               AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.terminal_rounded,
@@ -33,33 +33,33 @@ class DeveloperView extends StatelessWidget {
                   chevron: true,
                   onTap: () => Get.to(() => Scaffold(
                         appBar: appScreenBar(context,
-                            title: 'terminal'.loc, showBack: true),
-                        body: const TerminalView(),
+                            title: 'ui_terminal_2'.loc, showBack: true),
+                        body: TerminalView(),
                       )),
                 ),
                 AppRow(
                   icon: Icons.code_rounded,
-                  title: 'cli_tools'.loc,
+                  title: 'ui_cli_tools_2'.loc,
                   chevron: true,
-                  onTap: () => Get.to(() => const CliToolsPage()),
+                  onTap: () => Get.to(() => CliToolsPage()),
                 ),
                 AppRow(
                   icon: Icons.lan_rounded,
                   title: '${'server'.loc} / ${'wireless_pairing'.loc}',
                   chevron: true,
-                  onTap: () => Get.to(() => const ServerView()),
+                  onTap: () => Get.to(() => ServerView()),
                 ),
                 AppRow(
                   icon: Icons.hub_outlined,
-                  title: 'cluster'.loc,
+                  title: 'ui_cluster'.loc,
                   chevron: true,
-                  onTap: () => Get.to(() => const ClusterView()),
+                  onTap: () => Get.to(() => ClusterView()),
                 ),
                 AppRow(
                   icon: Icons.article_outlined,
-                  title: 'logs'.loc,
+                  title: 'ui_logs_2'.loc,
                   chevron: true,
-                  onTap: () => Get.to(() => const LogView()),
+                  onTap: () => Get.to(() => LogView()),
                 ),
               ]),
               if (Get.isRegistered<AgentService>()) ...[
@@ -67,9 +67,9 @@ class DeveloperView extends StatelessWidget {
                 AppGroup(dividerIndent: 68, children: [
                   AppRow(
                     icon: Icons.download_rounded,
-                    title: 'Download & search in the guest',
+                    title: 'ui_download_search_in_the_guest'.loc,
                     subtitle:
-                        'Lets the agent download files and search file contents in the Linux guest',
+                        'ui_lets_the_agent_download_files_and_search_file_co'.loc,
                     trailing: Switch(
                       value: Get.find<AgentService>()
                           .extraGuestToolsEnabled

@@ -52,7 +52,7 @@ class ModelView extends GetView<ModelController> {
             }
             return _TextAction(
               icon: Icons.add_rounded,
-              label: 'import'.loc,
+              label: 'ui_import'.loc,
               color: t.accent,
               onTap: controller.isImporting.value
                   ? null
@@ -123,7 +123,7 @@ class ModelView extends GetView<ModelController> {
       final busy =
           controller.isImporting.value || inference.isLoadingModel.value;
       return PillButton(
-        label: 'Import file',
+        label: 'ui_import_file'.loc,
         icon: Icons.file_upload_outlined,
         onPressed: busy ? null : () => _showImportSheet(context),
       );
@@ -155,13 +155,13 @@ class ModelView extends GetView<ModelController> {
   void _showImportSheet(BuildContext context) {
     showAppSheet<void>(
       context,
-      title: 'Import model',
-      subtitle: 'Add .gguf, .litertlm or .safetensors files from your phone.',
+      title: 'ui_import_model'.loc,
+      subtitle: 'ui_add_gguf_litertlm_or_safetensors_files_from_your'.loc,
       builder: (ctx) => AppGroup(dividerIndent: 68, children: [
         AppRow(
           icon: Icons.insert_drive_file_outlined,
-          title: 'Import file',
-          subtitle: 'Choose a single model file',
+          title: 'ui_import_file'.loc,
+          subtitle: 'ui_choose_a_single_model_file'.loc,
           chevron: true,
           onTap: () {
             Navigator.pop(ctx);
@@ -171,8 +171,8 @@ class ModelView extends GetView<ModelController> {
         if (controller.supportsFolderImport)
           AppRow(
             icon: Icons.folder_open_rounded,
-            title: 'Import from folder',
-            subtitle: 'Scan a folder and pick the models to add',
+            title: 'ui_import_from_folder'.loc,
+            subtitle: 'ui_scan_a_folder_and_pick_the_models_to_add'.loc,
             chevron: true,
             onTap: () {
               Navigator.pop(ctx);
@@ -194,7 +194,7 @@ class ModelView extends GetView<ModelController> {
     }
     final chosen = await showAppSheet<List<FolderModelFile>>(
       context,
-      title: 'Models in folder',
+      title: 'ui_models_in_folder'.loc,
       subtitle: '${files.length} ${files.length == 1 ? 'file' : 'files'} found',
       builder: (_) => _FolderImportList(files: files, controller: controller),
     );
@@ -206,11 +206,11 @@ class ModelView extends GetView<ModelController> {
   Widget _buildEmptyLibrary(BuildContext context) {
     return EmptyState(
       icon: Icons.download_rounded,
-      title: 'No models on this phone yet',
+      title: 'ui_no_models_on_this_phone_yet'.loc,
       message: 'Download one from Browse, or import a model file.',
       action: Wrap(spacing: 8, children: [
         PillButton(
-          label: 'Browse models',
+          label: 'ui_browse_models'.loc,
           primary: true,
           onPressed: () => controller.modelScope.value = 'browse',
         ),
@@ -255,14 +255,14 @@ class ModelView extends GetView<ModelController> {
       }
 
       return Padding(
-        padding: const EdgeInsets.only(bottom: 16),
+        padding: EdgeInsets.only(bottom: 16),
         child: _ActiveCard(
           icon: icon,
           title: _prettyModel(name),
           meta: meta,
           dot: t.green,
           action: PillButton(
-            label: 'Unload',
+            label: 'ui_unload'.loc,
             onPressed: busy ? null : () => _confirmUnloadModel(context, _prettyModel(name)),
           ),
         ),
@@ -407,7 +407,7 @@ class ModelView extends GetView<ModelController> {
       meta: 'Cloud · $providerName',
       dot: hasSelectedModel ? t.accent : t.faint,
       action: PillButton(
-        label: 'Change',
+        label: 'ui_change'.loc,
         onPressed: provider == null
             ? null
             : () {
@@ -453,9 +453,9 @@ class ModelView extends GetView<ModelController> {
                   color: t.orange,
                 ),
               ),
-              const SizedBox(width: 8),
+              SizedBox(width: 8),
               Expanded(
-                child: Text('Loading into memory',
+                child: Text('ui_loading_into_memory'.loc,
                     style: t.caption.copyWith(color: t.text)),
               ),
               if (progress > 0)
@@ -532,7 +532,7 @@ class ModelView extends GetView<ModelController> {
                   if (controller.externalDownloadId.value != null)
                     _IconAction(
                       icon: Icons.close_rounded,
-                      tooltip: 'Cancel download',
+                      tooltip: 'ui_cancel_download'.loc,
                       destructive: true,
                       onPressed: controller.cancelExternalDownload,
                     ),
@@ -670,10 +670,10 @@ class ModelView extends GetView<ModelController> {
                     ],
                   ),
                 ),
-                const SizedBox(width: 4),
+                SizedBox(width: 4),
                 _IconAction(
                   icon: Icons.more_horiz_rounded,
-                  tooltip: 'Provider settings',
+                  tooltip: 'ui_provider_settings'.loc,
                   onPressed: () =>
                       _showProviderActionsSheet(context, cloud, provider),
                 ),
@@ -772,7 +772,7 @@ class ModelView extends GetView<ModelController> {
                 ),
               ],
             ),
-            const SizedBox(height: 20),
+            SizedBox(height: 20),
             AppGroup(
               dividerIndent: 68,
               children: [
@@ -780,7 +780,7 @@ class ModelView extends GetView<ModelController> {
                   AppRow(
                     icon: Icons.key_outlined,
                     title: configured ? 'Update API key' : 'Add API key',
-                    subtitle: 'Required before selecting live models',
+                    subtitle: 'ui_required_before_selecting_live_models'.loc,
                     chevron: true,
                     onTap: () {
                       Navigator.pop(ctx);
@@ -830,7 +830,7 @@ class ModelView extends GetView<ModelController> {
     showAppSheet<void>(
       context,
       title: '${provider.name} API key',
-      subtitle: 'Save the key to verify it and load live models.',
+      subtitle: 'ui_save_the_key_to_verify_it_and_load_live_models'.loc,
       builder: (ctx) {
         final t = AppTokens.of(ctx);
         return Column(
@@ -872,12 +872,12 @@ class ModelView extends GetView<ModelController> {
                 child: _buildErrorBox(ctx, error),
               );
             }),
-            const SizedBox(height: 20),
+            SizedBox(height: 20),
             Row(
               children: [
                 Expanded(
                   child: TonalButton.neutral(ctx,
-                      label: 'Cancel', onTap: () => Navigator.pop(ctx)),
+                      label: 'ui_cancel'.loc, onTap: () => Navigator.pop(ctx)),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -919,7 +919,7 @@ class ModelView extends GetView<ModelController> {
     final obscureCustomKey = true.obs;
     showAppSheet<void>(
       context,
-      title: 'Custom provider',
+      title: 'ui_custom_provider'.loc,
       subtitle:
           'Use any OpenAI-compatible endpoint. Enter the base URL without /chat/completions.',
       builder: (ctx) {
@@ -933,9 +933,9 @@ class ModelView extends GetView<ModelController> {
               if (profiles.isEmpty) return const SizedBox.shrink();
               final selected = cloud.customProfileIndex;
               return Padding(
-                padding: const EdgeInsets.only(bottom: 16),
+                padding: EdgeInsets.only(bottom: 16),
                 child: AppField(
-                  label: 'Saved provider',
+                  label: 'ui_saved_provider'.loc,
                   child: Row(
                     children: [
                       Expanded(
@@ -970,10 +970,10 @@ class ModelView extends GetView<ModelController> {
                           },
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      SizedBox(width: 8),
                       _SquareIconButton(
                         icon: Icons.add_rounded,
-                        tooltip: 'Add another provider',
+                        tooltip: 'ui_add_another_provider'.loc,
                         onTap: cloud.beginNewCustomProfile,
                       ),
                     ],
@@ -990,16 +990,16 @@ class ModelView extends GetView<ModelController> {
               );
             }),
             AppField(
-              label: 'Provider name',
+              label: 'ui_provider_name'.loc,
               child: TextField(
                 controller: cloud.customNameController,
                 style: t.body,
                 decoration: _sheetInput(ctx, hint: 'My endpoint'),
               ),
             ),
-            const SizedBox(height: 14),
+            SizedBox(height: 14),
             AppField(
-              label: 'Base URL',
+              label: 'ui_base_url'.loc,
               child: TextField(
                 controller: cloud.customBaseUrlController,
                 keyboardType: TextInputType.url,
@@ -1008,9 +1008,9 @@ class ModelView extends GetView<ModelController> {
                 decoration: _sheetInput(ctx, hint: 'https://example.com/v1'),
               ),
             ),
-            const SizedBox(height: 14),
+            SizedBox(height: 14),
             AppField(
-              label: 'API key',
+              label: 'ui_api_key'.loc,
               child: Obx(
                 () => TextField(
                   controller: cloud.customApiKeyController,
@@ -1039,9 +1039,9 @@ class ModelView extends GetView<ModelController> {
                 ),
               ),
             ),
-            const SizedBox(height: 14),
+            SizedBox(height: 14),
             AppField(
-              label: 'Model ID',
+              label: 'ui_model_id'.loc,
               child: TextField(
                 controller: cloud.customModelController,
                 autocorrect: false,
@@ -1049,9 +1049,9 @@ class ModelView extends GetView<ModelController> {
                 decoration: _sheetInput(ctx, hint: 'e.g. llama-3.1-8b'),
               ),
             ),
-            const SizedBox(height: 24),
+            SizedBox(height: 24),
             PrimaryButton(
-              label: 'Save and select',
+              label: 'ui_save_and_select'.loc,
               onPressed: () async {
                 final nav = Navigator.of(ctx);
                 await cloud.saveCustomProvider();
@@ -1208,7 +1208,7 @@ class ModelView extends GetView<ModelController> {
                       ),
                     _TextAction(
                       icon: Icons.refresh_rounded,
-                      label: 'Refresh',
+                      label: 'ui_refresh'.loc,
                       busy: isLoading,
                       onTap: isLoading || !canFetch
                           ? null
@@ -1217,15 +1217,15 @@ class ModelView extends GetView<ModelController> {
                   ],
                 ),
                 if (error != null) ...[
-                  const SizedBox(height: 8),
+                  SizedBox(height: 8),
                   _buildErrorBox(ctx, error),
                 ],
-                const SizedBox(height: 10),
+                SizedBox(height: 10),
                 Expanded(child: modelList),
-                const SizedBox(height: 12),
+                SizedBox(height: 12),
                 TonalButton.neutral(
                   ctx,
-                  label: 'Use a custom model ID',
+                  label: 'ui_use_a_custom_model_id'.loc,
                   onTap: () =>
                       _showCustomModelIdDialog(context, cloud, provider),
                 ),
@@ -1241,11 +1241,11 @@ class ModelView extends GetView<ModelController> {
     BuildContext context,
     CloudProviderInfo provider,
   ) {
-    return const Center(
+    return Center(
       child: SingleChildScrollView(
         child: EmptyState(
           icon: Icons.inbox_outlined,
-          title: 'No models loaded',
+          title: 'ui_no_models_loaded'.loc,
           message:
               'Add an API key to update the live list, or use a custom model ID.',
         ),
@@ -1263,7 +1263,7 @@ class ModelView extends GetView<ModelController> {
     showAppSheet<void>(
       context,
       title: 'Custom ${provider.name} model',
-      subtitle: 'Enter the exact model ID the provider expects.',
+      subtitle: 'ui_enter_the_exact_model_id_the_provider_expects'.loc,
       builder: (ctx) {
         final t = AppTokens.of(ctx);
         return Column(
@@ -1271,7 +1271,7 @@ class ModelView extends GetView<ModelController> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             AppField(
-              label: 'Model ID',
+              label: 'ui_model_id'.loc,
               child: TextField(
                 controller: textController,
                 autofocus: true,
@@ -1280,17 +1280,17 @@ class ModelView extends GetView<ModelController> {
                 decoration: _sheetInput(ctx, hint: 'provider/model-name'),
               ),
             ),
-            const SizedBox(height: 20),
+            SizedBox(height: 20),
             Row(
               children: [
                 Expanded(
                   child: TonalButton.neutral(ctx,
-                      label: 'Cancel', onTap: () => Navigator.pop(ctx)),
+                      label: 'ui_cancel'.loc, onTap: () => Navigator.pop(ctx)),
                 ),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Expanded(
                   child: PrimaryButton(
-                    label: 'Select',
+                    label: 'ui_select'.loc,
                     onPressed: () async {
                       final value = textController.text.trim();
                       if (value.isEmpty) return;
@@ -1449,8 +1449,8 @@ class ModelView extends GetView<ModelController> {
               child: Row(
                 children: [
                   Icon(Icons.sd_storage_outlined, size: 18, color: t.muted),
-                  const SizedBox(width: 10),
-                  Expanded(child: Text('Size', style: t.body)),
+                  SizedBox(width: 10),
+                  Expanded(child: Text('ui_size'.loc, style: t.body)),
                   Text(
                     controller.modelSizeLabel(model),
                     style: t.bodyStrong.copyWith(fontFeatures: _tabular),
@@ -1458,18 +1458,18 @@ class ModelView extends GetView<ModelController> {
                 ],
               ),
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             AppNotice(
               'Wi-Fi is recommended. Keep the app open while it downloads.',
               icon: Icons.wifi_rounded,
               color: t.orange,
             ),
-            const SizedBox(height: 20),
+            SizedBox(height: 20),
             Row(
               children: [
                 Expanded(
                   child: TonalButton.neutral(ctx,
-                      label: 'Cancel', onTap: () => Navigator.of(ctx).pop()),
+                      label: 'ui_cancel'.loc, onTap: () => Navigator.of(ctx).pop()),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -1497,7 +1497,7 @@ class ModelView extends GetView<ModelController> {
       BuildContext context, String filename) async {
     final confirmed = await confirmSheet(
       context,
-      title: 'Delete model?',
+      title: 'ui_delete_model'.loc,
       message: '$filename will be permanently removed from this device.',
       confirmLabel: 'Delete',
       destructive: true,
@@ -1573,7 +1573,7 @@ class ModelView extends GetView<ModelController> {
           primaryAction = AppTag('Loaded', color: t.green);
         } else if (library) {
           primaryAction = _SoftButton(
-            label: 'Load',
+            label: 'ui_load'.loc,
             onPressed: disableActions
                 ? null
                 : () => controller.loadModel(actualFilename),
@@ -1581,14 +1581,14 @@ class ModelView extends GetView<ModelController> {
         } else {
           primaryAction = Row(mainAxisSize: MainAxisSize.min, children: [
             Icon(Icons.check_rounded, size: 15, color: t.muted),
-            const SizedBox(width: 4),
-            Text('On phone', style: t.small),
+            SizedBox(width: 4),
+            Text('ui_on_phone'.loc, style: t.small),
           ]);
         }
       } else {
         primaryAction = _RoundIconButton(
           icon: Icons.arrow_downward_rounded,
-          tooltip: 'Download',
+          tooltip: 'ui_download'.loc,
           onPressed:
               disableActions ? null : () => _confirmDownload(context, model),
         );
@@ -1791,9 +1791,9 @@ class ModelView extends GetView<ModelController> {
     final models = controller.filteredDisplayedModels;
     if (models.isEmpty) {
       return [
-        const EmptyState(
+        EmptyState(
             icon: Icons.search_off_rounded,
-            title: 'No models here yet',
+            title: 'ui_no_models_here_yet'.loc,
             message: 'Try another type.'),
       ];
     }
@@ -1828,8 +1828,8 @@ class ModelView extends GetView<ModelController> {
     if (picks.isEmpty) return const SizedBox.shrink();
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Padding(
-        padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
-        child: Text('Recommended', style: t.label),
+        padding: EdgeInsets.fromLTRB(4, 0, 4, 10),
+        child: Text('ui_recommended'.loc, style: t.label),
       ),
       SizedBox(
         height: 172,
@@ -1863,7 +1863,7 @@ class ModelView extends GetView<ModelController> {
       } else {
         action = _RoundIconButton(
           icon: Icons.arrow_downward_rounded,
-          tooltip: 'Download',
+          tooltip: 'ui_download'.loc,
           onPressed: busy ? null : () => _confirmDownload(context, model),
         );
       }
@@ -1981,13 +1981,13 @@ class ModelView extends GetView<ModelController> {
             if (model.description.trim().isNotEmpty)
               Text(model.description, style: t.body.copyWith(color: t.muted)),
             if (tags.isNotEmpty) ...[
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               Wrap(spacing: 6, runSpacing: 6, children: tags),
             ],
             if (onLoad != null) ...[
-              const SizedBox(height: 18),
+              SizedBox(height: 18),
               PrimaryButton(
-                label: 'Load model',
+                label: 'ui_load_model_2'.loc,
                 icon: Icons.play_arrow_rounded,
                 onPressed: () {
                   Navigator.pop(ctx);
@@ -1996,9 +1996,9 @@ class ModelView extends GetView<ModelController> {
               ),
             ],
             if (!downloaded && !disabled) ...[
-              const SizedBox(height: 18),
+              SizedBox(height: 18),
               PrimaryButton(
-                label: 'Download',
+                label: 'ui_download'.loc,
                 icon: Icons.arrow_downward_rounded,
                 onPressed: () {
                   Navigator.pop(ctx);
@@ -2056,9 +2056,9 @@ class ModelView extends GetView<ModelController> {
               icon: Icons.visibility_outlined,
             ),
             if (!downloading) ...[
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               PillButton(
-                label: 'Download vision file',
+                label: 'ui_download_vision_file'.loc,
                 icon: Icons.download_rounded,
                 primary: true,
                 onPressed: () => controller.downloadVisionFile(model),
@@ -2073,7 +2073,7 @@ class ModelView extends GetView<ModelController> {
   Future<void> _confirmRemoveCustom(BuildContext context, AiModel model) async {
     final confirmed = await confirmSheet(
       context,
-      title: 'Remove from list?',
+      title: 'ui_remove_from_list'.loc,
       message: '${model.name} will be removed from your models. You can add it '
           'again later with the correct URL.',
       confirmLabel: 'Remove',
@@ -2437,7 +2437,7 @@ class _FolderImportListState extends State<_FolderImportList> {
                     : _selected.add(f.uri)),
           ),
       ]),
-      const SizedBox(height: 16),
+      SizedBox(height: 16),
       PrimaryButton(
         label: picked.isEmpty
             ? 'Nothing selected'
@@ -2445,8 +2445,8 @@ class _FolderImportListState extends State<_FolderImportList> {
         icon: Icons.download_rounded,
         onPressed: picked.isEmpty ? null : () => Navigator.pop(context, picked),
       ),
-      const SizedBox(height: 8),
-      Text('Files are copied into app storage, so make sure there is room.',
+      SizedBox(height: 8),
+      Text('ui_files_are_copied_into_app_storage_so_make_sure_t'.loc,
           textAlign: TextAlign.center, style: t.small),
     ]);
   }

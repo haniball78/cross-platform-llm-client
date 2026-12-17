@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../core/l10n.dart';
 import 'dart:io';
 import 'dart:ui';
 
@@ -81,7 +82,7 @@ class ImageGenerationNotificationService {
     }
     service.invoke('progress', {'content': details});
     await _showProgress(
-      title: 'Image generation running',
+      title: 'ui_image_generation_running'.loc,
       body: '0% · Step 0 of $steps',
       progress: 0,
       maxProgress: steps <= 0 ? 100 : steps,
@@ -104,7 +105,7 @@ class ImageGenerationNotificationService {
         : 'Working$elapsed';
     FlutterBackgroundService().invoke('progress', {'content': body});
     await _showProgress(
-      title: 'Image generation running',
+      title: 'ui_image_generation_running'.loc,
       body: body,
       progress: total > 0 ? step.clamp(0, total).toInt() : 0,
       maxProgress: total <= 0 ? 100 : total,
@@ -116,7 +117,7 @@ class ImageGenerationNotificationService {
     if (!Platform.isAndroid) return;
     FlutterBackgroundService().invoke('progress', {'content': 'Decoding image...'});
     await _showProgress(
-      title: 'Finishing image',
+      title: 'ui_finishing_image'.loc,
       body: 'Decoding image...',
       progress: 100,
       maxProgress: 100,
@@ -227,7 +228,7 @@ void imageGenerationBackgroundStart(ServiceInstance service) async {
       final content = event?['content'] as String? ??
           'You can leave the app. We will notify you when it finishes.';
       service.setForegroundNotificationInfo(
-        title: 'Image generation running',
+        title: 'ui_image_generation_running'.loc,
         content: content,
       );
     });

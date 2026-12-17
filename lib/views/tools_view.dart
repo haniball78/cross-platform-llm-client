@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 
 import '../core/ui.dart';
@@ -28,16 +29,16 @@ class ToolsPage extends StatelessWidget {
     final t = AppTokens.of(context);
     return Scaffold(
       backgroundColor: t.bg,
-      appBar: appScreenBar(context, title: 'Tools'),
+      appBar: appScreenBar(context, title: 'ui_tools'.loc),
       body: ListView(
         padding: kPagePadding,
         children: [
           AppGroup(dividerIndent: 68, children: [
             AppRow(
-              key: const Key('create_tool_row'),
+              key: Key('create_tool_row'),
               icon: Icons.add_rounded,
-              title: 'Create tool bundle',
-              subtitle: 'Name, category, instructions and tools',
+              title: 'ui_create_tool_bundle'.loc,
+              subtitle: 'ui_name_category_instructions_and_tools'.loc,
               chevron: true,
               onTap: () => showCreateToolSheet(context),
             ),
@@ -69,11 +70,11 @@ class ToolsPage extends StatelessWidget {
                 ],
               );
             }),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            padding: EdgeInsets.symmetric(horizontal: 6),
             child: Text(
-              'A tool bundle is a named bundle of tools. The agent loads only '
+              'ui_a_tool_bundle_is_a_named_bundle_of_tools_the_age'.loc +
               'the tool bundles a run needs, so it sees fewer tools and stays '
               'focused. Built-in tool bundles ship with the app; custom tool bundles '
               'are yours to edit and delete.',

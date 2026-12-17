@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 
 import '../core/ui.dart';
@@ -23,7 +24,7 @@ Future<void> showBotToolsSheet(BuildContext context, Bot bot) async {
   await showAppSheet<void>(
     context,
     title: 'Tools for ${bot.name}',
-    subtitle: 'Which tool bundles this bot loads. A tool bundle switched off in '
+    subtitle: 'ui_which_tool_bundles_this_bot_loads_a_tool_bundle_'.loc +
         'Tools stays off even when assigned here.',
     builder: (ctx) => _BotToolsForm(bot: bot),
   );
@@ -89,9 +90,9 @@ class _BotToolsFormState extends State<_BotToolsForm> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+          padding: EdgeInsets.fromLTRB(6, 0, 6, 8),
           child: Text(
-            'Assigned tool bundles load when this bot runs. A tool bundle that is '
+            'ui_assigned_tool_bundles_load_when_this_bot_runs_a_'.loc +
             'switched off in Tools stays off until you re-enable it '
             'there.',
             style: t.small,
@@ -139,10 +140,10 @@ class _BotToolsFormState extends State<_BotToolsForm> {
                 ),
             ]),
           ],
-        const SizedBox(height: 16),
+        SizedBox(height: 16),
         PrimaryButton(
-          key: const Key('save_bot_tools'),
-          label: 'Save',
+          key: Key('save_bot_tools'),
+          label: 'ui_save'.loc,
           onPressed: _save,
         ),
       ],

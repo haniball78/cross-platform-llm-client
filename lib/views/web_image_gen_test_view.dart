@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import '../core/l10n.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -64,46 +65,46 @@ class _WebImageGenTestViewState extends State<WebImageGenTestView> {
     return Scaffold(
       backgroundColor: isDark ? Colors.black : Colors.white,
       appBar: AppBar(
-        title: Text('WebGPU Image Gen Test',
+        title: Text('ui_webgpu_image_gen_test'.loc,
             style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
         backgroundColor: isDark ? Colors.black : Colors.white,
       ),
       body: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Model',
+            Text('ui_model'.loc,
                 style: GoogleFonts.inter(fontSize: 12, color: Colors.grey)),
-            Text('CyberRealistic-LCM (WebGPU → Metal on Apple)',
+            Text('ui_cyberrealistic_lcm_webgpu_metal_on_apple'.loc,
                 style: GoogleFonts.inter(
                     fontSize: 15, fontWeight: FontWeight.w500)),
-            const SizedBox(height: 16),
+            SizedBox(height: 16),
             TextField(
               controller: _promptCtrl,
               decoration: InputDecoration(
-                hintText: 'Enter prompt...',
+                hintText: 'ui_enter_prompt'.loc,
                 border:
                     OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
               ),
               maxLines: 2,
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             Row(
               children: [
                 ElevatedButton(
                   onPressed:
                       _localImage.isModelLoaded.value ? null : _loadModel,
-                  child: const Text('Load Model'),
+                  child: Text('ui_load_model'.loc),
                 ),
-                const SizedBox(width: 12),
+                SizedBox(width: 12),
                 ElevatedButton(
                   onPressed: _localImage.isModelLoaded.value ? _generate : null,
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF3FA37A),
+                    backgroundColor: Color(0xFF3FA37A),
                     foregroundColor: Colors.white,
                   ),
-                  child: const Text('Generate'),
+                  child: Text('ui_generate'.loc),
                 ),
               ],
             ),

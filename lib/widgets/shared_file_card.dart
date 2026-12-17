@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -107,13 +108,13 @@ class SharedFileCard extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 6),
+          SizedBox(height: 6),
           Align(
             alignment: Alignment.centerRight,
             child: TextButton.icon(
               onPressed: () => _share(context),
-              icon: const Icon(Icons.share_outlined, size: 16),
-              label: const Text('Share'),
+              icon: Icon(Icons.share_outlined, size: 16),
+              label: Text('ui_share'.loc),
             ),
           ),
         ],

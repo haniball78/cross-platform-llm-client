@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../core/l10n.dart';
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -41,7 +42,7 @@ Future<String?> showCreateAgentSkillSheet(
   return showAppSheet<String>(
     context,
     title: skill == null ? 'Create skill' : 'Edit ${skill.name}',
-    subtitle: 'Name, category, triggers and instructions for a skill',
+    subtitle: 'ui_name_category_triggers_and_instructions_for_a_sk'.loc,
     builder: (ctx) => _CreateAgentSkillForm(
       skill: skill,
       initialCategory: skill?.category ?? initialCategory,
@@ -269,7 +270,7 @@ class _CreateAgentSkillFormState extends State<_CreateAgentSkillForm> {
       mainAxisSize: MainAxisSize.min,
       children: [
         AppField(
-          label: 'Name',
+          label: 'ui_name'.loc,
           child: TextField(
             key: const Key('skill_name_field'),
             controller: _name,
@@ -283,24 +284,24 @@ class _CreateAgentSkillFormState extends State<_CreateAgentSkillForm> {
         ),
         if (_nameError != null)
           Padding(
-            padding: const EdgeInsets.only(left: 2, top: 6),
+            padding: EdgeInsets.only(left: 2, top: 6),
             child: Text(_nameError!, style: t.small.copyWith(color: t.red)),
           ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         AppField(
-          label: 'Description',
+          label: 'ui_description'.loc,
           helper: 'One line for the list.',
           child: TextField(
-            key: const Key('skill_description_field'),
+            key: Key('skill_description_field'),
             controller: _description,
             style: t.body,
             decoration:
                 appInputDecoration(context, hint: 'What this skill is for'),
           ),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         AppField(
-          label: 'Category',
+          label: 'ui_category'.loc,
           helper: 'Groups the skill in the list. The AI button below can '
               'suggest one from your text.',
           child: Wrap(
@@ -344,50 +345,50 @@ class _CreateAgentSkillFormState extends State<_CreateAgentSkillForm> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   TextButton(
-                    key: const Key('skill_classify_dismiss'),
+                    key: Key('skill_classify_dismiss'),
                     onPressed: () => setState(() => _suggestion = null),
-                    child: const Text('تجاهل'),
+                    child: Text('ui_ignore'.loc),
                   ),
                   TextButton(
-                    key: const Key('skill_classify_apply'),
+                    key: Key('skill_classify_apply'),
                     onPressed: _applySuggestion,
-                    child: const Text('تطبيق'),
+                    child: Text('ui_apply'.loc),
                   ),
                 ],
               ),
             ),
           ]),
         ],
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         AppField(
-          label: 'Triggers',
+          label: 'ui_triggers'.loc,
           helper: 'Words or short phrases, separated by commas. The agent '
               'loads this skill when the task mentions one of them.',
           child: TextField(
-            key: const Key('skill_triggers_field'),
+            key: Key('skill_triggers_field'),
             controller: _triggers,
             style: t.body,
             decoration:
                 appInputDecoration(context, hint: 'tap, screen, phone'),
           ),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         AppField(
-          label: 'Guest tools',
+          label: 'ui_guest_tools'.loc,
           helper: 'Programs in the Ubuntu guest this skill\'s steps run '
               'through guestShell, separated by commas. Leave empty '
               'when the skill uses app tools or chat only.',
           child: TextField(
-            key: const Key('skill_guest_tools_field'),
+            key: Key('skill_guest_tools_field'),
             controller: _guestTools,
             style: t.body,
             decoration:
                 appInputDecoration(context, hint: 'python3, curl'),
           ),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         AppField(
-          label: 'Instructions',
+          label: 'ui_instructions'.loc,
           helper: 'How the agent should do this kind of work. Appended to '
               'the prompt when the skill loads — keep it focused, small '
               'local models pay for every token.',
@@ -412,13 +413,13 @@ class _CreateAgentSkillFormState extends State<_CreateAgentSkillForm> {
             child: Text(_instructionsError!,
                 style: t.small.copyWith(color: t.red)),
           ),
-        const SizedBox(height: 12),
-        const SectionHeader('Tools (advisory)',
+        SizedBox(height: 12),
+        SectionHeader('Tools (advisory)',
             padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
         Padding(
-          padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+          padding: EdgeInsets.fromLTRB(6, 0, 6, 8),
           child: Text(
-            'The tools this skill’s instructions refer to. Advisory '
+            'ui_the_tools_this_skill_s_instructions_refer_to_adv'.loc +
             'only — checking a tool here never grants it to a run.',
             style: t.small,
           ),

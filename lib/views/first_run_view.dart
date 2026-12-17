@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 
 import '../controllers/model_controller.dart';
@@ -47,14 +48,14 @@ class FirstRunView extends StatelessWidget {
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.terminal_rounded, size: 56),
-                  const SizedBox(height: 16),
+                  Icon(Icons.terminal_rounded, size: 56),
+                  SizedBox(height: 16),
                   Text('MindLoca',
                       style: t.title.copyWith(fontSize: 24),
                       textAlign: TextAlign.center),
-                  const SizedBox(height: 8),
+                  SizedBox(height: 8),
                   Text(
-                    'Everything downloads on first launch — the Linux '
+                    'ui_everything_downloads_on_first_launch_the_linux'.loc +
                     'system and the model are fetched, not bundled.',
                     style: t.body,
                     textAlign: TextAlign.center,
@@ -82,21 +83,20 @@ class FirstRunView extends StatelessWidget {
                           : 'Setup failed — check storage and network.',
                       textAlign: TextAlign.center,
                     ),
-                    const SizedBox(height: 8),
+                    SizedBox(height: 8),
                     TextButton(
-                      onPressed: () => Get.to(() => const LogView()),
-                      child: const Text('View logs'),
+                      onPressed: () => Get.to(() => LogView()),
+                      child: Text('ui_view_logs'.loc),
                     ),
-                    const SizedBox(height: 12),
+                    SizedBox(height: 12),
                     FilledButton(
                       onPressed: () => agent.startGuestSetup(),
-                      child: const Text('Retry download'),
+                      child: Text('ui_retry_download'.loc),
                     ),
                   ] else ...[
                     FilledButton(
                       onPressed: () => agent.startGuestSetup(),
-                      child: const Text(
-                          'Download & set up Linux (28 MB)'),
+                      child: Text('ui_download_set_up_linux_28_mb'.loc),
                     ),
                   ],
                   const SizedBox(height: 12),
@@ -111,10 +111,10 @@ class FirstRunView extends StatelessWidget {
                               ? 'Downloading model…'
                               : 'Download recommended model — Qwen3-1.7B (1.1 GB)'),
                     ),
-                  const SizedBox(height: 8),
+                  SizedBox(height: 8),
                   TextButton(
                     onPressed: () => agent.dismissFirstRun(),
-                    child: const Text('Continue without Linux'),
+                    child: Text('ui_continue_without_linux'.loc),
                   ),
                 ],
               );

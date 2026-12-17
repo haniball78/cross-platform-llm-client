@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../core/l10n.dart';
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -44,7 +45,7 @@ class _ClusterViewState extends State<ClusterView> {
     final t = AppTokens.of(context);
     return Scaffold(
       backgroundColor: t.bg,
-      appBar: appScreenBar(context, title: 'Phone cluster', showBack: true),
+      appBar: appScreenBar(context, title: 'ui_phone_cluster'.loc, showBack: true),
       body: Obx(() {
         final role = cluster.role;
         return ListView(
@@ -105,25 +106,25 @@ class _ClusterViewState extends State<ClusterView> {
     if (s.state == 'error') {
       body = _centered(context, [
         Icon(Icons.error_outline_rounded, size: 40, color: t.red),
-        const SizedBox(height: 12),
-        Text('Worker stopped', style: t.bodyStrong),
-        const SizedBox(height: 4),
+        SizedBox(height: 12),
+        Text('ui_worker_stopped'.loc, style: t.bodyStrong),
+        SizedBox(height: 4),
         Text(s.error ?? 'Unknown error', style: t.caption, textAlign: TextAlign.center),
-        const SizedBox(height: 16),
-        PillButton(label: 'Try again', primary: true, onPressed: cluster.startWorker),
+        SizedBox(height: 16),
+        PillButton(label: 'ui_try_again'.loc, primary: true, onPressed: cluster.startWorker),
       ]);
     } else if (s.peer != null) {
       body = _centered(context, [
         _PulsingDot(color: t.green),
-        const SizedBox(height: 14),
-        Text('Sharing with master', style: t.bodyStrong.copyWith(fontSize: 18)),
-        const SizedBox(height: 4),
+        SizedBox(height: 14),
+        Text('ui_sharing_with_master'.loc, style: t.bodyStrong.copyWith(fontSize: 18)),
+        SizedBox(height: 4),
         Text(s.peer!, style: t.caption),
-        const SizedBox(height: 20),
+        SizedBox(height: 20),
         Row(children: [
-          Expanded(child: _Stat(label: 'Holding', value: _gb(s.heldMb))),
-          Expanded(child: _Stat(label: 'Free at start', value: _gb(s.ramMb))),
-          Expanded(child: _Stat(label: 'Memory speed', value: '${s.bandwidth.toStringAsFixed(1)} GB/s')),
+          Expanded(child: _Stat(label: 'ui_holding'.loc, value: _gb(s.heldMb))),
+          Expanded(child: _Stat(label: 'ui_free_at_start'.loc, value: _gb(s.ramMb))),
+          Expanded(child: _Stat(label: 'ui_memory_speed'.loc, value: '${s.bandwidth.toStringAsFixed(1)} GB/s')),
         ]),
       ]);
     } else if (!s.running || qr == null) {
@@ -135,25 +136,25 @@ class _ClusterViewState extends State<ClusterView> {
     } else {
       body = _centered(context, [
         Container(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(16),
           ),
           child: QrImageView(data: qr, size: 220, padding: EdgeInsets.zero),
         ),
-        const SizedBox(height: 16),
-        Text('Scan this from the master phone', style: t.bodyStrong),
-        const SizedBox(height: 6),
+        SizedBox(height: 16),
+        Text('ui_scan_this_from_the_master_phone'.loc, style: t.bodyStrong),
+        SizedBox(height: 6),
         Row(mainAxisSize: MainAxisSize.min, children: [
           StatusDot(t.green, size: 8),
-          const SizedBox(width: 6),
+          SizedBox(width: 6),
           Text('Ready · ${cluster.wifiAddress.value}', style: t.caption),
         ]),
-        const SizedBox(height: 16),
+        SizedBox(height: 16),
         Row(children: [
-          Expanded(child: _Stat(label: 'Free memory', value: _gb(s.ramMb))),
-          Expanded(child: _Stat(label: 'Memory speed', value: '${s.bandwidth.toStringAsFixed(1)} GB/s')),
+          Expanded(child: _Stat(label: 'ui_free_memory'.loc, value: _gb(s.ramMb))),
+          Expanded(child: _Stat(label: 'ui_memory_speed'.loc, value: '${s.bandwidth.toStringAsFixed(1)} GB/s')),
         ]),
       ]);
     }
@@ -167,11 +168,11 @@ class _ClusterViewState extends State<ClusterView> {
           icon: Icons.speed_rounded,
           color: t.orange,
         ),
-        const SizedBox(height: 8),
-        const Align(
+        SizedBox(height: 8),
+        Align(
           alignment: Alignment.centerLeft,
           child: PillButton(
-            label: 'Set Unrestricted',
+            label: 'ui_set_unrestricted'.loc,
             primary: true,
             onPressed: LlamaCluster.requestBatteryUnrestricted,
           ),
@@ -207,10 +208,10 @@ class _ClusterViewState extends State<ClusterView> {
       ),
       SectionHeader('Workers (${cluster.workers.length})'),
       if (cluster.workers.isEmpty)
-        const AppGroup(children: [
+        AppGroup(children: [
           EmptyState(
             icon: Icons.devices_other_rounded,
-            title: 'No workers yet',
+            title: 'ui_no_workers_yet'.loc,
             message: 'On each other phone, open Phone cluster, choose Worker, '
                 'then scan the QR code it shows.',
           ),
@@ -228,7 +229,7 @@ class _ClusterViewState extends State<ClusterView> {
               ].join(' · '),
               trailing: IconButton(
                 icon: Icon(Icons.close_rounded, color: t.muted),
-                tooltip: 'Remove',
+                tooltip: 'ui_remove'.loc,
                 onPressed: () => cluster.remove(w),
               ),
             ),
@@ -239,22 +240,22 @@ class _ClusterViewState extends State<ClusterView> {
         'fastest phones get the biggest share and phones that aren\'t needed '
         'are left out.',
       ),
-      const SectionHeader('Other ways to add'),
+      SectionHeader('Other ways to add'),
       Row(children: [
         PillButton(
           label: cluster.isScanning.value ? 'Searching…' : 'Find nearby',
           icon: Icons.wifi_find_rounded,
           onPressed: cluster.isScanning.value ? null : cluster.scanNearby,
         ),
-        const SizedBox(width: 10),
+        SizedBox(width: 10),
         PillButton(
-          label: 'Enter IP',
+          label: 'ui_enter_ip'.loc,
           icon: Icons.keyboard_rounded,
           onPressed: () => _enterIp(context),
         ),
       ]),
       if (cluster.found.isNotEmpty) ...[
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         AppGroup(dividerIndent: 68, children: [
           for (final w in cluster.found)
             AppRow(
@@ -262,7 +263,7 @@ class _ClusterViewState extends State<ClusterView> {
               title: w.model ?? w.name,
               subtitle: w.endpoint,
               trailing: PillButton(
-                label: 'Add',
+                label: 'ui_add'.loc,
                 primary: true,
                 onPressed: () => _report(cluster.addFound(w)),
               ),
@@ -281,7 +282,7 @@ class _ClusterViewState extends State<ClusterView> {
     final ctrl = TextEditingController();
     final input = await showAppSheet<String>(
       context,
-      title: 'Enter worker IP',
+      title: 'ui_enter_worker_ip'.loc,
       subtitle: 'Shown under the worker\'s QR code',
       builder: (ctx) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -294,8 +295,8 @@ class _ClusterViewState extends State<ClusterView> {
                 hint: '192.168.1.20:${LlamaCluster.defaultPort}'),
             onSubmitted: (v) => Navigator.pop(ctx, v),
           ),
-          const SizedBox(height: 16),
-          PrimaryButton(label: 'Add', onPressed: () => Navigator.pop(ctx, ctrl.text)),
+          SizedBox(height: 16),
+          PrimaryButton(label: 'ui_add'.loc, onPressed: () => Navigator.pop(ctx, ctrl.text)),
         ],
       ),
     );
@@ -328,7 +329,7 @@ class _SplitCard extends StatelessWidget {
     final total = shares.fold<double>(0, (a, s) => a + s.mb);
     return AppCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('Loaded model', style: t.bodyStrong),
+        Text('ui_loaded_model'.loc, style: t.bodyStrong),
         const SizedBox(height: 2),
         Text('Running on ${shares.length} phones · ${_gb(total)}', style: t.caption),
         const SizedBox(height: 14),
@@ -474,7 +475,7 @@ class _QrScanPageState extends State<_QrScanPage> {
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: const Text('Scan worker QR code'),
+        title: Text('ui_scan_worker_qr_code'.loc),
       ),
       body: Stack(children: [
         MobileScanner(controller: _controller, onDetect: _onDetect),
@@ -488,12 +489,12 @@ class _QrScanPageState extends State<_QrScanPage> {
             ),
           ),
         ),
-        const Positioned(
+        Positioned(
           left: 24,
           right: 24,
           bottom: 48,
           child: Text(
-            'Point at the QR code on the worker phone',
+            'ui_point_at_the_qr_code_on_the_worker_phone'.loc,
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.white, fontSize: 15),
           ),

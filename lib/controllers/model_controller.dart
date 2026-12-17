@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../core/l10n.dart';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -1376,28 +1377,28 @@ class ModelController extends GetxController {
                   : Icons.info_outline_rounded,
               color: warningSerious ? t.orange : null,
             ),
-            const SizedBox(height: 20),
+            SizedBox(height: 20),
             // A model is already loaded: the only choice is to swap it out.
             if (hasLoadedModel)
               Row(children: [
                 Expanded(
                   child: TonalButton.neutral(
                     ctx,
-                    label: 'Cancel',
+                    label: 'ui_cancel'.loc,
                     onTap: () => pop(_ModelLoadAction.cancel),
                   ),
                 ),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Expanded(
                   child: PrimaryButton(
-                    label: 'Unload & continue',
+                    label: 'ui_unload_continue'.loc,
                     onPressed: () => pop(_ModelLoadAction.unloadAndContinue),
                   ),
                 ),
               ])
             else ...[
               PrimaryButton(
-                label: 'Continue',
+                label: 'ui_continue'.loc,
                 onPressed: () async {
                   await _refreshAvailableRamGb();
                   pop(_ModelLoadAction.continueLoad);
@@ -1415,10 +1416,10 @@ class ModelController extends GetxController {
                 ),
               ],
               if (isCriticallyLow) ...[
-                const SizedBox(height: 10),
+                SizedBox(height: 10),
                 TonalButton.neutral(
                   ctx,
-                  label: 'Restart app',
+                  label: 'ui_restart_app'.loc,
                   onTap: () async {
                     pop(_ModelLoadAction.cancel);
                     try {
@@ -1429,10 +1430,10 @@ class ModelController extends GetxController {
                   },
                 ),
               ],
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
               TonalButton.neutral(
                 ctx,
-                label: 'Cancel',
+                label: 'ui_cancel'.loc,
                 onTap: () => pop(_ModelLoadAction.cancel),
               ),
             ],
@@ -1770,7 +1771,7 @@ class ModelController extends GetxController {
     if (context == null) return false;
     return confirmSheet(
       context,
-      title: 'Model already exists',
+      title: 'ui_model_already_exists'.loc,
       message:
           'A model file named "$filename" is already imported in your local app storage. Would you like to replace it?',
       confirmLabel: 'Replace file',
@@ -1956,11 +1957,11 @@ class ModelController extends GetxController {
                           ),
                         ),
                       )
-                    : const SizedBox(width: double.infinity),
+                    : SizedBox(width: double.infinity),
               ),
-              const SizedBox(height: 20),
+              SizedBox(height: 20),
               TonalButton.neutral(ctx,
-                  label: 'Close', onTap: () => Navigator.pop(ctx)),
+                  label: 'ui_close'.loc, onTap: () => Navigator.pop(ctx)),
             ],
           );
         },

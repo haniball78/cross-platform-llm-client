@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../core/l10n.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -22,7 +23,7 @@ class ServerView extends GetView<ServerController> {
 
     return Scaffold(
       backgroundColor: t.bg,
-      appBar: appScreenBar(context, title: 'Server', showBack: true),
+      appBar: appScreenBar(context, title: 'ui_server'.loc, showBack: true),
       body: Obx(() {
         final isRunning = controller.isRunning.value;
         final isStarting = controller.isStarting.value;
@@ -56,11 +57,11 @@ class ServerView extends GetView<ServerController> {
             ]),
 
             // ── Access ──
-            const SectionHeader('Access'),
+            SectionHeader('Access'),
             AppGroup(children: [
               AppRow(
                 icon: Icons.lan_outlined,
-                title: 'Allow network access',
+                title: 'ui_allow_network_access'.loc,
                 subtitle: allowNetwork
                     ? 'Reachable from other devices on your network'
                     : 'Only apps on this device can connect',
@@ -72,7 +73,7 @@ class ServerView extends GetView<ServerController> {
               ),
               AppRow(
                 icon: Icons.key_outlined,
-                title: 'Require API key',
+                title: 'ui_require_api_key'.loc,
                 subtitle: allowNetwork
                     ? 'Always on while network access is enabled'
                     : 'Clients send Authorization: Bearer <key>',
@@ -83,9 +84,9 @@ class ServerView extends GetView<ServerController> {
                 ),
               ),
             ]),
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             AppField(
-              label: 'API key',
+              label: 'ui_api_key'.loc,
               helper: controller.requiresApiKey
                   ? 'Required for every request.'
                   : 'Optional. Only checked when "Require API key" is on.',
@@ -101,7 +102,7 @@ class ServerView extends GetView<ServerController> {
                   hint: controller.requiresApiKey ? 'Required' : 'Optional',
                   suffix: Row(mainAxisSize: MainAxisSize.min, children: [
                     IconButton(
-                      tooltip: 'Generate key',
+                      tooltip: 'ui_generate_key'.loc,
                       visualDensity: VisualDensity.compact,
                       onPressed: () {
                         Haptics.lightImpact();
@@ -112,7 +113,7 @@ class ServerView extends GetView<ServerController> {
                     ),
                     _CopyButton(
                       text: hasKey ? controller.apiKey.value : null,
-                      tooltip: 'Copy key',
+                      tooltip: 'ui_copy_key'.loc,
                     ),
                     const SizedBox(width: 4),
                   ]),
@@ -124,31 +125,31 @@ class ServerView extends GetView<ServerController> {
             // Connect a PC to this phone over Wi-Fi, with no cable.
             // The phone's Wi-Fi address comes from ClusterService,
             // which already tracks it for the phone cluster.
-            const SectionHeader('Wireless debugging'),
+            SectionHeader('Wireless debugging'),
             AppGroup(children: [
               AppRow(
                 icon: Icons.wifi_rounded,
-                title: 'Wi-Fi address',
+                title: 'ui_wi_fi_address'.loc,
                 subtitle: _wifiIp ??
                     'Connect this phone to Wi-Fi first',
                 trailing: _CopyButton(
-                    text: _wifiIp, tooltip: 'Copy Wi-Fi address'),
+                    text: _wifiIp, tooltip: 'ui_copy_wi_fi_address'.loc),
               ),
               if (allowNetwork && _wifiIp != null)
                 _UrlRow(
-                    label: 'PC URL',
+                    label: 'ui_pc_url'.loc,
                     url:
                         'http://${_wifiIp!}:${ServerController.port}/v1'),
               if (!allowNetwork)
-                const Padding(
+                Padding(
                   padding: EdgeInsets.fromLTRB(16, 4, 16, 12),
                   child: Text(
                       'Turn on "Allow network access" above to reach this server from your PC. The API key is required.'),
                 ),
               AppRow(
                 icon: Icons.refresh_rounded,
-                title: 'Refresh Wi-Fi address',
-                subtitle: 'Re-reads the address if the phone changed network',
+                title: 'ui_refresh_wi_fi_address'.loc,
+                subtitle: 'ui_re_reads_the_address_if_the_phone_changed_networ'.loc,
                 onTap: () {
                   if (Get.isRegistered<ClusterService>()) {
                     Get.find<ClusterService>().refreshWifiAddress();
@@ -156,9 +157,9 @@ class ServerView extends GetView<ServerController> {
                 },
               ),
             ]),
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             _CodeBlock(
-              title: 'Connect from a PC',
+              title: 'ui_connect_from_a_pc'.loc,
               lang: 'adb',
               code: '1. On this phone: Settings → Developer options → '
                   'Wireless debugging → ON\n'
@@ -166,40 +167,40 @@ class ServerView extends GetView<ServerController> {
                   '3. On the PC: adb connect ${_wifiIp ?? '<wifi-ip>'}:<port>\n'
                   '4. Use the PC URL above with your API key',
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             _WirelessPairingCard(),
 
             // ── Endpoints ──
             if (isRunning) ...[
-              const SectionHeader('Endpoints'),
+              SectionHeader('Endpoints'),
               AppGroup(children: [
-                _UrlRow(label: 'Base URL', url: controller.localUrl.value),
+                _UrlRow(label: 'ui_base_url'.loc, url: controller.localUrl.value),
                 _UrlRow(
-                    label: 'OpenAI base URL',
+                    label: 'ui_openai_base_url'.loc,
                     url: controller.localUrl.value == null
                         ? null
                         : controller.openAiBaseUrl),
               ]),
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               _HealthTest(baseUrl: controller.localUrl.value),
 
               // ── Examples ──
-              const SectionHeader('Usage examples'),
+              SectionHeader('Usage examples'),
               _CodeBlock(
-                title: 'List models',
+                title: 'ui_list_models'.loc,
                 lang: 'curl',
                 code: 'curl ${controller.baseUrl}/v1/models${_authHeader()}',
               ),
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               _CodeBlock(
-                title: 'Chat completion',
+                title: 'ui_chat_completion'.loc,
                 lang: 'curl',
                 code:
                     'curl ${controller.baseUrl}/v1/chat/completions \\\n  -H "Content-Type: application/json"${_authHeader()} \\\n  -d \'{"model":"${controller.inference.loadedModelName.value}","messages":[{"role":"user","content":"Hello"}]}\'',
               ),
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               _CodeBlock(
-                title: 'OpenAI SDK',
+                title: 'ui_openai_sdk'.loc,
                 lang: 'python',
                 code:
                     'from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${controller.baseUrl}/v1",\n    api_key="${controller.requiresApiKey ? controller.apiKey.value : "not-needed"}"\n)\n\nresponse = client.chat.completions.create(\n    model="${controller.inference.loadedModelName.value}",\n    messages=[{"role": "user", "content": "Hello"}],\n)\nprint(response.choices[0].message.content)',
@@ -260,23 +261,23 @@ class _StatusHero extends StatelessWidget {
     }
 
     return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+      padding: EdgeInsets.fromLTRB(16, 16, 16, 16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           StatusDot(dot, size: 8),
-          const SizedBox(width: 8),
-          Text('Local API server', style: t.small),
+          SizedBox(width: 8),
+          Text('ui_local_api_server'.loc, style: t.small),
         ]),
         const SizedBox(height: 10),
         Text(title, style: t.title.copyWith(fontSize: 20, letterSpacing: -0.5)),
-        const SizedBox(height: 4),
+        SizedBox(height: 4),
         Text(meta,
             style: t.caption, maxLines: 2, overflow: TextOverflow.ellipsis),
-        const SizedBox(height: 16),
+        SizedBox(height: 16),
         if (isRunning && !isStarting)
           SizedBox(
             width: double.infinity,
-            child: TonalButton.destructive(context, label: 'Stop server',
+            child: TonalButton.destructive(context, label: 'ui_stop_server'.loc,
                 onTap: () {
               Haptics.mediumImpact();
               controller.toggleServer(false);
@@ -444,9 +445,9 @@ class _HealthTestState extends State<_HealthTest> {
           icon: Icons.network_check_rounded,
           onPressed: widget.baseUrl == null || _busy ? null : _run,
         ),
-        const SizedBox(width: 10),
+        SizedBox(width: 10),
         Expanded(
-          child: Text('Calls GET /health',
+          child: Text('ui_calls_get_health'.loc,
               style: t.small, maxLines: 1, overflow: TextOverflow.ellipsis),
         ),
       ]),
@@ -493,10 +494,10 @@ class _CodeBlock extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: t.label.copyWith(color: t.text)),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: 8),
             AppTag(lang),
-            const Spacer(),
-            _CopyButton(text: code, tooltip: 'Copy snippet'),
+            Spacer(),
+            _CopyButton(text: code, tooltip: 'ui_copy_snippet'.loc),
           ]),
         ),
         Container(height: 0.5, color: t.hairline),
@@ -607,12 +608,12 @@ class _WirelessPairingCardState extends State<_WirelessPairingCard> {
   Widget build(BuildContext context) {
     final t = AppTokens.of(context);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const SectionHeader('Wireless debugging on this phone'),
+      SectionHeader('Wireless debugging on this phone'),
       AppGroup(children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
           child: Text(
-            'The chat model can check wireless debugging and run shell '
+            'ui_the_chat_model_can_check_wireless_debugging_and_'.loc +
             'commands on this phone. Open Settings → Developer options → '
             'Wireless debugging → Pair device with pairing code, enter '
             'the port + 6-digit code below, then tap Pair — the app '
@@ -660,19 +661,19 @@ class _WirelessPairingCardState extends State<_WirelessPairingCard> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          padding: EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: Row(children: [
             Expanded(
               child: PrimaryButton(
-                label: 'Pair now',
+                label: 'ui_pair_now'.loc,
                 icon: Icons.password_rounded,
                 onPressed: _pair,
               ),
             ),
-            const SizedBox(width: 10),
+            SizedBox(width: 10),
             TonalButton.destructive(
               context,
-              label: 'Clear',
+              label: 'ui_clear'.loc,
               onTap: _clear,
             ),
           ]),

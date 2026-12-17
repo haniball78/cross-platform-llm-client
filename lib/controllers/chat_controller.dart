@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../core/l10n.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -366,7 +367,7 @@ class ChatController extends GetxController {
     // is the default for every new chat.
     final session = ChatSession(
       id: id,
-      title: 'New Chat',
+      title: 'ui_new_chat_2'.loc,
       spaceId: spacesEnabled ? activeSpaceId.value : null,
       botId: activeBotId.value,
       chatMode: isOpencodeDirect ? 'opencode' : null,

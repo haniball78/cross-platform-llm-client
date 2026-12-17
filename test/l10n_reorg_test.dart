@@ -9,8 +9,8 @@ void main() {
         containsAll(['ar', 'en', 'es', 'fr', 'de', 'tr', 'ru', 'pt', 'hi', 'zh']));
     final coverage = L10n.coverage();
     for (final e in coverage.entries) {
-      expect(e.value, L10n.keys.length,
-          reason: '${e.key} must cover all ${L10n.keys.length} keys');
+      expect(e.value, L10n.keys.length + L10n.extraKeys.length,
+          reason: '${e.key} must cover all keys');
     }
   });
 
@@ -28,6 +28,18 @@ void main() {
     expect('language'.loc, 'Dil');
     L10n.code.value = 'zh';
     expect('nav_agent'.loc, '智能体');
+    L10n.code.value = 'ar';
+  });
+
+  test('expanded UI strings switch ar/en/tr', () {
+    L10n.code.value = 'ar';
+    final ar = 'ui_cancel'.loc;
+    L10n.code.value = 'en';
+    expect('ui_cancel'.loc, 'Cancel');
+    L10n.code.value = 'tr';
+    expect('ui_cancel'.loc, 'İptal');
+    expect(ar, isNot('Cancel'));
+    expect(L10n.extraKeys.length, greaterThan(300));
     L10n.code.value = 'ar';
   });
 

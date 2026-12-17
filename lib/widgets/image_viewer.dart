@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../core/l10n.dart';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -114,25 +115,25 @@ class _ImageViewerState extends State<ImageViewer> {
             child: Align(
               alignment: Alignment.topCenter,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                padding: EdgeInsets.fromLTRB(12, 8, 12, 0),
                 child: Row(
                   children: [
                     _ChromeButton(
                       icon: Icons.close_rounded,
-                      tooltip: 'Close',
+                      tooltip: 'ui_close'.loc,
                       onTap: () => Navigator.of(context).pop(),
                     ),
-                    const Spacer(),
+                    Spacer(),
                     _ChromeButton(
                       icon: Icons.file_download_outlined,
-                      tooltip: 'Download',
+                      tooltip: 'ui_download'.loc,
                       isLoading: _isSaving,
                       onTap: _download,
                     ),
-                    const SizedBox(width: 10),
+                    SizedBox(width: 10),
                     _ChromeButton(
                       icon: Icons.ios_share_rounded,
-                      tooltip: 'Share',
+                      tooltip: 'ui_share'.loc,
                       isLoading: _isSharing,
                       onTap: _share,
                     ),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 
 import '../core/ui.dart';
@@ -14,8 +15,8 @@ import '../services/hive_service.dart';
 Future<String?> showCreateBotSheet(BuildContext context) {
   return showAppSheet<String>(
     context,
-    title: 'Create bot',
-    subtitle: 'Name, instructions and tools for a new bot',
+    title: 'ui_create_bot'.loc,
+    subtitle: 'ui_name_instructions_and_tools_for_a_new_bot'.loc,
     builder: (ctx) => const _CreateBotForm(),
   );
 }
@@ -63,7 +64,7 @@ class _CreateBotFormState extends State<_CreateBotForm> {
       mainAxisSize: MainAxisSize.min,
       children: [
         AppField(
-          label: 'Name',
+          label: 'ui_name'.loc,
           child: TextField(
             key: const Key('bot_name_field'),
             controller: _name,
@@ -77,17 +78,17 @@ class _CreateBotFormState extends State<_CreateBotForm> {
         ),
         if (_nameError != null)
           Padding(
-            padding: const EdgeInsets.only(left: 2, top: 6),
+            padding: EdgeInsets.only(left: 2, top: 6),
             child: Text(_nameError!, style: t.small.copyWith(color: t.red)),
           ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         AppField(
-          label: 'Instructions',
+          label: 'ui_instructions'.loc,
           helper: 'What this bot is and how it should answer. '
               'Prepended to the prompt — keep it short, small local '
               'models pay for every token.',
           child: TextField(
-            key: const Key('bot_instructions_field'),
+            key: Key('bot_instructions_field'),
             controller: _instructions,
             minLines: 3,
             maxLines: 8,
@@ -96,10 +97,10 @@ class _CreateBotFormState extends State<_CreateBotForm> {
                 context, hint: 'How should this bot work?'),
           ),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         AppRow(
           icon: Icons.cloud_off_rounded,
-          title: 'Local only',
+          title: 'ui_local_only'.loc,
           subtitle: _localOnly
               ? 'Never uses the cloud — like the Private space.'
               : 'The cloud may be used under the normal privacy policy.',
@@ -108,10 +109,10 @@ class _CreateBotFormState extends State<_CreateBotForm> {
             onChanged: (v) => setState(() => _localOnly = v),
           ),
         ),
-        const SizedBox(height: 16),
+        SizedBox(height: 16),
         PrimaryButton(
-          key: const Key('create_bot_submit'),
-          label: 'Create bot',
+          key: Key('create_bot_submit'),
+          label: 'ui_create_bot'.loc,
           onPressed: _create,
         ),
       ],

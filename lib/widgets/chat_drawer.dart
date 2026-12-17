@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../controllers/chat_controller.dart';
@@ -99,20 +100,20 @@ class _ChatDrawerState extends State<ChatDrawer> {
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
                       color: isDark ? Colors.white : Colors.black)),
-              const SizedBox(height: 4),
-              Text('This conversation will be permanently deleted.',
+              SizedBox(height: 4),
+              Text('ui_this_conversation_will_be_permanently_deleted'.loc,
                   style: GoogleFonts.inter(
                       fontSize: 13.5, color: Theme.of(ctx).hintColor)),
-              const SizedBox(height: 22),
+              SizedBox(height: 22),
               Row(children: [
                 Expanded(
                   child: TonalButton.neutral(ctx,
-                      label: 'Cancel', onTap: () => Navigator.pop(ctx, false)),
+                      label: 'ui_cancel'.loc, onTap: () => Navigator.pop(ctx, false)),
                 ),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Expanded(
                   child: TonalButton.destructive(ctx,
-                      label: 'Delete', onTap: () => Navigator.pop(ctx, true)),
+                      label: 'ui_delete'.loc, onTap: () => Navigator.pop(ctx, true)),
                 ),
               ]),
             ],
@@ -146,20 +147,20 @@ class _ChatDrawerState extends State<ChatDrawer> {
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
                       color: isDark ? Colors.white : Colors.black)),
-              const SizedBox(height: 4),
-              Text('These conversations will be permanently deleted.',
+              SizedBox(height: 4),
+              Text('ui_these_conversations_will_be_permanently_deleted'.loc,
                   style: GoogleFonts.inter(
                       fontSize: 13.5, color: Theme.of(ctx).hintColor)),
-              const SizedBox(height: 22),
+              SizedBox(height: 22),
               Row(children: [
                 Expanded(
                   child: TonalButton.neutral(ctx,
-                      label: 'Cancel', onTap: () => Navigator.pop(ctx, false)),
+                      label: 'ui_cancel'.loc, onTap: () => Navigator.pop(ctx, false)),
                 ),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Expanded(
                   child: TonalButton.destructive(ctx,
-                      label: 'Delete', onTap: () => Navigator.pop(ctx, true)),
+                      label: 'ui_delete'.loc, onTap: () => Navigator.pop(ctx, true)),
                 ),
               ]),
             ],
@@ -255,20 +256,20 @@ class _ChatDrawerState extends State<ChatDrawer> {
               ),
               if (_select.isSelecting)
                 IconButton(
-                  key: const Key('cancel_multi_delete'),
-                  tooltip: 'Cancel',
+                  key: Key('cancel_multi_delete'),
+                  tooltip: 'ui_cancel'.loc,
                   onPressed: () => setState(_select.exit),
                   icon: Icon(Icons.close, size: 21, color: muted),
                 ),
               if (!_select.isSelecting) ...[
                 IconButton(
-                  key: const Key('multi_delete_button'),
-                  tooltip: 'Delete chats',
+                  key: Key('multi_delete_button'),
+                  tooltip: 'ui_delete_chats'.loc,
                   onPressed: () => setState(_select.enter),
                   icon: Icon(Icons.delete_outline, size: 21, color: muted),
                 ),
                 IconButton(
-                  tooltip: 'New chat',
+                  tooltip: 'ui_new_chat'.loc,
                   onPressed: _newChat,
                   icon: Icon(Icons.edit_square, size: 21, color: accent),
                 ),
@@ -290,7 +291,7 @@ class _ChatDrawerState extends State<ChatDrawer> {
                 cursorColor: accent,
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
-                  hintText: 'Search',
+                  hintText: 'ui_search'.loc,
                   hintStyle: GoogleFonts.inter(fontSize: 15, color: muted),
                   prefixIcon:
                       Icon(Icons.search_rounded, size: 19, color: muted),
@@ -426,9 +427,9 @@ class _ChatDrawerState extends State<ChatDrawer> {
             })
           else
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+              padding: EdgeInsets.fromLTRB(20, 8, 20, 12),
               child: Text(
-                  'Long-press a chat to delete it, or tap the delete button to select several',
+                  'ui_long_press_a_chat_to_delete_it_or_tap_the_delete'.loc,
                   style: GoogleFonts.inter(
                       fontSize: 12, color: muted.withValues(alpha: 0.8))),
             ),

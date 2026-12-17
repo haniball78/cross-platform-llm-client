@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import '../core/l10n.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -97,7 +98,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
                 );
               }
               return Text(
-                'thinking…',
+                'ui_thinking'.loc,
                 style: GoogleFonts.inter(
                   fontSize: 12,
                   color: Theme.of(context).hintColor,

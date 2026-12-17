@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 
 import '../controllers/chat_controller.dart';
@@ -31,17 +32,17 @@ class AgentSkillsPage extends StatelessWidget {
     final t = AppTokens.of(context);
     return Scaffold(
       backgroundColor: t.bg,
-      appBar: appScreenBar(context, title: 'Skills'),
+      appBar: appScreenBar(context, title: 'ui_skills'.loc),
       body: ListView(
         padding: kPagePadding,
         children: [
-          const _RoutinesSection(),
+          _RoutinesSection(),
           AppGroup(dividerIndent: 68, children: [
             AppRow(
-              key: const Key('create_skill_row'),
+              key: Key('create_skill_row'),
               icon: Icons.add_rounded,
-              title: 'Create skill',
-              subtitle: 'Name, category, triggers and instructions',
+              title: 'ui_create_skill'.loc,
+              subtitle: 'ui_name_category_triggers_and_instructions'.loc,
               chevron: true,
               onTap: () => showCreateAgentSkillSheet(context),
             ),
@@ -87,11 +88,11 @@ class AgentSkillsPage extends StatelessWidget {
                 ],
               );
             }),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            padding: EdgeInsets.symmetric(horizontal: 6),
             child: Text(
-              'A skill is an instruction pack the agent loads when the '
+              'ui_a_skill_is_an_instruction_pack_the_agent_loads_w'.loc +
               'task matches it — how to do a kind of work well. A skill '
               'never grants tools: it only guides how the tools the run '
               'already has are used. Built-in skills ship with the app; '
@@ -305,14 +306,14 @@ class _RoutinesSection extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SectionHeader('الروتينات · Routines',
+          SectionHeader('الروتينات · Routines',
               padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
           AppGroup(dividerIndent: 68, children: [
             AppRow(
-              key: const Key('create_routine_row'),
+              key: Key('create_routine_row'),
               icon: Icons.playlist_add_rounded,
-              title: 'روتين جديد · New routine',
-              subtitle: 'اسم من كلمة واحدة + مهمة — قل الاسم لتشغيله · '
+              title: 'ui_new_routine'.loc,
+              subtitle: 'ui_one_word_name_task_say_the_name_to_run_it'.loc +
                   'One-word name + task; say the name to run it',
               chevron: true,
               onTap: () => _showRoutineSheet(context),
@@ -326,15 +327,15 @@ class _RoutinesSection extends StatelessWidget {
                 trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                   IconButton(
                     key: Key('run_routine_${routine.id}'),
-                    icon: const Icon(Icons.play_arrow_rounded, size: 22),
-                    tooltip: 'تشغيل · Run',
+                    icon: Icon(Icons.play_arrow_rounded, size: 22),
+                    tooltip: 'ui_run'.loc,
                     onPressed: () => _runRoutine(routine),
                   ),
                   IconButton(
                     key: Key('delete_routine_${routine.id}'),
-                    icon: const Icon(Icons.delete_outline_rounded,
+                    icon: Icon(Icons.delete_outline_rounded,
                         size: 20),
-                    tooltip: 'حذف · Delete',
+                    tooltip: 'ui_delete_2'.loc,
                     onPressed: () => _deleteRoutine(context, routine),
                   ),
                 ]),
@@ -391,7 +392,7 @@ class _RoutinesSection extends StatelessWidget {
       title: routine == null
           ? 'روتين جديد · New routine'
           : 'تعديل «${routine.name}» · Edit routine',
-      subtitle: 'اسم من كلمة واحدة، ثم المهمة أو الخطوات. '
+      subtitle: 'ui_a_one_word_name_then_the_task_or_steps'.loc +
           'قل الاسم في المحادثة أو بالصوت لتشغيله.',
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) => Column(
@@ -399,32 +400,32 @@ class _RoutinesSection extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
-              key: const Key('routine_name_field'),
+              key: Key('routine_name_field'),
               controller: nameController,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'الاسم (كلمة واحدة) · Name (one word)',
-                hintText: 'صباح / morning',
+                hintText: 'ui_morning'.loc,
               ),
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             TextField(
-              key: const Key('routine_task_field'),
+              key: Key('routine_task_field'),
               controller: taskController,
               minLines: 2,
               maxLines: 5,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'المهمة · Task / steps',
-                hintText: 'افتح الساعة واقرأ المنبهات…',
+                hintText: 'ui_open_the_clock_and_read_the_alarms'.loc,
               ),
             ),
             if (error != null) ...[
-              const SizedBox(height: 8),
+              SizedBox(height: 8),
               Text(error!,
                   style: TextStyle(color: AppTokens.of(ctx).red)),
             ],
-            const SizedBox(height: 16),
+            SizedBox(height: 16),
             PrimaryButton(
-              label: 'حفظ · Save',
+              label: 'ui_save_2'.loc,
               onPressed: () async {
                 final name = nameController.text.trim();
                 final task = taskController.text.trim();

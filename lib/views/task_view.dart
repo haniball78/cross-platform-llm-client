@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
 
@@ -25,28 +26,28 @@ class TaskView extends GetView<TaskController> {
           appBar: current == null
               ? appScreenBar(
                   context,
-                  title: 'Tasks',
+                  title: 'ui_tasks'.loc,
                   showBack: Navigator.of(context).canPop(),
                   actions: [
                     AppBarIcon(
                       icon: Icons.add_rounded,
-                      tooltip: 'New task',
+                      tooltip: 'ui_new_task'.loc,
                       onPressed: () => _showCreateSheet(context),
                     ),
                   ],
                 )
               : appScreenBar(
                   context,
-                  title: 'Task',
+                  title: 'ui_task'.loc,
                   leading: IconButton(
-                    tooltip: 'All tasks',
+                    tooltip: 'ui_all_tasks'.loc,
                     icon: Icon(Icons.arrow_back_rounded, color: t.text),
                     onPressed: () => controller.currentTask.value = null,
                   ),
                   actions: [
                     AppBarIcon(
                       icon: Icons.delete_outline_rounded,
-                      tooltip: 'Delete task',
+                      tooltip: 'ui_delete_task'.loc,
                       onPressed: controller.isExecuting.value
                           ? null
                           : () => _confirmDelete(context, current),
@@ -69,11 +70,11 @@ class TaskView extends GetView<TaskController> {
         child: SingleChildScrollView(
           child: EmptyState(
             icon: Icons.checklist_rounded,
-            title: 'No tasks yet',
+            title: 'ui_no_tasks_yet'.loc,
             message:
                 'Describe a goal and the model will plan it\ninto steps, then run them for you.',
             action: PrimaryButton(
-              label: 'New task',
+              label: 'ui_new_task'.loc,
               icon: Icons.add_rounded,
               expand: false,
               onPressed: () => _showCreateSheet(context),
@@ -141,7 +142,7 @@ class TaskView extends GetView<TaskController> {
             ],
             if (planning)
               Padding(
-                padding: const EdgeInsets.only(top: 48),
+                padding: EdgeInsets.only(top: 48),
                 child: Column(children: [
                   SizedBox(
                     width: 22,
@@ -149,14 +150,14 @@ class TaskView extends GetView<TaskController> {
                     child: CircularProgressIndicator(
                         strokeWidth: 2, color: t.muted),
                   ),
-                  const SizedBox(height: 14),
-                  Text('Planning steps…', style: t.caption),
+                  SizedBox(height: 14),
+                  Text('ui_planning_steps'.loc, style: t.caption),
                 ]),
               )
             else if (steps.isEmpty)
-              const EmptyState(
+              EmptyState(
                 icon: Icons.format_list_bulleted_rounded,
-                title: 'No steps generated',
+                title: 'ui_no_steps_generated'.loc,
                 message: 'The model did not return a plan for this goal.',
               )
             else ...[
@@ -202,8 +203,8 @@ class TaskView extends GetView<TaskController> {
     final textCtrl = TextEditingController();
     showAppSheet<void>(
       context,
-      title: 'New task',
-      subtitle: 'The model will break your goal into steps you can run.',
+      title: 'ui_new_task'.loc,
+      subtitle: 'ui_the_model_will_break_your_goal_into_steps_you_ca'.loc,
       builder: (ctx) {
         void submit() {
           final goal = textCtrl.text.trim();
@@ -215,7 +216,7 @@ class TaskView extends GetView<TaskController> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             AppField(
-              label: 'Goal',
+              label: 'ui_goal'.loc,
               child: TextField(
                 controller: textCtrl,
                 autofocus: true,
@@ -227,11 +228,11 @@ class TaskView extends GetView<TaskController> {
                     hint: 'Describe what you want done…'),
               ),
             ),
-            const SizedBox(height: 18),
+            SizedBox(height: 18),
             ValueListenableBuilder<TextEditingValue>(
               valueListenable: textCtrl,
               builder: (_, value, __) => PrimaryButton(
-                label: 'Create task',
+                label: 'ui_create_task'.loc,
                 onPressed: value.text.trim().isEmpty ? null : submit,
               ),
             ),
@@ -244,7 +245,7 @@ class TaskView extends GetView<TaskController> {
   Future<void> _confirmDelete(BuildContext context, TaskModel task) async {
     final ok = await confirmSheet(
       context,
-      title: 'Delete task?',
+      title: 'ui_delete_task_2'.loc,
       message: 'This removes the task and its steps.',
       confirmLabel: 'Delete',
       destructive: true,

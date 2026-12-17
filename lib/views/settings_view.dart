@@ -124,14 +124,14 @@ class SettingsView extends GetView<SettingsController> {
               _navRow(
                 context,
                 icon: Icons.palette_outlined,
-                title: 'appearance'.loc,
+                title: 'ui_appearance'.loc,
                 value: _themeLabel(),
                 builder: (ctx) => _buildAppearanceGroup(ctx),
               ),
               _navRow(
                 context,
                 icon: Icons.language_rounded,
-                title: 'language'.loc,
+                title: 'ui_language'.loc,
                 value: L10n.supported[L10n.code.value] ?? L10n.code.value,
                 builder: (ctx) => AppGroup(dividerIndent: 68, children: [
                   for (final e in L10n.supported.entries)
@@ -147,7 +147,7 @@ class SettingsView extends GetView<SettingsController> {
               ),
               AppRow(
                 icon: Icons.vibration_rounded,
-                title: 'haptics'.loc,
+                title: 'ui_haptics'.loc,
                 trailing: Switch(
                   value: controller.hapticsEnabled.value,
                   onChanged: controller.setHapticsEnabled,
@@ -161,7 +161,7 @@ class SettingsView extends GetView<SettingsController> {
               _navRow(
                 context,
                 icon: Icons.memory_rounded,
-                title: 'inference_mode'.loc,
+                title: 'ui_inference_mode'.loc,
                 value: controller.inferenceMode.value == 'local'
                     ? 'local'.loc
                     : 'Cloud',
@@ -170,7 +170,7 @@ class SettingsView extends GetView<SettingsController> {
               _navRow(
                 context,
                 icon: Icons.chat_bubble_outline_rounded,
-                title: 'system_prompt'.loc,
+                title: 'ui_system_prompt'.loc,
                 value: controller.globalSystemPrompt.value.trim().isEmpty
                     ? 'default_word'.loc
                     : 'custom'.loc,
@@ -180,7 +180,7 @@ class SettingsView extends GetView<SettingsController> {
               _navRow(
                 context,
                 icon: Icons.tune_rounded,
-                title: 'model_parameters'.loc,
+                title: 'ui_model_parameters'.loc,
                 value: controller.temperature.value.toStringAsFixed(2),
                 builder: (ctx) => Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -194,17 +194,17 @@ class SettingsView extends GetView<SettingsController> {
             ],
             if (mode == SettingsMode.agent) ...[
               SectionHeader('phone_agent'.loc,
-                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 8)),
+                  padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
               AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.phone_iphone_rounded,
-                  title: 'phone_agent'.loc,
-                  subtitle: 'phone_agent_hint'.loc,
+                  title: 'ui_phone_agent'.loc,
+                  subtitle: 'ui_phone_agent_hint'.loc,
                 ),
                 if (Get.isRegistered<OverlayService>())
                   AppRow(
                     icon: Icons.accessibility_new_rounded,
-                    title: 'accessibility'.loc,
+                    title: 'ui_accessibility'.loc,
                     subtitle: Get.find<OverlayService>()
                             .accessibilityBound
                             .value
@@ -226,8 +226,8 @@ class SettingsView extends GetView<SettingsController> {
               AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.workspaces_outline,
-                  title: 'enable_spaces'.loc,
-                  subtitle: 'Rules, tools and memory for each kind of chat',
+                  title: 'ui_enable_spaces'.loc,
+                  subtitle: 'ui_rules_tools_and_memory_for_each_kind_of_chat'.loc,
                   trailing: Switch(
                     value: controller.spacesEnabled.value,
                     onChanged: controller.setSpacesEnabled,
@@ -236,13 +236,13 @@ class SettingsView extends GetView<SettingsController> {
                 if (controller.spacesEnabled.value)
                   AppRow(
                     icon: Icons.tune_rounded,
-                    title: 'manage_spaces'.loc,
-                    subtitle: 'Edit the rules, tools and memory of each space',
+                    title: 'ui_manage_spaces'.loc,
+                    subtitle: 'ui_edit_the_rules_tools_and_memory_of_each_space'.loc,
                     trailing: Text(
                         '${Get.find<HiveService>().getSpaces().length} spaces',
                         style: t.caption.copyWith(fontSize: 14)),
                     chevron: true,
-                    onTap: () => Get.to(() => const SpacesView()),
+                    onTap: () => Get.to(() => SpacesView()),
                   ),
               ]),
             SectionHeader('assistants'.loc),
@@ -283,8 +283,8 @@ class SettingsView extends GetView<SettingsController> {
                     ),
                   AppRow(
                     icon: Icons.add_rounded,
-                    title: 'create_bot'.loc,
-                    subtitle: 'Name, instructions and tools for a new bot',
+                    title: 'ui_create_bot_2'.loc,
+                    subtitle: 'ui_name_instructions_and_tools_for_a_new_bot'.loc,
                     chevron: true,
                     onTap: () => showCreateBotSheet(context),
                   ),
@@ -302,26 +302,26 @@ class SettingsView extends GetView<SettingsController> {
                 return AppGroup(dividerIndent: 68, children: [
                   AppRow(
                     icon: Icons.extension_rounded,
-                    title: 'tools'.loc,
-                    subtitle: 'Organised tool bundles for the agent',
+                    title: 'ui_tools_2'.loc,
+                    subtitle: 'ui_organised_tool_bundles_for_the_agent'.loc,
                     trailing: Text('${hive.getToolBundles().length} tools',
                         style: t.caption.copyWith(fontSize: 14)),
                     chevron: true,
-                    onTap: () => Get.to(() => const ToolsPage()),
+                    onTap: () => Get.to(() => ToolsPage()),
                   ),
                   AppRow(
                     icon: Icons.auto_awesome_rounded,
-                    title: 'skills'.loc,
-                    subtitle: 'Instruction packs the agent loads per task',
+                    title: 'ui_skills_2'.loc,
+                    subtitle: 'ui_instruction_packs_the_agent_loads_per_task'.loc,
                     trailing: Text('${hive.getAgentSkills().length} skills',
                         style: t.caption.copyWith(fontSize: 14)),
                     chevron: true,
-                    onTap: () => Get.to(() => const AgentSkillsPage()),
+                    onTap: () => Get.to(() => AgentSkillsPage()),
                   ),
                   AppRow(
                     icon: Icons.bolt_rounded,
-                    title: 'routines'.loc,
-                    subtitle: 'Saved one-word tasks the agent runs by name',
+                    title: 'ui_routines'.loc,
+                    subtitle: 'ui_saved_one_word_tasks_the_agent_runs_by_name'.loc,
                     chevron: true,
                     onTap: () => Get.to(() => const AgentSkillsPage()),
                   ),
@@ -334,7 +334,7 @@ class SettingsView extends GetView<SettingsController> {
                 _navRow(
                   context,
                   icon: Icons.lightbulb_outline_rounded,
-                  title: 'saved_facts'.loc,
+                  title: 'ui_saved_facts'.loc,
                   value:
                       '${Get.find<AgentMemoryService>().facts.length} facts',
                   builder: (ctx) => _buildMemoryFactsPage(ctx),
@@ -345,7 +345,7 @@ class SettingsView extends GetView<SettingsController> {
               AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.checklist_rounded,
-                  title: 'smart_planning'.loc,
+                  title: 'ui_smart_planning'.loc,
                   subtitle: Get.find<AgentService>()
                           .smartPlanningEnabled
                           .value
@@ -372,7 +372,7 @@ class SettingsView extends GetView<SettingsController> {
               AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.privacy_tip_outlined,
-                  title: 'privacy'.loc,
+                  title: 'ui_privacy'.loc,
                   subtitle: Get.find<AgentService>().privacyStrict.value
                       ? 'Strict — API keys and tokens are masked before anything is sent to the cloud'
                       : 'Normal — cloud requests are sent unchanged',
@@ -396,7 +396,7 @@ class SettingsView extends GetView<SettingsController> {
                 _navRow(
                   context,
                   icon: Icons.work_history_rounded,
-                  title: 'jobs'.loc,
+                  title: 'ui_jobs'.loc,
                   value: _backgroundJobsSummary(),
                   builder: (ctx) => _buildBackgroundJobsPage(ctx),
                 ),
@@ -408,7 +408,7 @@ class SettingsView extends GetView<SettingsController> {
               _navRow(
                 context,
                 icon: Icons.speed_rounded,
-                title: 'GGUF & LiteRT',
+                title: 'ui_gguf_litert'.loc,
                 value: switch (controller.liteRtPerformanceMode.value) {
                   'gpu_fast' => 'GPU fast',
                   'cpu_safe' => 'CPU safe',
@@ -427,7 +427,7 @@ class SettingsView extends GetView<SettingsController> {
               _navRow(
                 context,
                 icon: Icons.smartphone_rounded,
-                title: 'device'.loc,
+                title: 'ui_device'.loc,
                 value: '${device.totalRamGB.value.toStringAsFixed(1)} GB RAM',
                 builder: (ctx) => AppGroup(children: [_buildDeviceCard(ctx)]),
                 reactive: false,
@@ -435,7 +435,7 @@ class SettingsView extends GetView<SettingsController> {
               _navRow(
                 context,
                 icon: Icons.description_outlined,
-                title: 'licenses'.loc,
+                title: 'ui_licenses'.loc,
                 value: 'open_source'.loc,
                 builder: (ctx) => _buildLicensesGroup(ctx),
                 reactive: false,
@@ -507,8 +507,8 @@ class SettingsView extends GetView<SettingsController> {
         }
         if (snap.hasError) {
           return Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text('Licenses could not be loaded.', style: t.body),
+            padding: EdgeInsets.all(16),
+            child: Text('ui_licenses_could_not_be_loaded'.loc, style: t.body),
           );
         }
         return Padding(
@@ -523,9 +523,9 @@ class SettingsView extends GetView<SettingsController> {
     final t = AppTokens.of(context);
     return AppGroup(children: [
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        padding: EdgeInsets.fromLTRB(16, 14, 16, 16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Theme', style: t.body),
+          Text('ui_theme'.loc, style: t.body),
           const SizedBox(height: 10),
           AppSegmented<ThemeMode>(
             items: const [
@@ -550,14 +550,14 @@ class SettingsView extends GetView<SettingsController> {
     return AppGroup(dividerIndent: 68, children: [
       AppRow(
         icon: Icons.phone_iphone_rounded,
-        title: 'Local (on-device)',
+        title: 'ui_local_on_device'.loc,
         subtitle: _localSubtitle(),
         selected: controller.inferenceMode.value == 'local',
         onTap: () => controller.setInferenceMode('local'),
       ),
       AppRow(
         icon: Icons.cloud_outlined,
-        title: 'Cloud API',
+        title: 'ui_cloud_api'.loc,
         subtitle: providerLabel(controller),
         selected: controller.inferenceMode.value == 'cloud',
         onTap: () => controller.setInferenceMode('cloud'),
@@ -623,17 +623,17 @@ class SettingsView extends GetView<SettingsController> {
     final downloading = updates.state.value == UpdateState.downloading;
     return AppRow(
       icon: Icons.system_update_rounded,
-      title: 'App updates',
+      title: 'ui_app_updates'.loc,
       trailing: update != null
           ? AppTag(
               downloading
                   ? '${(updates.progress.value * 100).round()}%'
                   : '${update.version} available',
               color: t.accent)
-          : Text('Up to date', style: t.caption.copyWith(fontSize: 14)),
+          : Text('ui_up_to_date'.loc, style: t.caption.copyWith(fontSize: 14)),
       chevron: true,
       onTap: () => Get.to(() => _SettingsPage(
-          title: 'App updates', builder: (ctx) => _buildUpdatesGroup(ctx))),
+          title: 'ui_app_updates'.loc, builder: (ctx) => _buildUpdatesGroup(ctx))),
     );
   }
 
@@ -680,8 +680,8 @@ class SettingsView extends GetView<SettingsController> {
       ),
       AppRow(
         icon: Icons.schedule_rounded,
-        title: 'Check automatically',
-        subtitle: 'Look for a new release once a day',
+        title: 'ui_check_automatically'.loc,
+        subtitle: 'ui_look_for_a_new_release_once_a_day'.loc,
         trailing: Switch(
           value: updates.autoCheck.value,
           onChanged: updates.setAutoCheck,
@@ -706,16 +706,16 @@ class SettingsView extends GetView<SettingsController> {
       {required String note, required VoidCallback onSave}) {
     final t = AppTokens.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 8, 0, 0),
+      padding: EdgeInsets.fromLTRB(4, 8, 0, 0),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Expanded(
           child: Padding(
-            padding: const EdgeInsets.only(top: 6),
+            padding: EdgeInsets.only(top: 6),
             child: Text(note, style: t.small),
           ),
         ),
-        const SizedBox(width: 12),
-        PillButton(label: 'Save', primary: true, onPressed: onSave),
+        SizedBox(width: 12),
+        PillButton(label: 'ui_save'.loc, primary: true, onPressed: onSave),
       ]),
     );
   }
@@ -830,7 +830,7 @@ class SettingsView extends GetView<SettingsController> {
 
     return _sliderRow(
       context,
-      label: 'Text size',
+      label: 'ui_text_size'.loc,
       valueLabel: scaleLabel(v),
       value: v,
       min: min,
@@ -932,21 +932,21 @@ class SettingsView extends GetView<SettingsController> {
     final modes = [
       (
         value: 'auto_fast',
-        title: 'Auto fast',
+        title: 'ui_auto_fast'.loc,
         subtitle:
-            "Uses the GPU when supported, CPU if the GPU can't load the model",
+            'ui_uses_the_gpu_when_supported_cpu_if_the_gpu_can_t'.loc,
         icon: Icons.auto_awesome_outlined
       ),
       (
         value: 'gpu_fast',
-        title: 'GPU fast',
-        subtitle: 'Always tries the GPU. Fastest, may crash on some devices',
+        title: 'ui_gpu_fast'.loc,
+        subtitle: 'ui_always_tries_the_gpu_fastest_may_crash_on_some_d'.loc,
         icon: Icons.bolt_rounded
       ),
       (
         value: 'cpu_safe',
-        title: 'CPU safe',
-        subtitle: 'CPU only. Most stable, slower',
+        title: 'ui_cpu_safe'.loc,
+        subtitle: 'ui_cpu_only_most_stable_slower'.loc,
         icon: Icons.shield_outlined
       ),
     ];
@@ -961,9 +961,9 @@ class SettingsView extends GetView<SettingsController> {
           onTap: () => controller.setLiteRtPerformanceMode(m.value),
         ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+        padding: EdgeInsets.fromLTRB(16, 10, 16, 12),
         child: Text(
-            'Applies to both GGUF and LiteRT models. Takes effect the next '
+            'ui_applies_to_both_gguf_and_litert_models_takes_eff'.loc +
             'time a model is loaded.',
             style: t.small),
       ),
@@ -974,7 +974,7 @@ class SettingsView extends GetView<SettingsController> {
     return AppGroup(children: [
       _modelParameterSlider(
         context,
-        label: 'Temperature',
+        label: 'ui_temperature'.loc,
         value: controller.temperature.value,
         min: 0.0,
         max: 2.0,
@@ -985,7 +985,7 @@ class SettingsView extends GetView<SettingsController> {
       ),
       _modelParameterSlider(
         context,
-        label: 'Max tokens',
+        label: 'ui_max_tokens'.loc,
         value: controller.maxTokens.value.toDouble(),
         min: 64,
         max: 4096,
@@ -1017,7 +1017,7 @@ class SettingsView extends GetView<SettingsController> {
 
         return _modelParameterSlider(
           context,
-          label: 'Context size',
+          label: 'ui_context_size'.loc,
           value: currentValue,
           min: 512,
           max: maxContext,
@@ -1122,19 +1122,19 @@ class SettingsView extends GetView<SettingsController> {
 
     return AppGroup(children: [
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 18, 16, 2),
+        padding: EdgeInsets.fromLTRB(16, 18, 16, 2),
         child: Row(children: [
           Icon(Icons.memory_rounded, size: 18, color: t.accent),
-          const SizedBox(width: 8),
-          Text('الموديل والمعالج · Model & processor',
+          SizedBox(width: 8),
+          Text('ui_model_processor'.loc,
               style: t.body.copyWith(fontWeight: FontWeight.w700)),
         ]),
       ),
       // Backend
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        padding: EdgeInsets.fromLTRB(16, 14, 16, 16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Backend', style: t.body),
+          Text('ui_backend'.loc, style: t.body),
           const SizedBox(height: 2),
           Text(controller.imageGpuLabel(), style: t.caption),
           const SizedBox(height: 12),
@@ -1149,14 +1149,14 @@ class SettingsView extends GetView<SettingsController> {
             },
           ),
           if (controller.imageBackendNote.value.isNotEmpty) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: 10),
             Text(controller.imageBackendNote.value,
                 style: t.small.copyWith(color: t.orange)),
           ],
           if (selectedBackend != Backend.cpu) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: 10),
             Text(
-                'GPU is experimental. Models at or above GPU Safety '
+                'ui_gpu_is_experimental_models_at_or_above_gpu_safet'.loc +
                 'size load on CPU and say why; a GPU load or '
                 'generation failure falls back to CPU automatically. '
                 'GPU generation can make the phone stutter while it '
@@ -1167,9 +1167,9 @@ class SettingsView extends GetView<SettingsController> {
           // when it differs from the choice above.
           if (Get.isRegistered<LocalImageService>() &&
               Get.find<LocalImageService>().isModelLoaded.value) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: 10),
             Text(
-              'Loaded model runs on '
+              'ui_loaded_model_runs_on'.loc +
               '${Get.find<LocalImageService>().currentBackend.value.displayName}.'
               '${Get.find<LocalImageService>().backendFallbackNote.value.isEmpty ? '' : ' ${Get.find<LocalImageService>().backendFallbackNote.value}'}',
               style: t.small,
@@ -1180,7 +1180,7 @@ class SettingsView extends GetView<SettingsController> {
       // GPU safety
       _sliderRow(
         context,
-        label: 'GPU safety',
+        label: 'ui_gpu_safety'.loc,
         valueLabel: guard <= 0 ? 'Off' : '$guard MB',
         value: guard.toDouble().clamp(0, 4096),
         min: 0,
@@ -1201,18 +1201,18 @@ class SettingsView extends GetView<SettingsController> {
       ),
 
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 18, 16, 2),
+        padding: EdgeInsets.fromLTRB(16, 18, 16, 2),
         child: Row(children: [
           Icon(Icons.tune_rounded, size: 18, color: t.accent),
-          const SizedBox(width: 8),
-          Text('إعدادات التوليد · Generation settings',
+          SizedBox(width: 8),
+          Text('ui_generation_settings'.loc,
               style: t.body.copyWith(fontWeight: FontWeight.w700)),
         ]),
       ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
+        padding: EdgeInsets.fromLTRB(16, 14, 16, 2),
         child: Text(
-          'A model starts from its recommended preset. Your edits '
+          'ui_a_model_starts_from_its_recommended_preset_your_'.loc +
           'below are saved for that model and always win when it '
           'loads again.',
           style: t.small,
@@ -1222,7 +1222,7 @@ class SettingsView extends GetView<SettingsController> {
       // Steps
       _sliderRow(
         context,
-        label: 'Steps',
+        label: 'ui_steps'.loc,
         valueLabel: controller.imageSteps.value.toString(),
         value: stepsValue
             .clamp(1, AppConstants.maxImageSteps)
@@ -1244,10 +1244,10 @@ class SettingsView extends GetView<SettingsController> {
       // Dimensions. SD 1.5 people deform below its native 512px
       // short side, so portrait 512x768 is the preset default.
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        padding: EdgeInsets.fromLTRB(16, 14, 16, 14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Expanded(child: Text('Image size', style: t.body)),
+            Expanded(child: Text('ui_image_size'.loc, style: t.body)),
             Text(dimensionKey,
                 style: t.body.copyWith(color: t.muted, fontFeatures: _tabular)),
           ]),
@@ -1271,7 +1271,7 @@ class SettingsView extends GetView<SettingsController> {
               'Portrait is recommended for people. SDXL is always capped to a 384px longest side for memory safety.',
               style: t.small),
           if (width < 512 || height < 512) ...[
-            const SizedBox(height: 10),
+            SizedBox(height: 10),
             AppNotice(
                 'Below a 512px short side, SD 1.5 faces and bodies deform more easily.',
                 icon: Icons.warning_amber_rounded,
@@ -1283,7 +1283,7 @@ class SettingsView extends GetView<SettingsController> {
       // CFG
       _sliderRow(
         context,
-        label: 'CFG',
+        label: 'ui_cfg'.loc,
         valueLabel: controller.imageGenCfg.value.toStringAsFixed(1),
         value: controller.imageGenCfg.value.clamp(1.0, 12.0).toDouble(),
         min: 1,
@@ -1296,9 +1296,9 @@ class SettingsView extends GetView<SettingsController> {
 
       // Sampler
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        padding: EdgeInsets.fromLTRB(16, 14, 16, 14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Sampler', style: t.body),
+          Text('ui_sampler'.loc, style: t.body),
           const SizedBox(height: 12),
           AppChips<SampleMethod>(
             items: const [
@@ -1314,9 +1314,9 @@ class SettingsView extends GetView<SettingsController> {
 
       // Negative prompt
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        padding: EdgeInsets.fromLTRB(16, 14, 16, 14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Negative prompt', style: t.body),
+          Text('ui_negative_prompt'.loc, style: t.body),
           const SizedBox(height: 8),
           TextField(
             controller: controller.imageNegativePromptController,
@@ -1348,29 +1348,29 @@ class SettingsView extends GetView<SettingsController> {
       // default and OFF restores the original light behaviour.
       // Manual edits saved for a model always win over toggles.
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
+        padding: EdgeInsets.fromLTRB(16, 14, 16, 2),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Icon(Icons.auto_fix_high_rounded, size: 18, color: t.accent),
-            const SizedBox(width: 8),
-            Text('تحسينات الصور · Image improvements',
+            SizedBox(width: 8),
+            Text('ui_image_improvements'.loc,
                 style: t.body.copyWith(fontWeight: FontWeight.w700)),
           ]),
-          const SizedBox(height: 2),
+          SizedBox(height: 2),
           Text(
-            'Each improvement can be turned on or off. Off returns '
+            'ui_each_improvement_can_be_turned_on_or_off_off_ret'.loc +
             'the original light behaviour. Your own saved edits for '
             'a model always win.',
             style: t.small,
           ),
-          const SizedBox(height: 10),
-          Text('خفيفة — بدون ثقل · Light — no extra cost',
+          SizedBox(height: 10),
+          Text('ui_light_no_extra_cost'.loc,
               style: t.small.copyWith(color: t.muted)),
         ]),
       ),
       _improvementToggleRow(
         context,
-        title: 'Negative prompt ضد التشوه',
+        title: 'ui_negative_prompt_against_distortion'.loc,
         explanation:
             'Sends the anti-deformity negative prompt by default. '
             'No extra generation time.',
@@ -1379,7 +1379,7 @@ class SettingsView extends GetView<SettingsController> {
       ),
       _improvementToggleRow(
         context,
-        title: 'إعدادات الموديل الجاهزة · Preset quality',
+        title: 'ui_preset_quality'.loc,
         explanation:
             'Uses each model\'s recommended CFG and sampler. '
             'No extra generation time.',
@@ -1387,13 +1387,13 @@ class SettingsView extends GetView<SettingsController> {
         onChanged: controller.setImageImprovePresetQuality,
       ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
-        child: Text('ثقيلة — أبطأ · Heavy — slower',
+        padding: EdgeInsets.fromLTRB(16, 10, 16, 2),
+        child: Text('ui_heavy_slower'.loc,
             style: t.small.copyWith(color: t.muted)),
       ),
       _improvementToggleRow(
         context,
-        title: 'إصلاح الوجه · Face fix',
+        title: 'ui_face_fix'.loc,
         explanation:
             'Detects faces and refines each one after generation. '
             'Costs one extra generation per face.',
@@ -1403,7 +1403,7 @@ class SettingsView extends GetView<SettingsController> {
       if (controller.imageFaceFixEnabled.value) ...[
         _sliderRow(
           context,
-          label: 'Face-fix strength',
+          label: 'ui_face_fix_strength'.loc,
           valueLabel: controller.imageFaceFixStrength.value
               .toStringAsFixed(2),
           value: controller.imageFaceFixStrength.value
@@ -1421,7 +1421,7 @@ class SettingsView extends GetView<SettingsController> {
         ),
         _sliderRow(
           context,
-          label: 'Face-fix crop margin',
+          label: 'ui_face_fix_crop_margin'.loc,
           valueLabel:
               '${controller.imageFaceFixMargin.value.toStringAsFixed(2)}×',
           value: controller.imageFaceFixMargin.value
@@ -1439,7 +1439,7 @@ class SettingsView extends GetView<SettingsController> {
       ],
       _improvementToggleRow(
         context,
-        title: 'أبعاد كبيرة · Large dimensions',
+        title: 'ui_large_dimensions'.loc,
         explanation:
             'Portrait 512×768-class size. Off uses the original '
             'small 384px-class size, much faster.',
@@ -1448,7 +1448,7 @@ class SettingsView extends GetView<SettingsController> {
       ),
       _improvementToggleRow(
         context,
-        title: 'خطوات أكثر · More steps',
+        title: 'ui_more_steps'.loc,
         explanation:
             'Uses the model\'s recommended step count (e.g. 28). '
             'Off uses the original light count (15).',
@@ -1456,16 +1456,16 @@ class SettingsView extends GetView<SettingsController> {
         onChanged: controller.setImageImproveMoreSteps,
       ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 18, 16, 2),
+        padding: EdgeInsets.fromLTRB(16, 18, 16, 2),
         child: Row(children: [
           Icon(Icons.restart_alt_rounded, size: 18, color: t.accent),
-          const SizedBox(width: 8),
-          Text('إعادة تعيين · Reset',
+          SizedBox(width: 8),
+          Text('ui_reset'.loc,
               style: t.body.copyWith(fontWeight: FontWeight.w700)),
         ]),
       ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+        padding: EdgeInsets.fromLTRB(16, 8, 16, 14),
         child: Align(
           alignment: AlignmentDirectional.centerStart,
           child: Wrap(
@@ -1475,17 +1475,15 @@ class SettingsView extends GetView<SettingsController> {
               OutlinedButton(
                 onPressed: controller.applyOriginalLightImageMode,
                 child:
-                    const Text('الوضع الخفيف الأصلي · Original light mode'),
+                    Text('ui_original_light_mode'.loc),
               ),
               OutlinedButton(
                 onPressed: () async {
                   final confirmed = await showDialog<bool>(
                     context: context,
                     builder: (dialogContext) => AlertDialog(
-                      title: const Text(
-                          'إعدادات الصور الأصلية · Original image settings'),
-                      content: const Text(
-                          'بيرجع كل إعدادات الصور متل ما كانت قبل أي تعديل: '
+                      title: Text('ui_original_image_settings'.loc),
+                      content: Text('ui_restores_all_image_settings_to_how_they_were_bef'.loc +
                           'CPU، حجم 384×384، خطوات خفيفة، بدون تحسينات، '
                           'وبينمسح تعديلاتك المحفوظة لكل موديل. '
                           'الموديلات والمحادثات والمفاتيح ما بينمسحوا.\n\n'
@@ -1497,12 +1495,12 @@ class SettingsView extends GetView<SettingsController> {
                         TextButton(
                           onPressed: () =>
                               Navigator.of(dialogContext).pop(false),
-                          child: const Text('إلغاء · Cancel'),
+                          child: Text('ui_cancel_2'.loc),
                         ),
                         TextButton(
                           onPressed: () =>
                               Navigator.of(dialogContext).pop(true),
-                          child: const Text('رجّعها · Restore'),
+                          child: Text('ui_restore'.loc),
                         ),
                       ],
                     ),
@@ -1511,8 +1509,7 @@ class SettingsView extends GetView<SettingsController> {
                     await controller.resetImageSettingsToOriginal();
                   }
                 },
-                child: const Text(
-                    'إعدادات الصور الأصلية · Original image settings'),
+                child: Text('ui_original_image_settings'.loc),
               ),
             ],
           ),
@@ -1531,7 +1528,7 @@ class SettingsView extends GetView<SettingsController> {
     final memory = Get.find<AgentMemoryService>();
     return AppRow(
       icon: Icons.psychology_outlined,
-      title: 'Agent memory',
+      title: 'ui_agent_memory'.loc,
       subtitle: memory.enabled.value
           ? 'The agent remembers facts across chats'
           : 'Off — the agent starts each chat fresh',
@@ -1546,10 +1543,10 @@ class SettingsView extends GetView<SettingsController> {
   Widget _buildMemoryFactsPage(BuildContext context) {
     final memory = Get.find<AgentMemoryService>();
     if (memory.factObjects.isEmpty) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.all(16),
         child: Text(
-          'No facts saved yet. The agent saves facts with the remember tool.',
+          'ui_no_facts_saved_yet_the_agent_saves_facts_with_th'.loc,
         ),
       );
     }
@@ -1566,15 +1563,15 @@ class SettingsView extends GetView<SettingsController> {
               subtitle:
                   '${memory.factObjects[i].scope.label} · ${memory.factObjects[i].type.label}',
               trailing: IconButton(
-                icon: const Icon(Icons.delete_outline_rounded),
+                icon: Icon(Icons.delete_outline_rounded),
                 onPressed: () => memory.removeAt(i),
               ),
             ),
         ]),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         TextButton(
           onPressed: () => memory.clearAll(),
-          child: const Text('Clear all'),
+          child: Text('ui_clear_all'.loc),
         ),
       ],
     );
@@ -1584,7 +1581,7 @@ class SettingsView extends GetView<SettingsController> {
     final tasks = Get.find<BackgroundTaskService>();
     return AppRow(
       icon: Icons.play_circle_outline_rounded,
-      title: 'Background tasks',
+      title: 'ui_background_tasks'.loc,
       subtitle: tasks.enabled.value
           ? 'Long guest commands keep running in the background (holds a wake lock and shows a notification while a job runs)'
           : 'Off — guest commands only run while the chat is open',
@@ -1609,10 +1606,10 @@ class SettingsView extends GetView<SettingsController> {
     final tasks = Get.find<BackgroundTaskService>();
     final jobs = tasks.jobs;
     if (jobs.isEmpty) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.all(16),
         child: Text(
-          'No jobs yet. The agent starts jobs with the backgroundShell tool.',
+          'ui_no_jobs_yet_the_agent_starts_jobs_with_the_backg'.loc,
         ),
       );
     }
@@ -1628,15 +1625,15 @@ class SettingsView extends GetView<SettingsController> {
               trailing: (job.isQueued || job.isRunning)
                   ? TextButton(
                       onPressed: () => tasks.cancelJob(job.id),
-                      child: const Text('Cancel'),
+                      child: Text('ui_cancel'.loc),
                     )
                   : null,
             ),
         ]),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         TextButton(
           onPressed: () => tasks.clearFinished(),
-          child: const Text('Clear finished'),
+          child: Text('ui_clear_finished'.loc),
         ),
       ],
     );
@@ -1656,17 +1653,17 @@ class SettingsView extends GetView<SettingsController> {
   Widget _buildPermissionsGroup(BuildContext context) {
     final t = AppTokens.of(context);
     if (!Get.isRegistered<OverlayService>()) {
-      return const AppRow(
+      return AppRow(
         icon: Icons.shield_outlined,
-        title: 'Permissions & background',
-        subtitle: 'Unavailable in this build',
+        title: 'ui_permissions_background'.loc,
+        subtitle: 'ui_unavailable_in_this_build'.loc,
       );
     }
     final overlay = Get.find<OverlayService>();
     return Column(children: [
       AppRow(
         icon: Icons.layers_outlined,
-        title: 'Draw over other apps',
+        title: 'ui_draw_over_other_apps'.loc,
         subtitle: overlay.canDrawOverlays.value
             ? 'Granted — the floating bubble can be shown'
             : 'Needed for the floating bubble',
@@ -1685,8 +1682,8 @@ class SettingsView extends GetView<SettingsController> {
       ),
       AppRow(
         icon: Icons.bubble_chart_outlined,
-        title: 'Floating bubble',
-        subtitle: 'Tap the bubble to open MindLoca, long-press to hide it',
+        title: 'ui_floating_bubble'.loc,
+        subtitle: 'ui_tap_the_bubble_to_open_mindloca_long_press_to_hi'.loc,
         trailing: Switch(
           value: overlay.isBubbleRunning.value,
           onChanged: (on) async {
@@ -1719,7 +1716,7 @@ class SettingsView extends GetView<SettingsController> {
       ),
       AppRow(
         icon: Icons.accessibility_new_rounded,
-        title: 'Accessibility',
+        title: 'ui_accessibility_2'.loc,
         subtitle: overlay.accessibilityBound.value
             ? 'On and running — the phone agent can read and tap '
                 'the screen'
@@ -1741,9 +1738,9 @@ class SettingsView extends GetView<SettingsController> {
       ),
       AppRow(
         icon: Icons.battery_charging_full_rounded,
-        title: 'Battery unrestricted',
+        title: 'ui_battery_unrestricted'.loc,
         subtitle:
-            'Stops Samsung moving MindLoca to slow cores in the background',
+            'ui_stops_samsung_moving_mindloca_to_slow_cores_in_t'.loc,
         chevron: true,
         onTap: () async {
           try {
@@ -1763,9 +1760,9 @@ class SettingsView extends GetView<SettingsController> {
       ),
       AppRow(
         icon: Icons.play_circle_outline_rounded,
-        title: 'Background service',
+        title: 'ui_background_service'.loc,
         subtitle:
-            'Keeps the model server and cluster worker running in the background',
+            'ui_keeps_the_model_server_and_cluster_worker_runnin'.loc,
         trailing: AppTag('On', color: t.green),
       ),
     ]);

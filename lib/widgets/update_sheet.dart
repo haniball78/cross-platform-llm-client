@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -28,12 +29,12 @@ class UpdateSheet extends StatelessWidget {
 
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
-          const IconBadge(Icons.system_update_rounded, size: 44),
-          const SizedBox(width: 12),
+          IconBadge(Icons.system_update_rounded, size: 44),
+          SizedBox(width: 12),
           Expanded(
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Update available',
+              Text('ui_update_available'.loc,
                   style: GoogleFonts.inter(
                       fontSize: 20,
                       fontWeight: FontWeight.w700,
@@ -79,9 +80,9 @@ class UpdateSheet extends StatelessWidget {
             ),
           ),
         ],
-        const SizedBox(height: 16),
+        SizedBox(height: 16),
         if (updates.needsInstallPermission.value) ...[
-          const AppNotice(
+          AppNotice(
             'Allow MindLoca to install apps, then come back. '
             'The installer opens automatically.',
             icon: Icons.lock_open_rounded,
@@ -101,7 +102,7 @@ class UpdateSheet extends StatelessWidget {
           AppProgressBar(
               value:
                   updates.progress.value > 0 ? updates.progress.value : null),
-          const SizedBox(height: 8),
+          SizedBox(height: 8),
           Row(children: [
             Expanded(
               child: Text(
@@ -110,7 +111,7 @@ class UpdateSheet extends StatelessWidget {
                       : 'Starting download…',
                   style: t.caption),
             ),
-            PillButton(label: 'Cancel', onPressed: updates.cancelDownload),
+            PillButton(label: 'ui_cancel'.loc, onPressed: updates.cancelDownload),
           ]),
         ] else ...[
           PrimaryButton(
@@ -119,19 +120,19 @@ class UpdateSheet extends StatelessWidget {
             busy: installing,
             onPressed: updates.downloadAndInstall,
           ),
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
           Row(children: [
             Expanded(
-              child: TonalButton.neutral(context, label: 'Skip this version',
+              child: TonalButton.neutral(context, label: 'ui_skip_this_version'.loc,
                   onTap: () {
                 updates.skipVersion(release.version);
                 Navigator.pop(context);
               }),
             ),
-            const SizedBox(width: 10),
+            SizedBox(width: 10),
             Expanded(
               child: TonalButton.neutral(context,
-                  label: 'Later', onTap: () => Navigator.pop(context)),
+                  label: 'ui_later'.loc, onTap: () => Navigator.pop(context)),
             ),
           ]),
         ],

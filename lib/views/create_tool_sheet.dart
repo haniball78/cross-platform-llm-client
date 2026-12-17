@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 
 import '../core/ui.dart';
@@ -30,7 +31,7 @@ Future<String?> showCreateToolSheet(
   return showAppSheet<String>(
     context,
     title: toolBundle == null ? 'Create tool bundle' : 'Edit ${toolBundle.name}',
-    subtitle: 'Name, category, instructions and tools for a tool bundle',
+    subtitle: 'ui_name_category_instructions_and_tools_for_a_tool_'.loc,
     builder: (ctx) => _CreateToolForm(
       toolBundle: toolBundle,
       initialCategory: toolBundle?.category ?? initialCategory,
@@ -169,7 +170,7 @@ class _CreateToolFormState extends State<_CreateToolForm> {
       mainAxisSize: MainAxisSize.min,
       children: [
         AppField(
-          label: 'Name',
+          label: 'ui_name'.loc,
           child: TextField(
             key: const Key('tool_name_field'),
             controller: _name,
@@ -183,12 +184,12 @@ class _CreateToolFormState extends State<_CreateToolForm> {
         ),
         if (_nameError != null)
           Padding(
-            padding: const EdgeInsets.only(left: 2, top: 6),
+            padding: EdgeInsets.only(left: 2, top: 6),
             child: Text(_nameError!, style: t.small.copyWith(color: t.red)),
           ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         AppField(
-          label: 'Category',
+          label: 'ui_category'.loc,
           helper: 'Groups the tool bundle in the list. A tool bundle can still pick '
               'tools from any category below.',
           child: Wrap(
@@ -205,9 +206,9 @@ class _CreateToolFormState extends State<_CreateToolForm> {
             ],
           ),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         AppField(
-          label: 'Instructions',
+          label: 'ui_instructions'.loc,
           helper: 'What this tool bundle is for and how the agent should use '
               'its tools. Prepended to the prompt when the tool bundle loads — '
               'keep it short, small local models pay for every token.',
@@ -221,13 +222,13 @@ class _CreateToolFormState extends State<_CreateToolForm> {
                 context, hint: 'How should the agent use this tool bundle?'),
           ),
         ),
-        const SizedBox(height: 12),
-        const SectionHeader('Tools',
+        SizedBox(height: 12),
+        SectionHeader('Tools',
             padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
         Padding(
-          padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+          padding: EdgeInsets.fromLTRB(6, 0, 6, 8),
           child: Text(
-            'Only the checked tools exist for the agent when this tool bundle '
+            'ui_only_the_checked_tools_exist_for_the_agent_when_'.loc +
             'loads. listTools is always on — it is how the model finds '
             'the rest.',
             style: t.small,

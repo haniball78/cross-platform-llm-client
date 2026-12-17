@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../core/l10n.dart';
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -73,9 +74,9 @@ class _CliToolsPageState extends State<CliToolsPage> {
         padding: kPagePadding,
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         children: [
-          const SizedBox(height: 8),
+          SizedBox(height: 8),
           _CliKeyField(
-            label: 'opencode — opencode API key (الأصلي)',
+            label: 'ui_opencode_opencode_api_key_original'.loc,
             hint: 'Paste opencode key',
             textController: settings.opencodeKeyController,
             note: 'opencode\u2019s own key (opencode.ai/zen) — for '
@@ -89,7 +90,7 @@ class _CliToolsPageState extends State<CliToolsPage> {
             },
           ),
           _CliKeyField(
-            label: 'opencode — Groq API key (optional)',
+            label: 'ui_opencode_groq_api_key_optional'.loc,
             hint: 'Paste Groq key (gsk_…)',
             textController: settings.groqKeyController,
             note: 'Optional — only used when a Groq model is picked '
@@ -132,9 +133,9 @@ class _CliToolsPageState extends State<CliToolsPage> {
                 await agent.installOpencode();
               },
             ),
-          const SectionHeader('Claude Code'),
+          SectionHeader('Claude Code'),
           _CliKeyField(
-            label: 'Claude Code — Anthropic API key',
+            label: 'ui_claude_code_anthropic_api_key'.loc,
             hint: 'Paste Anthropic key (sk-ant-…)',
             textController: settings.anthropicKeyController,
             note: 'Claude Code runs in the Linux guest with this key — '
@@ -171,9 +172,9 @@ class _CliToolsPageState extends State<CliToolsPage> {
                 await agent.installClaude();
               },
             ),
-          const SectionHeader('agy'),
+          SectionHeader('agy'),
           _CliKeyField(
-            label: 'agy — Gemini API key',
+            label: 'ui_agy_gemini_api_key'.loc,
             hint: 'Paste Gemini key (AIza…)',
             textController: settings.googleKeyController,
             note: 'agy runs in the guest terminal with this key — the '
@@ -217,7 +218,7 @@ class _CliToolsPageState extends State<CliToolsPage> {
     if (widget.embedded) return body;
     return Scaffold(
       backgroundColor: t.bg,
-      appBar: appScreenBar(context, title: 'CLI tools', showBack: true),
+      appBar: appScreenBar(context, title: 'ui_cli_tools'.loc, showBack: true),
       body: body,
     );
   }
@@ -402,7 +403,7 @@ class _BackupKeysSectionState extends State<_BackupKeysSection> {
       children: [
         AppRow(
           icon: Icons.link_rounded,
-          title: 'Backup keys',
+          title: 'ui_backup_keys'.loc,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -442,11 +443,11 @@ class _BackupKeysSectionState extends State<_BackupKeysSection> {
               onDelete: () => _remove(i),
             ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 16),
             child: Align(
               alignment: Alignment.centerLeft,
               child: PillButton(
-                label: 'Add backup key',
+                label: 'ui_add_backup_key'.loc,
                 icon: Icons.add_rounded,
                 onPressed: _add,
               ),
@@ -545,7 +546,7 @@ class _ExtraProvidersSectionState extends State<_ExtraProvidersSection> {
       children: [
         AppRow(
           icon: Icons.hub_outlined,
-          title: 'Other providers',
+          title: 'ui_other_providers'.loc,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -572,9 +573,9 @@ class _ExtraProvidersSectionState extends State<_ExtraProvidersSection> {
         ),
         if (_open) ...[
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: Text(
-              'opencode sees these keys too — add a provider it can '
+              'ui_opencode_sees_these_keys_too_add_a_provider_it_c'.loc +
               'use besides its own models. The key fills in from the one already '
               'saved for that provider; change it here if needed.',
               style: t.small,
@@ -684,14 +685,14 @@ class _CliKeyFieldState extends State<_CliKeyField> {
               children: [
                 Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.only(top: 6),
+                    padding: EdgeInsets.only(top: 6),
                     child: Text(widget.note, style: t.small),
                   ),
                 ),
-                const SizedBox(width: 12),
+                SizedBox(width: 12),
                 if (widget.onDelete != null)
                   IconButton(
-                    tooltip: 'Remove this backup key',
+                    tooltip: 'ui_remove_this_backup_key'.loc,
                     onPressed: widget.onDelete,
                     icon: Icon(
                       Icons.delete_outline_rounded,
@@ -700,7 +701,7 @@ class _CliKeyFieldState extends State<_CliKeyField> {
                     ),
                   ),
                 PillButton(
-                  label: 'Save',
+                  label: 'ui_save'.loc,
                   primary: true,
                   onPressed: () =>
                       widget.onSave(widget.textController.text),

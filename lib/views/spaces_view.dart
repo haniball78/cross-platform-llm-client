@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 import '../controllers/chat_controller.dart';
 import '../core/haptics.dart';
@@ -101,19 +102,19 @@ class _SpacesViewState extends State<SpacesView> {
       context: context,
       isScrollControlled: true,
       backgroundColor: t.isDark ? const Color(0xFF1B211D) : Colors.white,
-      shape: const RoundedRectangleBorder(
+      shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+          padding: EdgeInsets.fromLTRB(20, 18, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('New space', style: t.title),
-              const SizedBox(height: 6),
+              Text('ui_new_space'.loc, style: t.title),
+              SizedBox(height: 6),
               Text(
-                'Pick a starting template. General is the default — the '
+                'ui_pick_a_starting_template_general_is_the_default_'.loc +
                 'editor lets you change the name, rules, tools, memory and '
                 'cloud policy.',
                 style: t.small,
@@ -142,7 +143,7 @@ class _SpacesViewState extends State<SpacesView> {
     final t = AppTokens.of(context);
     return Scaffold(
       backgroundColor: t.bg,
-      appBar: appScreenBar(context, title: 'Spaces'),
+      appBar: appScreenBar(context, title: 'ui_spaces'.loc),
       body: ListView(
         padding: kPagePadding,
         children: [
@@ -158,22 +159,22 @@ class _SpacesViewState extends State<SpacesView> {
                 onTap: () => _edit(space),
               ),
           ]),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           Row(children: [
             Expanded(
               child: PillButton(
-                label: 'New space',
+                label: 'ui_new_space'.loc,
                 icon: Icons.add_rounded,
                 primary: true,
                 onPressed: _newSpace,
               ),
             ),
           ]),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            padding: EdgeInsets.symmetric(horizontal: 6),
             child: Text(
-              'A space decides the chat rules, the tools the agent may use '
+              'ui_a_space_decides_the_chat_rules_the_tools_the_age'.loc +
               'and how memory is kept. Built-in spaces can be edited but '
               'not deleted.',
               style: t.small,
@@ -287,17 +288,16 @@ class _SpaceEditViewState extends State<SpaceEditView> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Delete ${widget.space.name}?'),
-        content: const Text(
-            'The space is removed from this device. Chats that used it '
+        content: Text('ui_the_space_is_removed_from_this_device_chats_that'.loc +
             'fall back to General.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
+            child: Text('ui_cancel'.loc),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Delete'),
+            child: Text('ui_delete'.loc),
           ),
         ],
       ),
@@ -327,10 +327,10 @@ class _SpaceEditViewState extends State<SpaceEditView> {
       body: ListView(
         padding: kPagePadding,
         children: [
-          const SectionHeader('Basics',
+          SectionHeader('Basics',
               padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
           AppField(
-            label: 'Name',
+            label: 'ui_name'.loc,
             child: TextField(
               controller: _name,
               textCapitalization: TextCapitalization.words,
@@ -338,9 +338,9 @@ class _SpaceEditViewState extends State<SpaceEditView> {
               decoration: appInputDecoration(context, hint: 'Space name'),
             ),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           AppField(
-            label: 'Description',
+            label: 'ui_description'.loc,
             helper: 'One line, shown in the picker.',
             child: TextField(
               controller: _description,
@@ -349,9 +349,9 @@ class _SpaceEditViewState extends State<SpaceEditView> {
                   appInputDecoration(context, hint: 'What is this space for?'),
             ),
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           AppField(
-            label: 'Rules',
+            label: 'ui_rules'.loc,
             helper: 'Prepended to the prompt in this space. Keep it short — '
                 'small local models pay for every token.',
             child: TextField(
@@ -363,11 +363,11 @@ class _SpaceEditViewState extends State<SpaceEditView> {
                   hint: 'How should the agent work here?'),
             ),
           ),
-          const SectionHeader('Cloud'),
+          SectionHeader('Cloud'),
           AppGroup(dividerIndent: 68, children: [
             AppRow(
               icon: Icons.cloud_off_rounded,
-              title: 'Local only',
+              title: 'ui_local_only'.loc,
               subtitle: _cloud == SpaceCloudPolicy.localOnly
                   ? 'Never use the cloud. A cloud inference mode is refused '
                       'for this space.'
@@ -386,18 +386,18 @@ class _SpaceEditViewState extends State<SpaceEditView> {
           if (space.kind == SpaceKind.private &&
               _cloud != SpaceCloudPolicy.localOnly)
             Padding(
-              padding: const EdgeInsets.fromLTRB(6, 8, 6, 0),
+              padding: EdgeInsets.fromLTRB(6, 8, 6, 0),
               child: Text(
-                'Private promises local-only. Allowing the cloud here breaks '
+                'ui_private_promises_local_only_allowing_the_cloud_h'.loc +
                 'that promise — the privacy lock on this space will be gone.',
                 style: t.small.copyWith(color: t.red),
               ),
             ),
-          const SectionHeader('Memory'),
+          SectionHeader('Memory'),
           AppGroup(dividerIndent: 68, children: [
             AppRow(
               icon: Icons.folder_shared_outlined,
-              title: 'Memory scope',
+              title: 'ui_memory_scope'.loc,
               subtitle: _scope == SpaceMemoryScope.global
                   ? 'Facts are shared with every space.'
                   : 'Facts saved here stay in this space only.',
@@ -405,14 +405,14 @@ class _SpaceEditViewState extends State<SpaceEditView> {
                 child: DropdownButton<SpaceMemoryScope>(
                   value: _scope,
                   borderRadius: BorderRadius.circular(12),
-                  items: const [
+                  items: [
                     DropdownMenuItem(
                       value: SpaceMemoryScope.global,
-                      child: Text('Global'),
+                      child: Text('ui_global'.loc),
                     ),
                     DropdownMenuItem(
                       value: SpaceMemoryScope.space,
-                      child: Text('This space'),
+                      child: Text('ui_this_space'.loc),
                     ),
                   ],
                   onChanged: (v) {
@@ -423,7 +423,7 @@ class _SpaceEditViewState extends State<SpaceEditView> {
             ),
             AppRow(
               icon: Icons.psychology_outlined,
-              title: 'Long-term memory',
+              title: 'ui_long_term_memory'.loc,
               subtitle: _longTerm
                   ? 'The agent remembers facts across chats in this space.'
                   : 'Nothing long-term is read or written in this space.',
@@ -441,7 +441,7 @@ class _SpaceEditViewState extends State<SpaceEditView> {
             ),
             AppRow(
               icon: Icons.public_rounded,
-              title: 'Read global facts',
+              title: 'ui_read_global_facts'.loc,
               subtitle: _longTerm
                   ? 'Name, language and standing preferences from other '
                       'spaces are used here.'
@@ -456,11 +456,11 @@ class _SpaceEditViewState extends State<SpaceEditView> {
                   : null,
             ),
           ]),
-          const SectionHeader('Tools'),
+          SectionHeader('Tools'),
           Padding(
-            padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+            padding: EdgeInsets.fromLTRB(6, 0, 6, 8),
             child: Text(
-              'Only the checked tools exist for the agent in this space. '
+              'ui_only_the_checked_tools_exist_for_the_agent_in_th'.loc +
               'listTools is always on — it is how the model finds the rest.',
               style: t.small,
             ),
@@ -504,11 +504,11 @@ class _SpaceEditViewState extends State<SpaceEditView> {
             ),
           ]),
           if (!space.isBuiltIn) ...[
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             Row(children: [
               Expanded(
                 child: PillButton(
-                  label: 'Delete space',
+                  label: 'ui_delete_space'.loc,
                   destructive: true,
                   onPressed: _saving ? null : _confirmDelete,
                 ),

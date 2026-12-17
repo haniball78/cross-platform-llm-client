@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 import '../core/ui.dart';
 import '../services/app_log_service.dart';
@@ -34,7 +35,7 @@ class _LogViewState extends State<LogView> {
   Future<void> _clear() async {
     final ok = await confirmSheet(
       context,
-      title: 'Clear logs?',
+      title: 'ui_clear_logs'.loc,
       message: 'All captured log entries will be removed.',
       confirmLabel: 'Clear',
       destructive: true,
@@ -49,17 +50,17 @@ class _LogViewState extends State<LogView> {
       backgroundColor: t.bg,
       appBar: appScreenBar(
         context,
-        title: 'Logs',
+        title: 'ui_logs'.loc,
         showBack: true,
         actions: [
           Obx(() => AppBarIcon(
                 icon: Icons.copy_rounded,
-                tooltip: 'Copy important logs',
+                tooltip: 'ui_copy_important_logs'.loc,
                 onPressed: _logs.entries.isEmpty ? null : _copy,
               )),
           Obx(() => AppBarIcon(
                 icon: Icons.delete_outline_rounded,
-                tooltip: 'Clear logs',
+                tooltip: 'ui_clear_logs_2'.loc,
                 onPressed: _logs.entries.isEmpty ? null : _clear,
               )),
         ],

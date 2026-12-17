@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -55,11 +56,11 @@ class AgentInspectorSheet extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(height: 14),
+            SizedBox(height: 14),
             Row(children: [
               Expanded(
                 child: Text(
-                  'Agent activity',
+                  'ui_agent_activity'.loc,
                   style: GoogleFonts.inter(
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
@@ -71,7 +72,7 @@ class AgentInspectorSheet extends StatelessWidget {
               if (agent != null)
                 TextButton(
                   onPressed: agent.clearAgentEvents,
-                  child: const Text('Clear'),
+                  child: Text('ui_clear'.loc),
                 ),
             ]),
             const SizedBox(height: 4),
@@ -339,18 +340,18 @@ class AgentInspectorSheet extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
           Row(children: [
             TextButton.icon(
               onPressed: busy ? null : () => agent.runCloudCheck('verify'),
-              icon: const Icon(Icons.verified_outlined, size: 16),
-              label: const Text('Verify with cloud'),
+              icon: Icon(Icons.verified_outlined, size: 16),
+              label: Text('ui_verify_with_cloud'.loc),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: 8),
             TextButton.icon(
               onPressed: busy ? null : () => agent.runCloudCheck('summarise'),
-              icon: const Icon(Icons.summarize_outlined, size: 16),
-              label: const Text('Summarise'),
+              icon: Icon(Icons.summarize_outlined, size: 16),
+              label: Text('ui_summarise'.loc),
             ),
             if (busy) ...[
               const SizedBox(width: 8),

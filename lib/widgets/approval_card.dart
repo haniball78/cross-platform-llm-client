@@ -8,6 +8,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 
 import '../services/voice_service.dart';
 
@@ -45,29 +46,29 @@ class ApprovalCard extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Row(children: [
-              const Icon(Icons.warning_amber_rounded,
+              Icon(Icons.warning_amber_rounded,
                   size: 16, color: Color(0xFFFF9500)),
-              const SizedBox(width: 6),
-              Text('بانتظار موافقتك — لم يُرسل ولم يُنفذ شيء بعد',
+              SizedBox(width: 6),
+              Text('ui_waiting_for_your_approval_nothing_has_been_sent_'.loc,
                   style: theme.textTheme.labelLarge?.copyWith(
                       fontWeight: FontWeight.w700,
-                      color: const Color(0xFFFF9500))),
+                      color: Color(0xFFFF9500))),
             ]),
-            const SizedBox(height: 6),
+            SizedBox(height: 6),
             Text(question, style: theme.textTheme.bodyMedium),
-            const SizedBox(height: 10),
+            SizedBox(height: 10),
             Row(children: [
               Expanded(
                 child: FilledButton(
                   onPressed: onApprove,
-                  child: const Text('موافق'),
+                  child: Text('ui_approve'.loc),
                 ),
               ),
-              const SizedBox(width: 10),
+              SizedBox(width: 10),
               Expanded(
                 child: OutlinedButton(
                   onPressed: onCancel,
-                  child: const Text('إلغاء'),
+                  child: Text('ui_cancel_3'.loc),
                 ),
               ),
             ]),

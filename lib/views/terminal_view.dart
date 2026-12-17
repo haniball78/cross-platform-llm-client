@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 import 'package:xterm2/xterm.dart' as xterm;
 
@@ -86,22 +87,22 @@ class _Toolbar extends StatelessWidget {
                       : Colors.grey,
                 ),
               )),
-          const SizedBox(width: 8),
+          SizedBox(width: 8),
           Text(
-            'Terminal',
+            'ui_terminal'.loc,
             style: Theme.of(context).textTheme.titleMedium,
           ),
-          const Spacer(),
+          Spacer(),
           if (ready && browser != null)
             Obx(() => SegmentedButton<bool>(
-                  segments: const [
+                  segments: [
                     ButtonSegment<bool>(
                       value: false,
-                      label: Text('Terminal'),
+                      label: Text('ui_terminal'.loc),
                     ),
                     ButtonSegment<bool>(
                       value: true,
-                      label: Text('Browser'),
+                      label: Text('ui_browser'.loc),
                     ),
                   ],
                   selected: {terminal.showBrowser.value},
@@ -112,13 +113,13 @@ class _Toolbar extends StatelessWidget {
           if (ready)
             Obx(() => terminal.running.value
                 ? IconButton(
-                    tooltip: 'Restart session',
-                    icon: const Icon(Icons.refresh_rounded),
+                    tooltip: 'ui_restart_session'.loc,
+                    icon: Icon(Icons.refresh_rounded),
                     onPressed: terminal.restart,
                   )
                 : TextButton.icon(
-                    icon: const Icon(Icons.play_arrow_rounded),
-                    label: const Text('Restart'),
+                    icon: Icon(Icons.play_arrow_rounded),
+                    label: Text('ui_restart'.loc),
                     onPressed: terminal.restart,
                   )),
         ],
@@ -142,19 +143,19 @@ class _PackagesBanner extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(Icons.warning_amber_rounded,
+          Icon(Icons.warning_amber_rounded,
               size: 18, color: Colors.amber),
-          const SizedBox(width: 8),
-          const Expanded(
+          SizedBox(width: 8),
+          Expanded(
             child: Text(
-              'Packages (python3, git, nodejs) are not installed — '
+              'ui_packages_python3_git_nodejs_are_not_installed'.loc +
               'the base system still works.',
               style: TextStyle(fontSize: 13),
             ),
           ),
           TextButton(
             onPressed: () => agent.retryGuestPackages(),
-            child: const Text('Retry'),
+            child: Text('ui_retry'.loc),
           ),
         ],
       ),
@@ -180,15 +181,15 @@ class _TerminalArea extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.error_outline_rounded,
+                Icon(Icons.error_outline_rounded,
                     size: 40, color: Colors.red),
-                const SizedBox(height: 12),
+                SizedBox(height: 12),
                 Text(terminal.error.value,
                     textAlign: TextAlign.center),
-                const SizedBox(height: 12),
+                SizedBox(height: 12),
                 FilledButton(
                   onPressed: () => terminal.start(),
-                  child: const Text('Try again'),
+                  child: Text('ui_try_again'.loc),
                 ),
               ],
             ),
@@ -338,8 +339,8 @@ class _BrowserAreaState extends State<_BrowserArea> {
                   child: TextField(
                     controller: _urlController,
                     focusNode: _urlFocus,
-                    decoration: const InputDecoration(
-                      hintText: 'Enter URL',
+                    decoration: InputDecoration(
+                      hintText: 'ui_enter_url'.loc,
                       border: OutlineInputBorder(),
                       contentPadding: EdgeInsets.symmetric(
                           horizontal: 12, vertical: 8),
@@ -349,21 +350,21 @@ class _BrowserAreaState extends State<_BrowserArea> {
                     onSubmitted: (_) => _go(),
                   ),
                 ),
-                const SizedBox(width: 8),
+                SizedBox(width: 8),
                 FilledButton(
                   onPressed: _go,
-                  child: const Text('Go'),
+                  child: Text('ui_go'.loc),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
             Row(
               children: [
                 Expanded(
                   child: TextField(
                     controller: _typeController,
-                    decoration: const InputDecoration(
-                      hintText: 'Type into the page',
+                    decoration: InputDecoration(
+                      hintText: 'ui_type_into_the_page'.loc,
                       border: OutlineInputBorder(),
                       contentPadding: EdgeInsets.symmetric(
                           horizontal: 12, vertical: 8),
@@ -373,74 +374,74 @@ class _BrowserAreaState extends State<_BrowserArea> {
                     onSubmitted: (_) => _type(),
                   ),
                 ),
-                const SizedBox(width: 8),
+                SizedBox(width: 8),
                 FilledButton(
                   onPressed: _type,
-                  child: const Text('Type'),
+                  child: Text('ui_type'.loc),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
             Row(
               children: [
                 FilledButton(
                   onPressed: () => browser.pressKey('Enter'),
-                  child: const Text('Enter'),
+                  child: Text('ui_enter'.loc),
                 ),
-                const SizedBox(width: 8),
+                SizedBox(width: 8),
                 FilledButton(
                   onPressed: () => browser.pressKey('Tab'),
-                  child: const Text('Tab'),
+                  child: Text('ui_tab'.loc),
                 ),
-                const SizedBox(width: 8),
+                SizedBox(width: 8),
                 FilledButton(
                   onPressed: () => browser.pressKey('Escape'),
-                  child: const Text('Esc'),
+                  child: Text('ui_esc'.loc),
                 ),
-                const SizedBox(width: 8),
+                SizedBox(width: 8),
                 FilledButton(
                   onPressed: () => browser.pressKey('Backspace'),
-                  child: const Text('Backspace'),
+                  child: Text('ui_backspace'.loc),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
             Row(
               children: [
                 IconButton(
-                  tooltip: 'Back',
-                  icon: const Icon(Icons.arrow_back_rounded),
+                  tooltip: 'ui_back'.loc,
+                  icon: Icon(Icons.arrow_back_rounded),
                   onPressed: () => browser.goBack(),
                 ),
                 IconButton(
-                  tooltip: 'Forward',
-                  icon: const Icon(Icons.arrow_forward_rounded),
+                  tooltip: 'ui_forward'.loc,
+                  icon: Icon(Icons.arrow_forward_rounded),
                   onPressed: () => browser.goForward(),
                 ),
                 IconButton(
-                  tooltip: 'Reload',
-                  icon: const Icon(Icons.refresh_rounded),
+                  tooltip: 'ui_reload'.loc,
+                  icon: Icon(Icons.refresh_rounded),
                   onPressed: () => browser.reload(),
                 ),
                 IconButton(
-                  tooltip: 'Refresh screenshot',
+                  tooltip: 'ui_refresh_screenshot'.loc,
                   icon: const Icon(Icons.image_rounded),
                   onPressed: () => browser.refreshScreenshot(),
                 ),
                 const Spacer(),
                 if (browser.loading.value)
-                  const SizedBox(
+                  SizedBox(
                     width: 16,
                     height: 16,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
               ],
             ),
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
             Row(
               children: [
                 IconButton(
-                  tooltip: 'Zoom out',
+                  tooltip: 'ui_zoom_out'.loc,
                   icon: const Icon(Icons.zoom_out_rounded),
                   onPressed: _zoomOut,
                 ),
@@ -449,13 +450,13 @@ class _BrowserAreaState extends State<_BrowserArea> {
                   child: GestureDetector(
                     onTap: _resetZoom,
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      padding: EdgeInsets.symmetric(horizontal: 4),
                       child: Text('${(_zoomFactor * 100).round()}%'),
                     ),
                   ),
                 ),
                 IconButton(
-                  tooltip: 'Zoom in',
+                  tooltip: 'ui_zoom_in'.loc,
                   icon: const Icon(Icons.zoom_in_rounded),
                   onPressed: _zoomIn,
                 ),
@@ -499,14 +500,13 @@ class _BrowserAreaState extends State<_BrowserArea> {
       }
       return Center(
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.public_rounded, size: 48),
-              const SizedBox(height: 16),
-              const Text(
-                'The in-app browser needs Chromium in the Linux guest.',
+              Icon(Icons.public_rounded, size: 48),
+              SizedBox(height: 16),
+              Text('ui_the_in_app_browser_needs_chromium_in_the_linux_g'.loc,
                 textAlign: TextAlign.center,
               ),
               if (browser.installMessage.value.isNotEmpty) ...[
@@ -514,13 +514,13 @@ class _BrowserAreaState extends State<_BrowserArea> {
                 Text(
                   browser.installMessage.value,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.red),
+                  style: TextStyle(color: Colors.red),
                 ),
               ],
-              const SizedBox(height: 16),
+              SizedBox(height: 16),
               FilledButton(
                 onPressed: () => browser.installChrome(),
-                child: const Text('Install browser'),
+                child: Text('ui_install_browser'.loc),
               ),
             ],
           ),
@@ -543,10 +543,10 @@ class _BrowserAreaState extends State<_BrowserArea> {
                   browser.statusMessage.value,
                   textAlign: TextAlign.center,
                 ),
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               FilledButton(
                 onPressed: () => browser.prepare(),
-                child: const Text('Start browser'),
+                child: Text('ui_start_browser'.loc),
               ),
             ],
           ),
@@ -601,20 +601,19 @@ class _SetupArea extends StatelessWidget {
     final busy = _labels.containsKey(state);
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.terminal_rounded, size: 48),
-            const SizedBox(height: 16),
+            Icon(Icons.terminal_rounded, size: 48),
+            SizedBox(height: 16),
             Text(
-              'Ubuntu 22.04, inside this app',
+              'ui_ubuntu_22_04_inside_this_app'.loc,
               style: Theme.of(context).textTheme.titleMedium,
               textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 8),
-            const Text(
-              'A real Linux shell with python3, git and nodejs. '
+            SizedBox(height: 8),
+            Text('ui_a_real_linux_shell_with_python3_git_and_nodejs'.loc +
               'The system downloads on first use (about 80 MB once '
               'installed). The agent uses the same system '
               'through its guest tools; this terminal is a separate '
@@ -636,20 +635,20 @@ class _SetupArea extends StatelessWidget {
                     : 'Setup failed — check storage and try again.',
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 8),
+              SizedBox(height: 8),
               TextButton(
-                onPressed: () => Get.to(() => const LogView()),
-                child: const Text('View logs'),
+                onPressed: () => Get.to(() => LogView()),
+                child: Text('ui_view_logs'.loc),
               ),
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               FilledButton(
                 onPressed: () => agent.startGuestSetup(),
-                child: const Text('Retry setup'),
+                child: Text('ui_retry_setup'.loc),
               ),
             ] else
               FilledButton(
                 onPressed: () => agent.startGuestSetup(),
-                child: const Text('Set up Linux guest'),
+                child: Text('ui_set_up_linux_guest'.loc),
               ),
           ],
         ),

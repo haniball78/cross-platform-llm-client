@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/l10n.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -1026,7 +1027,7 @@ Future<bool> confirmSheet(
     builder: (ctx) => Row(children: [
       Expanded(
         child: TonalButton.neutral(ctx,
-            label: 'Cancel', onTap: () => Navigator.pop(ctx, false)),
+            label: 'ui_cancel'.loc, onTap: () => Navigator.pop(ctx, false)),
       ),
       const SizedBox(width: 10),
       Expanded(
