@@ -3,10 +3,12 @@ import 'package:get/get.dart';
 import '../core/l10n.dart';
 import '../core/ui.dart';
 import '../services/agent_service.dart';
+import '../services/terminal_service.dart';
 import 'cli_tools_view.dart';
 import 'cluster_view.dart';
 import 'log_view.dart';
 import 'server_view.dart';
+import 'browser_view.dart';
 import 'terminal_view.dart';
 
 /// Developer section: terminal/browser, CLI tools, server + wireless
@@ -14,6 +16,19 @@ import 'terminal_view.dart';
 /// their old scattered homes, functions unchanged.
 class DeveloperView extends StatelessWidget {
   const DeveloperView({super.key});
+
+  /// Terminal opens the guest screen (its Browser pane toggle still
+  /// reaches the guest Chromium); Browser opens the native browser.
+  void _openTerminal(BuildContext context) {
+    if (Get.isRegistered<TerminalService>()) {
+      Get.find<TerminalService>().showBrowser.value = false;
+    }
+    Get.to(() => Scaffold(
+          appBar: appScreenBar(context,
+              title: 'terminal'.loc, showBack: true),
+          body: TerminalView(),
+        ));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -29,13 +44,17 @@ class DeveloperView extends StatelessWidget {
               AppGroup(dividerIndent: 68, children: [
                 AppRow(
                   icon: Icons.terminal_rounded,
-                  title: '${'terminal'.loc} / ${'browser'.loc}',
+                  title: 'terminal'.loc,
+                  subtitle: 'Linux',
                   chevron: true,
-                  onTap: () => Get.to(() => Scaffold(
-                        appBar: appScreenBar(context,
-                            title: 'ui_terminal_2'.loc, showBack: true),
-                        body: TerminalView(),
-                      )),
+                  onTap: () => _openTerminal(context),
+                ),
+                AppRow(
+                  icon: Icons.public_rounded,
+                  title: 'browser'.loc,
+                  subtitle: 'WebView',
+                  chevron: true,
+                  onTap: () => Get.to(() => const BrowserView()),
                 ),
                 AppRow(
                   icon: Icons.code_rounded,

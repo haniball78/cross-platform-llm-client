@@ -23,6 +23,8 @@ import '../ffi/sd_ffi_bindings.dart';
 import '../utils/file_marker.dart';
 import '../utils/thought_parser.dart';
 import '../widgets/attachment_preview.dart';
+import '../widgets/browser_pane.dart';
+import 'browser_view.dart';
 import '../widgets/approval_card.dart';
 import '../widgets/agent_inspector.dart';
 import '../widgets/task_card.dart';
@@ -1574,6 +1576,14 @@ class ChatView extends GetView<ChatController> {
       child: SafeArea(
           top: false,
           child: Column(mainAxisSize: MainAxisSize.min, children: [
+            // Native browser mini live view: while the agent browses,
+            // the page itself sits above the composer with the
+            // current step; expand opens the full browser, stop
+            // hands control to the user. Collapses to nothing when
+            // the agent is not browsing, so chat layout/keyboard are
+            // untouched the rest of the time.
+            BrowserMiniView(
+                onExpand: () => Get.to(() => const BrowserView())),
             // Bots: the active bot — tap to switch. Always visible:
             // bots are on by default and General Bot is the default.
             // Phase 4: the active space — tap to switch. The chip names

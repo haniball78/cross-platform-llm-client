@@ -1683,7 +1683,10 @@ class SettingsView extends GetView<SettingsController> {
       AppRow(
         icon: Icons.bubble_chart_outlined,
         title: 'ui_floating_bubble'.loc,
-        subtitle: 'ui_tap_the_bubble_to_open_mindloca_long_press_to_hi'.loc,
+        subtitle: overlay.bubbleNoPermission.value &&
+                !overlay.canDrawOverlays.value
+            ? 'Agent wanted the bubble — grant "Draw over other apps" above'
+            : 'Tiny gem: tap for agent panel, drag to move, long-press to hide',
         trailing: Switch(
           value: overlay.isBubbleRunning.value,
           onChanged: (on) async {

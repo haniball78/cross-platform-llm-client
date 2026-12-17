@@ -39,7 +39,7 @@ void main() {
       expect(covered.toSet().length, covered.length,
           reason: 'a tool is listed in two tool bundles');
       expect(covered.toSet(), expected.toSet());
-      expect(covered.length, 40);
+      expect(covered.length, 48);
     });
 
     test('listTools belongs to no tool bundle', () {
@@ -102,7 +102,7 @@ void main() {
       expect(
         ToolBundle.toolsForToolBundleIds(
             ToolBundle.builtIns.map((s) => s.id)).length,
-        40,
+        48,
       );
     });
 

@@ -246,6 +246,20 @@ class MainActivity : FlutterActivity() {
         }
 
         overlayChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, overlayChannelName)
+        // Bubble panel actions -> Dart (OverlayService handler).
+        BubbleService.onCommand = { text ->
+            mainHandler.post {
+                overlayChannel?.invokeMethod(
+                    "bubbleCommand", mapOf("text" to text)
+                )
+            }
+        }
+        BubbleService.onStop = {
+            mainHandler.post { overlayChannel?.invokeMethod("bubbleStop", null) }
+        }
+        BubbleService.onVoice = {
+            mainHandler.post { overlayChannel?.invokeMethod("bubbleVoice", null) }
+        }
         overlayChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "canDrawOverlays" -> result.success(Settings.canDrawOverlays(this))
@@ -287,6 +301,22 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "isBubbleRunning" -> result.success(BubbleService.isRunning)
+                "setAgentStatus" -> {
+                    BubbleService.agentStatus =
+                        call.argument<String>("status") ?: ""
+                    BubbleService.agentWorking =
+                        call.argument<Boolean>("working") ?: false
+                    BubbleService.instance?.refreshFromStatics()
+                    result.success(null)
+                }
+                "setBubbleLabels" -> {
+                    val args = call.arguments as? Map<*, *>
+                    BubbleService.labels = args?.entries
+                        ?.associate { it.key.toString() to it.value.toString() }
+                        ?: emptyMap()
+                    BubbleService.instance?.refreshFromStatics()
+                    result.success(null)
+                }
                 "setServerRunning" -> {
                     BubbleService.serverRunning =
                         call.argument<Boolean>("running") ?: false

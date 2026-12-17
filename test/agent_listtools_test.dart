@@ -234,7 +234,9 @@ void main() {
       expect(result, contains('"tool":"listTools"'));
       expect(result, contains('"tool":"wirelessStatus"'));
       expect(result, isNot(contains('"tool":"tap"')));
-      expect(result, contains('No other tools are available right now'));
+      // Native browser tools are always on, even with nothing set up.
+      expect(result, contains('"tool":"browserOpen"'));
+      expect(result, contains('not available right now'));
     });
 
     test('a filter with no match lists nothing', () async {

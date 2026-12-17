@@ -146,6 +146,18 @@ class ToolAvailability {
         'guestWriteDocx',
       ]);
     }
+    // Native browser: a real WebView in the app, no guest/Chromium
+    // setup — always on, exactly like webSearch/webFetch.
+    names.addAll([
+      'browserOpen',
+      'browserRead',
+      'browserClick',
+      'browserType',
+      'browserScroll',
+      'browserBack',
+      'browserForward',
+      'browserTab',
+    ]);
     if (browserReady) {
       names.addAll([
         'guestBrowserNavigate',

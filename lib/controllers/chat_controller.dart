@@ -34,6 +34,7 @@ import '../services/local_image_service.dart';
 import '../services/agent_service.dart';
 import '../services/agent_memory_service.dart';
 import '../services/agent_plan.dart';
+import '../services/overlay_service.dart';
 import '../services/app_log_service.dart';
 import '../services/send_stop_guard.dart';
 import '../services/image_generation_notification_service.dart';
@@ -207,6 +208,7 @@ class ChatController extends GetxController {
             AppConstants.keyBatchModeWarningAccepted,
             defaultValue: false) ??
         false;
+    _wireBubble();
     loadSessions();
     // The last model loads itself at launch too, not only when a chat
     // is opened: onInit never opens a chat (loadSessions only lists
@@ -216,6 +218,27 @@ class ChatController extends GetxController {
     // + shouldAutoLoad), so cloud mode stays unloaded.
     _autoLoadLastModel();
     _initSpeech();
+  }
+
+  /// Floating-bubble panel actions: a typed command sends as a chat
+  /// message, voice starts listening (auto-send in Phone Bot, as
+  /// usual), stop/takeover stops the running generation/agent.
+  /// A command sent before this controller existed is consumed here.
+  void _wireBubble() {
+    if (!Get.isRegistered<OverlayService>()) return;
+    final overlay = Get.find<OverlayService>();
+    void consume(String? command) {
+      if (command == null || command.trim().isEmpty) return;
+      overlay.pendingCommand.value = null;
+      textController.text = command.trim();
+      inputText.value = command.trim();
+      unawaited(sendMessage());
+    }
+
+    ever(overlay.pendingCommand, consume);
+    consume(overlay.pendingCommand.value);
+    ever(overlay.stopRequests, (_) => stopGenerating(force: true));
+    ever(overlay.voiceRequests, (_) => unawaited(toggleListening()));
   }
 
   Future<void> _initSpeech() async {

@@ -5,16 +5,21 @@ import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 
 import '../controllers/server_controller.dart';
+import '../core/l10n.dart';
 
 /// Draw-over-apps bubble and the system permission shortcuts behind it.
 ///
 /// All platform work lives in MainActivity / BubbleService behind one
-/// MethodChannel; this service only forwards calls and keeps the granted /
-/// running state as observables for Settings.
+/// MethodChannel; this service forwards calls, keeps the granted /
+/// running state as observables for Settings, and carries the agent
+/// bubble's live status plus the commands the user sends from its
+/// panel (new command / voice / stop-takeover) back into the app.
+/// The bubble itself is adaptive and tiny: an idle gem dot, a
+/// working gem with a progress ring and one tiny step line, and a
+/// small panel only while tapped open.
 class OverlayService extends GetxService with WidgetsBindingObserver {
   static const _channel = MethodChannel('com.orailnoor.privatelm/overlay');
-  static const _agentChannel =
-      MethodChannel('com.orailnoor.privatelm/agent');
+  static const _agentChannel = MethodChannel('com.orailnoor.privatelm/agent');
 
   @override
   void onInit() {
@@ -24,6 +29,23 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
     // actually happens. refreshStatus() right after opening Settings
     // runs too early and still reads "not granted".
     WidgetsBinding.instance.addObserver(this);
+    // Panel actions from the native bubble (same process, routed
+    // through MainActivity): a typed command, a voice request, or
+    // stop/takeover. ChatController consumes these observables.
+    _channel.setMethodCallHandler((call) async {
+      switch (call.method) {
+        case 'bubbleCommand':
+          final text = '${(call.arguments as Map?)?['text'] ?? ''}'.trim();
+          if (text.isNotEmpty) pendingCommand.value = text;
+        case 'bubbleVoice':
+          voiceRequests.value++;
+        case 'bubbleStop':
+          stopRequests.value++;
+          agentWorking.value = false;
+          agentStatus.value = 'bubble_idle'.loc;
+      }
+      return null;
+    });
   }
 
   @override
@@ -42,6 +64,25 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
 
   /// Whether the floating bubble is on screen right now.
   final isBubbleRunning = false.obs;
+
+  /// Live agent status shown on the bubble (tiny step text while
+  /// working, idle when done) and whether the agent is working.
+  final agentStatus = ''.obs;
+  final agentWorking = false.obs;
+
+  /// The agent wanted the bubble but "Draw over other apps" is not
+  /// granted — the honest state Settings shows, with the settings
+  /// path (requestOverlayPermission) beside it.
+  final bubbleNoPermission = false.obs;
+
+  /// A command typed in the bubble panel, waiting for ChatController
+  /// to send it as a chat message (consumed = set back to null).
+  final pendingCommand = Rx<String?>(null);
+
+  /// Bubble panel stop/takeover and voice taps, as counters so a
+  /// listener never misses one.
+  final stopRequests = 0.obs;
+  final voiceRequests = 0.obs;
 
   /// MindLoca's accessibility service is switched on in system
   /// Settings (the user's one manual enable).
@@ -102,8 +143,56 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
         ? Get.find<ServerController>().isRunning.value
         : false;
     await _channel.invokeMethod('setServerRunning', {'running': serving});
+    await _channel.invokeMethod('setBubbleLabels', bubbleLabels());
+    await _channel.invokeMethod('setAgentStatus', {
+      'status': agentStatus.value,
+      'working': agentWorking.value,
+    });
     await _channel.invokeMethod('startBubble');
     await refreshStatus();
+  }
+
+  /// Localized panel labels for the native bubble, in the app's
+  /// current language (all 10 via l10n).
+  Map<String, String> bubbleLabels() => {
+        'commandHint': 'bubble_new_command'.loc,
+        'send': 'bubble_send'.loc,
+        'voice': 'bubble_voice'.loc,
+        'stop': 'bubble_stop_agent'.loc,
+        'openApp': 'bubble_open_app'.loc,
+        'dismiss': 'bubble_dismiss'.loc,
+        'idle': 'bubble_idle'.loc,
+        'working': 'bubble_working'.loc,
+      };
+
+  /// Agent status for the bubble. While working, the bubble is
+  /// raised if the overlay permission is granted (so the user sees
+  /// and can stop the agent over other apps); without the
+  /// permission nothing is faked — [bubbleNoPermission] records it
+  /// for Settings. When work ends the bubble shrinks back to the
+  /// idle dot by itself.
+  Future<void> noteAgentStatus(String status, {required bool working}) async {
+    agentStatus.value = status;
+    agentWorking.value = working;
+    try {
+      await _channel.invokeMethod(
+          'setAgentStatus', {'status': status, 'working': working});
+    } catch (_) {}
+    if (!working) return;
+    await refreshStatus();
+    if (!canDrawOverlays.value) {
+      bubbleNoPermission.value = true;
+      return;
+    }
+    bubbleNoPermission.value = false;
+    if (!isBubbleRunning.value) {
+      try {
+        await startBubble();
+      } catch (_) {
+        // Permission raced away; refreshStatus tells the truth.
+        await refreshStatus();
+      }
+    }
   }
 
   /// Hides the floating bubble.

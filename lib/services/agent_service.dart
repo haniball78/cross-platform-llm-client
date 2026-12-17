@@ -34,7 +34,10 @@ import 'context_builder.dart';
 import 'guest_docx.dart';
 import 'guest_browser_service.dart';
 import 'guest_paths.dart';
+import 'agent_retry.dart';
 import 'guest_tools.dart';
+import 'native_browser_service.dart';
+import 'overlay_service.dart';
 import 'hive_service.dart';
 import 'inference_service.dart';
 import 'phone_bot_safety.dart';
@@ -837,6 +840,11 @@ class AgentService extends GetxService {
     cloudCheckResult.value = null;
     _recordAgentEvent(
         AgentEvent(kind: AgentEventKind.note, text: 'Agent run started'));
+    // Floating bubble: show the agent working (also over other
+    // apps) with a tiny step text; plain chat never raises it.
+    if (IntentRouter.classify(lastUserText) != AgentIntent.chat) {
+      _bubbleAgentStatus('Working…', working: true);
+    }
 
     // Phase 3: classify the request. Only task / background intents
     // get a tracked run; plain chat and single tool calls do not.
@@ -1141,6 +1149,10 @@ class AgentService extends GetxService {
     // (2026-12-16 Qwen). Third consecutive same-name call stops.
     String? lastExecutedToolName;
     var consecutiveSameToolCount = 0;
+    // Free-form (no plan) failures: one different-route retry hint
+    // per tool per run, then that route is spent (agent_retry.dart).
+    final freeFormRetry = FreeFormRetryBudget();
+    final freeFormFailedTools = <String>{};
 
     for (var round = 1; round <= maxToolRounds; round++) {
       if (shouldStop?.call() == true) {
@@ -2022,6 +2034,8 @@ class AgentService extends GetxService {
       );
       toolUses.add(line);
       onToolUse?.call(line);
+      _bubbleAgentStatus(normalized.summary,
+          working: !AgentPlan.looksFailed(result));
 
       final step = plan?.current;
       // A listTools call is discovery, not a step attempt: listing
@@ -2031,8 +2045,19 @@ class AgentService extends GetxService {
       // real attempt — the list is not a failure, so the step was
       // marked done for merely listing. The step stays as-is; the
       // next round re-asks it with the list in history.
-      final isDiscoveryCall =
-          plan != null && step != null && name == 'listTools';
+      // During a step's corrective retry, a pure re-read
+      // (dumpScreen/browserRead/guestBrowserDump) is discovery, not
+      // the retry attempt itself: the hint tells the model to
+      // re-read first, so that read must not consume the one retry.
+      final isRetryReRead = plan != null &&
+          step != null &&
+          step.retried &&
+          step.status == AgentPlanStepStatus.doing &&
+          const {'dumpScreen', 'browserRead', 'guestBrowserDump'}
+              .contains(name);
+      final isDiscoveryCall = plan != null &&
+          step != null &&
+          (name == 'listTools' || isRetryReRead);
       // An approval-gated destructive call is neither a step attempt
       // nor a discovery: the command did NOT run — it is waiting for
       // the user's exact yes. Treating the gate's answer as an attempt
@@ -2042,18 +2067,18 @@ class AgentService extends GetxService {
       // step stays as-is and the model is told to ask, never to claim.
       final isApprovalGate = plan != null &&
           step != null &&
-          name == 'wirelessShell' &&
           result.startsWith(PhoneBotSafety.pendingConfirmationPrefix);
       if (isDiscoveryCall) {
         messages.add({'role': 'assistant', 'content': replyText});
         messages.add({
           'role': 'user',
-          'content': 'Tool listTools result:\n$result',
+          'content': 'Tool $name result:\n$result',
         });
         rawResultIndex = messages.length - 1;
-        rawResultSummary =
-            'Tools listed (${availability.toolNames.length} available)';
-        lastUserTurn = 'Tool listTools result:\n$result\n\n'
+        rawResultSummary = name == 'listTools'
+            ? 'Tools listed (${availability.toolNames.length} available)'
+            : 'Re-read before retrying the step ($name)';
+        lastUserTurn = 'Tool $name result:\n$result\n\n'
             '${_planStepPrompt(plan, retainedRead: retainedRead, retainedDump: _retainedDumpText(), retainedScreenDump: retainedScreenDump)}';
       }
       if (plan != null &&
@@ -2071,7 +2096,13 @@ class AgentService extends GetxService {
           doneWhen: step.doneWhen,
           toolHint: step.toolHint,
         );
-        final failed = !verification.verified;
+        // Verify-after-step, strengthened: an action whose effect
+        // could not be confirmed (unreadable verify read, browser
+        // click that changed nothing) is not proven done — it earns
+        // the same one corrective retry, with a re-read first.
+        final unverified =
+            verification.verified && verificationUnconfirmed(result);
+        final failed = !verification.verified || unverified;
         // Phase 3: trace this step attempt for the Inspector.
         if (taskRun != null) {
           _recordStepTrace(
@@ -2104,6 +2135,7 @@ class AgentService extends GetxService {
             details: verification.reason,
           ));
         } else if (!step.retried) {
+          // (unverified attempts land here too: re-read + alternative)
           // One corrective retry, then the step is failed for good.
           // Mark it 'doing' so the next round sends the retry prompt
           // with the failure summary (and the summary line below reads
@@ -2183,6 +2215,7 @@ class AgentService extends GetxService {
             retainedDump: _retainedDumpText(),
             retainedScreenDump: retainedScreenDump,
             unknownToolName: unknownName,
+            retryHint: alternativeRouteHint(name, result),
           );
         } else {
           lastUserTurn = plan.isComplete
@@ -2204,15 +2237,14 @@ class AgentService extends GetxService {
         // reaches the model only through this turn — there is no
         // separate result turn), then the probe. Any other tool
         // keeps the plain continuation.
-        if (name == 'wirelessShell' &&
-            result.startsWith(PhoneBotSafety.pendingConfirmationPrefix)) {
+        if (result.startsWith(PhoneBotSafety.pendingConfirmationPrefix)) {
           // The gate asked; nothing ran. The model must ask the
-          // question in plain text, never claim the command was
+          // question in plain text, never claim the action was
           // executed (live proof 2026-12-07: two false "done" claims).
           lastUserTurn = 'Tool $name result:\n$result\n\n'
-              'The command did NOT run: it is waiting for the user\'s '
+              'The action did NOT run: it is waiting for the user\'s '
               'exact confirmation. Reply with a plain-text question '
-              'that names the exact command and what it would change. '
+              'that names the exact action and what it would change. '
               'Do not claim it was executed.';
         } else if (name == 'listTools' &&
             smartPlanningEnabled.value &&
@@ -2232,6 +2264,29 @@ class AgentService extends GetxService {
               'The tool "$hallucinated" does not exist — reply with '
               '{"tool":"listTools"} first to see the real tools, then '
               'continue with a real tool.';
+        } else if (AgentPlan.looksFailed(result) ||
+            verificationUnconfirmed(result)) {
+          freeFormFailedTools.add(name);
+          if (freeFormRetry.claim(name)) {
+            const line =
+                'Step failed — retrying once with a different route';
+            toolUses.add(line);
+            onToolUse?.call(line);
+            lastUserTurn = 'Tool $name result:\n$result\n\n'
+                'That attempt failed. Retry ONCE with a different '
+                'route: ${alternativeRouteHint(name, result)} '
+                'When done, reply with your final answer as plain '
+                'text, reporting honestly what succeeded and what '
+                'failed.';
+          } else {
+            const line = 'Step failed again — stopping that route';
+            toolUses.add(line);
+            onToolUse?.call(line);
+            lastUserTurn = 'Tool $name result:\n$result\n\n'
+                'That route has failed twice. Do not retry $name '
+                'again this run. ${honestFailureNote(freeFormFailedTools)} '
+                'Reply with your final answer as plain text.';
+          }
         } else {
           lastUserTurn = 'Tool $name result:\n$result\n'
               'When done, reply with your final answer as plain text.';
@@ -2325,6 +2380,13 @@ class AgentService extends GetxService {
     // cloud check (null when the run had none).
     lastRunFinalText.value = finalText;
 
+    _bubbleAgentStatus(
+        stopped
+            ? 'Stopped'
+            : hitLimit
+                ? 'Stopped: step limit'
+                : 'Done',
+        working: false);
     return ToolLoopResult(
       finalText: finalText,
       toolUses: toolUses,
@@ -2395,7 +2457,8 @@ class AgentService extends GetxService {
       String? retainedRead,
       String? retainedDump,
       String? retainedScreenDump,
-      String? unknownToolName}) {
+      String? unknownToolName,
+      String? retryHint}) {
     final step = plan.current!;
     final n = plan.currentIndex + 1;
     final hint = step.toolHint != null && step.toolHint!.isNotEmpty
@@ -2422,8 +2485,11 @@ class AgentService extends GetxService {
               '{"tool":"listTools"} first to see the real tools, then '
               'retry this step with a real tool.'
           : '';
+      final route = retryHint == null || retryHint.isEmpty
+          ? ''
+          : ' Different route this time: $retryHint';
       return 'Step $n of ${plan.steps.length} ("${step.text}") — the last '
-          'attempt failed: $failedSummary. Try once more.$reProbe'
+          'attempt failed: $failedSummary. Try once more.$reProbe$route'
           '$_stepThinkLine$hint$read$dump$screenDump';
     }
     return 'Step $n of ${plan.steps.length}: "${step.text}".'
@@ -2460,14 +2526,21 @@ class AgentService extends GetxService {
       // never claim the whole request succeeded.
       final failed = plan.steps
           .where((s) => s.status == AgentPlanStepStatus.failed)
+          .map((s) => '"${s.text}"'
+              '${s.summary == null || s.summary!.isEmpty ? '' : ' (${s.summary})'}')
+          .join(', ');
+      final succeeded = plan.steps
+          .where((s) => s.status == AgentPlanStepStatus.done)
           .map((s) => '"${s.text}"')
           .join(', ');
-      return '${plan.steps.length} plan steps are done ($done succeeded, '
+      return '${plan.steps.length} plan steps are done ($done succeeded'
+          '${succeeded.isEmpty ? '' : ': $succeeded'}, '
           '${plan.steps.length - done} failed: $failed). If parts of the '
           'request remain, reply with a new short plan (at most 5 steps) '
           'as JSON like before (or as PLAN: text). Otherwise reply with '
-          'your final answer as plain text, naming the steps that failed '
-          'and what went wrong with each.$suffix';
+          'your final answer as plain text: report honestly what '
+          'succeeded and what failed, naming each failed step and what '
+          'went wrong — never claim a failed step succeeded.$suffix';
     }
     return 'All ${plan.steps.length} plan steps are done ($done '
         'succeeded). If parts of the request remain, reply with a new '
@@ -4249,6 +4322,74 @@ class AgentService extends GetxService {
     }
   }
 
+  /// Native-browser tools: delegate to [NativeBrowserService],
+  /// showing the chat mini live view with the human step. When the
+  /// user took over from the mini view, agent browser tools refuse
+  /// until they resume or close it — takeover means takeover.
+  Future<String> _runNativeBrowserTool(
+      String name, Map<String, dynamic> call) async {
+    if (!Get.isRegistered<NativeBrowserService>()) {
+      return '$name is not available — the native browser is not '
+          'started in this build.';
+    }
+    final browser = Get.find<NativeBrowserService>();
+    if (browser.userTakeover.value) {
+      return '$name failed: the user took over the browser and '
+          'stopped the agent. Do not retry browser tools; tell the '
+          'user you stopped and let them drive.';
+    }
+    final step = switch (name) {
+      'browserOpen' => 'Opening ${call['url'] ?? 'a page'}',
+      'browserRead' => 'Reading the page',
+      'browserClick' => 'Clicking "${call['text'] ?? ''}"',
+      'browserType' =>
+        'Typing into "${call['field'] ?? 'the field'}"',
+      'browserScroll' => 'Scrolling the page',
+      'browserBack' => 'Going back',
+      'browserForward' => 'Going forward',
+      _ => 'Managing browser tabs',
+    };
+    browser.noteAgentAction(step);
+    _bubbleAgentStatus(step, working: true);
+    final result = switch (name) {
+      'browserOpen' => await browser.open('${call['url'] ?? ''}'),
+      'browserRead' => await browser.readPage(),
+      'browserClick' => await browser.clickText('${call['text'] ?? ''}'),
+      'browserType' => await browser.typeInto(
+          '${call['field'] ?? ''}', '${call['text'] ?? ''}',
+          submit: call['submit'] == true),
+      'browserScroll' =>
+        await browser.scrollBy(_optionalInt(call['dy']) ?? 600),
+      'browserBack' => await browser.goBack(),
+      'browserForward' => await browser.goForward(),
+      _ => await _browserTab(browser, call),
+    };
+    browser.lastAction.value =
+        AgentPlan.looksFailed(result) ? 'Failed: $step' : step;
+    return result;
+  }
+
+  Future<String> _browserTab(
+      NativeBrowserService browser, Map<String, dynamic> call) {
+    final action = '${call['action'] ?? ''}'.toLowerCase();
+    return switch (action) {
+      'new' => browser.newTab('${call['url'] ?? ''}'),
+      'close' => browser.closeTab(_optionalInt(call['index'])),
+      'switch' => browser.switchTab(_optionalInt(call['index']) ?? -1),
+      _ => Future.value('browserTab failed: action must be "new", '
+          '"close" or "switch".'),
+    };
+  }
+
+  /// Floating-bubble status while the agent works (also outside
+  /// MindLoca): tiny step text on the bubble, honest no-permission
+  /// state kept in OverlayService for Settings.
+  void _bubbleAgentStatus(String status, {required bool working}) {
+    if (!Get.isRegistered<OverlayService>()) return;
+    unawaited(Get.find<OverlayService>()
+        .noteAgentStatus(status, working: working));
+  }
+
   /// Executes one parsed tool call and returns a short result string
   /// for the model. Never throws: failures are reported as text.
   /// When [availability] is null a fresh snapshot is computed; the
@@ -4315,6 +4456,9 @@ class AgentService extends GetxService {
             '${call['command'] ?? ''}');
     final dangerousClick = name == 'clickText' &&
         PhoneBotSafety.isDangerousClickLabel('${call['text'] ?? ''}');
+    // Native browser: a click on a send/pay/buy/delete label, or a
+    // submit into such a field, waits for the same exact yes.
+    final dangerousBrowserLabel = browserDangerousLabel(name, call);
     // Phase 4: a vision-suggested tap arrives in the screenshot's
     // pixel space ("space":"image") with the label the model
     // believes it is tapping. Map it to dp FIRST, so the stored
@@ -4371,7 +4515,10 @@ class AgentService extends GetxService {
                 _retainedScreenDump, tapX, tapY))
         : null;
     if (!approvedDestructive &&
-        (destructiveShell || dangerousClick || dangerousTapLabel != null)) {
+        (destructiveShell ||
+            dangerousClick ||
+            dangerousBrowserLabel != null ||
+            dangerousTapLabel != null)) {
       _pendingDestructiveCall = Map<String, dynamic>.from(call);
       if (dangerousClick || dangerousTapLabel != null) {
         final fg = await _foregroundPackage();
@@ -4389,7 +4536,13 @@ class AgentService extends GetxService {
           ? '`${call['command']}`'
           : dangerousTapLabel != null
               ? 'tapping "$dangerousTapLabel" at ($tapX, $tapY)'
-              : 'clicking "${call['text']}"';
+              : dangerousBrowserLabel != null
+                  ? (name == 'browserType'
+                      ? 'submitting the "$dangerousBrowserLabel" field '
+                          'in the browser'
+                      : 'clicking "$dangerousBrowserLabel" in the '
+                          'browser')
+                  : 'clicking "${call['text']}"';
       return '${PhoneBotSafety.pendingConfirmationPrefix}: '
           '$what. Tell the user '
           'what it would do and ask them to confirm. Do not run it '
@@ -4722,6 +4875,15 @@ class AgentService extends GetxService {
             timeout: (call['timeout'] as num?)?.toInt(),
             buildCommand: CliTools.buildClaudeCommand,
           );
+        case 'browserOpen':
+        case 'browserRead':
+        case 'browserClick':
+        case 'browserType':
+        case 'browserScroll':
+        case 'browserBack':
+        case 'browserForward':
+        case 'browserTab':
+          return await _runNativeBrowserTool(name, call);
         case 'guestBrowserNavigate':
           final browser = _browser;
           if (browser == null) {
