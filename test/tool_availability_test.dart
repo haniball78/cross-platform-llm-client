@@ -45,6 +45,7 @@ void main() {
           'home',
           'recents',
           'dumpScreen',
+          'visionScreen',
           'openApp',
           'typeText',
           'prepareMessage',
@@ -118,6 +119,7 @@ void main() {
           'home',
           'recents',
           'dumpScreen',
+          'visionScreen',
         ],
       );
       expect(
@@ -365,6 +367,7 @@ void main() {
           'home',
           'recents',
           'dumpScreen',
+          'visionScreen',
           'typeText',
           'prepareMessage',
           'scroll',

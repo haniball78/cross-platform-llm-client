@@ -62,6 +62,10 @@ class PhoneBotSafety {
     // so the idle gate covers it exactly like a tap. It never sends
     // — the send click it prepares waits for approval (below).
     'prepareMessage',
+    // visionScreen photographs the foreground screen: idle-gated
+    // like a tap, so it never captures a screen the user is
+    // actively using in another app.
+    'visionScreen',
   };
 
   /// English dangerous click labels, matched as whole words (or

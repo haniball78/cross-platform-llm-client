@@ -560,6 +560,28 @@ class MainActivity : FlutterActivity() {
                             mainHandler.post { result.success(dump) }
                         }
                     }
+                    "agentVisionScreen" -> {
+                        // Phase 4: screenshot for the vision
+                        // fallback. Async callback; bytes + size +
+                        // density, or an error code the Dart side
+                        // words honestly. Never stored here.
+                        service.takeScreenshotPng { bytes, w, h, density, error ->
+                            mainHandler.post {
+                                if (bytes != null) {
+                                    result.success(mapOf(
+                                        "bytes" to bytes,
+                                        "width" to w,
+                                        "height" to h,
+                                        "density" to density
+                                    ))
+                                } else {
+                                    result.success(mapOf(
+                                        "error" to (error ?: "unknown")
+                                    ))
+                                }
+                            }
+                        }
+                    }
                     "agentForegroundPackage" -> {
                         // Phone Bot safety: which app is in front, and
                         // whether it is the default launcher (nothing

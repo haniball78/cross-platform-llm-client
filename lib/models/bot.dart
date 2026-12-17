@@ -423,6 +423,7 @@ class Bot {
         'home',
         'recents',
         'dumpScreen',
+        'visionScreen',
         'openApp',
         'typeText',
         'prepareMessage',

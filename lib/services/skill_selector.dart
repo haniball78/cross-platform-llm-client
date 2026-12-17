@@ -33,6 +33,9 @@ List<AgentSkill> selectSkillsForTask(
   final scored = <(int, AgentSkill)>[];
   for (final skill in allSkills) {
     if (!skill.enabled) continue;
+    // A saved routine is a task, not an instruction pack: it
+    // runs by name and is never loaded as guidance.
+    if (skill.isRoutine) continue;
     final strength = _matchStrength(skill, task);
     if (strength > 0) scored.add((strength, skill));
   }

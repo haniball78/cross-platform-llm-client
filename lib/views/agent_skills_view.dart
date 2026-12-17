@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
+import '../controllers/chat_controller.dart';
 import '../core/ui.dart';
 import '../models/agent_skill.dart';
+import '../models/bot.dart';
 import '../services/hive_service.dart';
+import '../services/phone_routine.dart';
 import 'agent_skill_sheet.dart';
 
 /// Agent skills — the management page: every skill grouped by
@@ -32,6 +35,7 @@ class AgentSkillsPage extends StatelessWidget {
       body: ListView(
         padding: kPagePadding,
         children: [
+          const _RoutinesSection(),
           AppGroup(dividerIndent: 68, children: [
             AppRow(
               key: const Key('create_skill_row'),
@@ -53,7 +57,12 @@ class AgentSkillsPage extends StatelessWidget {
                   child: Center(child: CircularProgressIndicator()),
                 );
               }
-              final skills = hive.getAgentSkills();
+              // Routines live in their own section above; the
+              // skills list shows instruction packs only.
+              final skills = [
+                for (final s in hive.getAgentSkills())
+                  if (!s.isRoutine) s,
+              ];
               final byCategory = <AgentSkillCategory, List<AgentSkill>>{
                 for (final c in AgentSkillCategory.values) c: [],
               };
@@ -273,5 +282,174 @@ class _AgentSkillRow extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Phase 5 — saved routines on the skills system: one-word name +
+/// task, run by name from chat/voice or the play button here,
+/// listed and deleted here. Running goes through Phone Bot chat,
+/// so the same agent loop and brakes apply (prepareMessage
+/// approval included). Arabic first, English alongside.
+class _RoutinesSection extends StatelessWidget {
+  const _RoutinesSection();
+
+  @override
+  Widget build(BuildContext context) {
+    if (!Get.isRegistered<HiveService>()) {
+      return const SizedBox.shrink();
+    }
+    return Obx(() {
+      final hive = Get.find<HiveService>();
+      hive.agentSkillsVersion.value;
+      final routines = hive.getRoutines();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SectionHeader('الروتينات · Routines',
+              padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
+          AppGroup(dividerIndent: 68, children: [
+            AppRow(
+              key: const Key('create_routine_row'),
+              icon: Icons.playlist_add_rounded,
+              title: 'روتين جديد · New routine',
+              subtitle: 'اسم من كلمة واحدة + مهمة — قل الاسم لتشغيله · '
+                  'One-word name + task; say the name to run it',
+              chevron: true,
+              onTap: () => _showRoutineSheet(context),
+            ),
+            for (final routine in routines)
+              AppRow(
+                key: Key('routine_row_${routine.id}'),
+                icon: Icons.bolt_rounded,
+                title: routine.name,
+                subtitle: routine.instructions.trim(),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                    key: Key('run_routine_${routine.id}'),
+                    icon: const Icon(Icons.play_arrow_rounded, size: 22),
+                    tooltip: 'تشغيل · Run',
+                    onPressed: () => _runRoutine(routine),
+                  ),
+                  IconButton(
+                    key: Key('delete_routine_${routine.id}'),
+                    icon: const Icon(Icons.delete_outline_rounded,
+                        size: 20),
+                    tooltip: 'حذف · Delete',
+                    onPressed: () => _deleteRoutine(context, routine),
+                  ),
+                ]),
+                onTap: () => _showRoutineSheet(context, routine: routine),
+              ),
+          ]),
+          const SizedBox(height: 12),
+        ],
+      );
+    });
+  }
+
+  /// Runs [routine] exactly as saying its name in Phone Bot chat:
+  /// switch bot, return to chat, send the name — expansion and
+  /// every brake happen in the chat/agent path, not here.
+  Future<void> _runRoutine(AgentSkill routine) async {
+    if (!Get.isRegistered<ChatController>()) return;
+    final chat = Get.find<ChatController>();
+    await chat.setActiveBot(Bot.phoneBotId);
+    Get.until((route) => route.isFirst);
+    chat.textController.text = routine.name;
+    chat.inputText.value = routine.name;
+    await chat.sendMessage();
+  }
+
+  Future<void> _deleteRoutine(
+      BuildContext context, AgentSkill routine) async {
+    final confirmed = await confirmSheet(
+      context,
+      title: 'حذف الروتين «${routine.name}»؟ · Delete "${routine.name}"?',
+      message: 'سيُحذف الروتين المحفوظ فقط، لا شيء على الهاتف. · '
+          'Only the saved routine is deleted, nothing on the phone.',
+      confirmLabel: 'حذف · Delete',
+      destructive: true,
+    );
+    if (!confirmed) return;
+    final removed =
+        await Get.find<HiveService>().deleteRoutineByName(routine.name);
+    if (removed) {
+      showToast('حُذف · Deleted', '«${routine.name}»',
+          tone: ToastTone.success);
+    }
+  }
+
+  Future<void> _showRoutineSheet(BuildContext context,
+      {AgentSkill? routine}) async {
+    final nameController =
+        TextEditingController(text: routine?.name ?? '');
+    final taskController =
+        TextEditingController(text: routine?.instructions ?? '');
+    String? error;
+    await showAppSheet<void>(
+      context,
+      title: routine == null
+          ? 'روتين جديد · New routine'
+          : 'تعديل «${routine.name}» · Edit routine',
+      subtitle: 'اسم من كلمة واحدة، ثم المهمة أو الخطوات. '
+          'قل الاسم في المحادثة أو بالصوت لتشغيله.',
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              key: const Key('routine_name_field'),
+              controller: nameController,
+              decoration: const InputDecoration(
+                labelText: 'الاسم (كلمة واحدة) · Name (one word)',
+                hintText: 'صباح / morning',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('routine_task_field'),
+              controller: taskController,
+              minLines: 2,
+              maxLines: 5,
+              decoration: const InputDecoration(
+                labelText: 'المهمة · Task / steps',
+                hintText: 'افتح الساعة واقرأ المنبهات…',
+              ),
+            ),
+            if (error != null) ...[
+              const SizedBox(height: 8),
+              Text(error!,
+                  style: TextStyle(color: AppTokens.of(ctx).red)),
+            ],
+            const SizedBox(height: 16),
+            PrimaryButton(
+              label: 'حفظ · Save',
+              onPressed: () async {
+                final name = nameController.text.trim();
+                final task = taskController.text.trim();
+                if (!PhoneRoutines.isValidName(name) || task.isEmpty) {
+                  setState(() => error =
+                      'الاسم كلمة واحدة (حرفان على الأقل) والمهمة '
+                      'غير فارغة. · One-word name, non-empty task.');
+                  return;
+                }
+                final saved = await Get.find<HiveService>()
+                    .saveRoutine(name: name, task: task);
+                if (saved == null) {
+                  setState(() => error = 'لم يُحفظ · Not saved');
+                  return;
+                }
+                if (ctx.mounted) Navigator.pop(ctx);
+                showToast('حُفظ · Saved', '«${saved.name}»',
+                    tone: ToastTone.success);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    nameController.dispose();
+    taskController.dispose();
   }
 }

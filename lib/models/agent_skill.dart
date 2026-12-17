@@ -142,6 +142,14 @@ class AgentSkill {
   /// Built-ins ship in the app bundle; user-created skills are false.
   final bool isBuiltIn;
 
+  /// Phase 5: a saved routine — a named phone TASK stored on the
+  /// skills system (one-word [name], task text in [instructions]).
+  /// A routine is never selected as an instruction pack; running
+  /// it by name expands to its task and goes through the same
+  /// agent loop and brakes as typing the task. False for every
+  /// ordinary skill, including all rows stored before routines.
+  final bool isRoutine;
+
   const AgentSkill({
     required this.id,
     required this.name,
@@ -154,6 +162,7 @@ class AgentSkill {
     this.enabled = true,
     this.sortOrder = 0,
     this.isBuiltIn = true,
+    this.isRoutine = false,
   });
 
   /// True when [toolName] is one of this skill's advisory tools.
@@ -182,6 +191,7 @@ class AgentSkill {
     List<String>? guestTools,
     bool? enabled,
     int? sortOrder,
+    bool? isRoutine,
   }) =>
       AgentSkill(
         id: id,
@@ -195,6 +205,7 @@ class AgentSkill {
         enabled: enabled ?? this.enabled,
         sortOrder: sortOrder ?? this.sortOrder,
         isBuiltIn: isBuiltIn,
+        isRoutine: isRoutine ?? this.isRoutine,
       );
 
   Map<String, dynamic> toMap() => {
@@ -209,6 +220,7 @@ class AgentSkill {
         'enabled': enabled,
         'sortOrder': sortOrder,
         'isBuiltIn': isBuiltIn,
+        'isRoutine': isRoutine,
       };
 
   factory AgentSkill.fromMap(Map<dynamic, dynamic> map) {
@@ -242,6 +254,9 @@ class AgentSkill {
         _ => 0,
       },
       isBuiltIn: map['isBuiltIn'] != false,
+      // Backward compatible: rows stored before routines have no
+      // isRoutine key and read as ordinary skills.
+      isRoutine: map['isRoutine'] == true,
     );
   }
 }

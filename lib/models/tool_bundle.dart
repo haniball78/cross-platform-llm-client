@@ -181,6 +181,7 @@ class ToolBundle {
         'home',
         'recents',
         'dumpScreen',
+        'visionScreen',
         'openApp',
         'typeText',
         'prepareMessage',

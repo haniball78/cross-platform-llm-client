@@ -68,6 +68,7 @@ void main() {
         'home',
         'recents',
         'dumpScreen',
+        'visionScreen',
         'openApp',
         'typeText',
         'prepareMessage',

@@ -21,6 +21,7 @@ import '../models/chat_session.dart';
 import '../models/bot.dart';
 import '../models/space.dart';
 import '../services/phone_bot_safety.dart';
+import '../services/phone_routine.dart';
 import '../services/voice_service.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import '../services/hive_service.dart';
@@ -269,8 +270,15 @@ class ChatController extends GetxController {
         onResult: (result) {
           textController.text = result.recognizedWords;
           inputText.value = result.recognizedWords;
+          // Phase 5: saying a saved routine's name (or a routine
+          // command) runs it by voice in any bot, spoken reply
+          // included — one word is the whole point of a routine.
+          final routineVoice = result.finalResult &&
+              PhoneRoutines.parse(
+                      result.recognizedWords, _hive.getRoutines()) !=
+                  null;
           if (result.finalResult &&
-              _voiceAutoSend &&
+              (_voiceAutoSend || routineVoice) &&
               result.recognizedWords.trim().isNotEmpty) {
             _voiceAutoSend = false;
             isListening.value = false;
@@ -1087,9 +1095,22 @@ class ChatController extends GetxController {
     final imageBase64 = selectedImageBase64.value;
     final visibleText =
         text.isEmpty ? _defaultAttachmentPrompt(fileType) : text;
-    final effectiveText = (fileContent != null && fileContent.trim().isNotEmpty)
+    var effectiveText = (fileContent != null && fileContent.trim().isNotEmpty)
         ? '$visibleText\n\nAttached file: $fileName\n```text\n$fileContent\n```'
         : visibleText;
+
+    // Phase 5 — saved routines: a bare routine name (or شغّل/روتين
+    // <name>, run <name>) expands to its saved task and runs
+    // through the same agent loop and brakes as typing it —
+    // prepareMessage approval included. Save/list/delete are
+    // deterministic and answered below without the model. Never
+    // with an attachment, never in direct opencode mode.
+    final routineIntent = (hasAttachment || isOpencodeDirect)
+        ? null
+        : PhoneRoutines.parse(text, _hive.getRoutines());
+    if (routineIntent is RunRoutineIntent) {
+      effectiveText = PhoneRoutines.expansionFor(routineIntent.routine);
+    }
 
     // Busy was already marked synchronously at send acceptance.
 
@@ -1180,6 +1201,41 @@ class ChatController extends GetxController {
         }
         agent.clearPendingDestructive();
       }
+    }
+
+    // Phase 5: routine save/list/delete — deterministic, no model
+    // call, answered in Arabic first. Deleting a routine deletes
+    // only that saved task, nothing on the phone.
+    if (routineIntent is SaveRoutineIntent ||
+        routineIntent is ListRoutinesIntent ||
+        routineIntent is DeleteRoutineIntent) {
+      final String reply;
+      if (routineIntent is SaveRoutineIntent) {
+        final saved = await _hive.saveRoutine(
+            name: routineIntent.name, task: routineIntent.task);
+        reply = saved == null
+            ? 'لم أحفظ الروتين: الاسم يجب أن يكون كلمة واحدة '
+                'والمهمة غير فارغة. / Routine not saved: the name '
+                'must be one word and the task non-empty.'
+            : 'حفظت الروتين «${saved.name}». قل «${saved.name}» '
+                'لتشغيله. / Saved routine "${saved.name}" — say its '
+                'name to run it.';
+      } else if (routineIntent is DeleteRoutineIntent) {
+        final removed =
+            await _hive.deleteRoutineByName(routineIntent.routine.name);
+        reply = removed
+            ? 'حذفت الروتين «${routineIntent.routine.name}». / '
+                'Deleted routine "${routineIntent.routine.name}".'
+            : 'لم أجد روتيناً بهذا الاسم. / No routine with that name.';
+      } else {
+        reply = PhoneRoutines.listMessage(_hive.getRoutines());
+      }
+      _saveAssistantMessage(content: reply);
+      isLoading.value = false;
+      isStreaming.value = false;
+      streamingAttachmentType.value = null;
+      _scrollToBottom(force: true);
+      return;
     }
 
     // Phase 4 slice 3 — the space policy runs before any model call:

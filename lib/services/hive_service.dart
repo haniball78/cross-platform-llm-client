@@ -6,6 +6,7 @@ import '../models/agent_skill.dart';
 import '../models/bot.dart';
 import '../models/tool_bundle.dart';
 import '../models/space.dart';
+import 'phone_routine.dart';
 import 'skill_loader.dart';
 import 'tool_registry.dart';
 
@@ -815,6 +816,71 @@ class HiveService extends GetxService {
     await _settingsBox.delete(key);
     agentSkillsVersion.value++;
     return true;
+  }
+
+  // ─── Saved routines (phone agent phase 5) ─────────────────────
+  // A routine is an AgentSkill with isRoutine, stored in the same
+  // box under the same prefix — one store, one list version, no
+  // second persistence path. It differs only in meaning: name is
+  // one word, instructions are the task, and the engine never
+  // selects it as an instruction pack.
+
+  /// Every saved routine, in skills order.
+  List<AgentSkill> getRoutines() =>
+      [for (final s in getAgentSkills()) if (s.isRoutine) s];
+
+  /// Saves a routine (one-word [name], [task] text). Re-saving an
+  /// existing name replaces its task — the name is the identity
+  /// the user says, so two routines can never share it. Returns
+  /// the stored routine, or null when the name/task is invalid
+  /// (never a guessed save).
+  Future<AgentSkill?> saveRoutine({
+    required String name,
+    required String task,
+  }) async {
+    final trimmedName = name.trim();
+    final trimmedTask = task.trim();
+    if (!PhoneRoutines.isValidName(trimmedName) || trimmedTask.isEmpty) {
+      return null;
+    }
+    final existing = PhoneRoutines.byName(trimmedName, getRoutines());
+    if (existing != null) {
+      final updated = existing.copyWith(
+        name: trimmedName,
+        description: 'روتين محفوظ · Saved routine',
+        instructions: trimmedTask,
+        triggers: [trimmedName],
+        enabled: true,
+      );
+      await saveAgentSkill(updated);
+      return updated;
+    }
+    final all = getAgentSkills();
+    final maxOrder = all.isEmpty
+        ? -1
+        : all.map((s) => s.sortOrder).reduce((a, b) => a > b ? a : b);
+    final routine = AgentSkill(
+      id: _newCustomAgentSkillId(),
+      name: trimmedName,
+      description: 'روتين محفوظ · Saved routine',
+      category: AgentSkillCategory.phone,
+      triggers: [trimmedName],
+      instructions: trimmedTask,
+      isBuiltIn: false,
+      isRoutine: true,
+      sortOrder: maxOrder + 1,
+    );
+    await saveAgentSkill(routine);
+    return routine;
+  }
+
+  /// Deletes the routine called [name]. True only when a routine
+  /// row was actually removed — an ordinary skill with that name
+  /// is never deleted through the routine path.
+  Future<bool> deleteRoutineByName(String name) async {
+    final routine = PhoneRoutines.byName(name, getRoutines());
+    if (routine == null) return false;
+    return deleteAgentSkill(routine.id);
   }
 
   /// A fresh id that no stored or built-in agent skill uses. Eight

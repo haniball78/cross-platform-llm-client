@@ -57,6 +57,15 @@ class ToolAvailability {
   /// faked.
   final bool visionSupported;
 
+  /// A LOCAL vision model is loaded right now (phase 4): the only
+  /// eye allowed to read a phone screenshot. Separate from
+  /// [visionSupported], which may be true through a cloud model —
+  /// a phone screenshot never goes to the cloud. visionScreen is
+  /// still listed without it, so the tool can answer honestly
+  /// (screenshot captured, no local vision model) instead of the
+  /// model inventing what is on screen.
+  final bool localVisionReady;
+
   /// A usable opencode key is saved (opencode key, or an explicitly
   /// picked Groq model with a Groq key). Without one opencodeRun is
   /// never offered — a tool that can only fail with "no key" must
@@ -77,6 +86,7 @@ class ToolAvailability {
     this.browserReady = false,
     this.browserInstalled = false,
     this.visionSupported = false,
+    this.localVisionReady = false,
     this.opencodeKeyReady = false,
     this.claudeKeyReady = false,
   });
@@ -93,6 +103,7 @@ class ToolAvailability {
         browserReady: true,
         browserInstalled: true,
         visionSupported: true,
+        localVisionReady: true,
         opencodeKeyReady: true,
         claudeKeyReady: true,
       );
@@ -115,6 +126,7 @@ class ToolAvailability {
         'home',
         'recents',
         'dumpScreen',
+        'visionScreen',
         'typeText',
         'prepareMessage',
         'scroll',

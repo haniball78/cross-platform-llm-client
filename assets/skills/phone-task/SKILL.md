@@ -3,7 +3,7 @@ name: Complete a Phone Task
 description: Complete a task on this phone safely: read the screen first, act in small steps, verify the end state.
 category: phone
 triggers: open, tap, on my phone, send a message, turn on, install, check my phone
-tools: dumpScreen, openApp, tap, clickText, typeText, prepareMessage, scroll, swipe, back, home, recents, copyText, setAlarm, createReminder, wirelessShell, wirelessStatus
+tools: dumpScreen, visionScreen, openApp, tap, clickText, typeText, prepareMessage, scroll, swipe, back, home, recents, copyText, setAlarm, createReminder, wirelessShell, wirelessStatus
 guestTools: []
 ---
 # Complete a Phone Task
@@ -29,6 +29,14 @@ messaging app yourself, never type the message yourself, never tap Send yourself
    [left,top,right,bottom] (* = clickable, then the kind like Button/EditText, plus
    editable/focused markers). Never tap blind: a tap at coordinates you guessed is a tap
    on something you have not seen. If the dump is stale or empty, dump again.
+1b. Vision fallback: if dumpScreen returns empty or only a few items (game, map,
+   canvas, unlabelled icons), call `{"tool":"visionScreen"}` once. It screenshots the
+   screen for a LOCAL vision model only — never the cloud. If it answers that no local
+   vision model is loaded, relay that honestly and stop; never invent what is on
+   screen, never download a model. A point read off the picture is tapped with
+   `{"tool":"tap","x":<image x>,"y":<image y>,"space":"image","label":"<what it is>"}` —
+   dangerous labels (Send/Pay/Buy/Delete) still stop for the user's approval, and the
+   Verify line after the tap decides whether it landed.
 2. Never tap while the user is using the phone. If the dump shows the user mid-task —
    typing, a call, a video playing — stop and say so instead of taking over. The user
    can always take the phone back.

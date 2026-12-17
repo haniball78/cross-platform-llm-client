@@ -8,8 +8,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.CalendarContract
@@ -17,6 +19,8 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 
 /**
  * Accessibility hands for the on-device agent.
@@ -283,6 +287,66 @@ class PrivateLmAccessibilityService : AccessibilityService() {
 
         visit(root)
         return out.toString()
+    }
+
+    /**
+     * Phase 4 vision fallback: one screenshot of the foreground
+     * screen via AccessibilityService.takeScreenshot (API 30+).
+     * [onResult] receives PNG bytes + pixel size, or null bytes +
+     * an honest error code (unsupported / secure window / rate
+     * limited). The bytes go to the Dart side only — analysed by
+     * a loaded local vision model there, never uploaded, never
+     * written to disk here.
+     */
+    fun takeScreenshotPng(
+        onResult: (ByteArray?, Int, Int, Double, String?) -> Unit,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onResult(null, 0, 0, 1.0, "unsupported_api")
+            return
+        }
+        val density = resources.displayMetrics.density.toDouble()
+        try {
+            takeScreenshot(
+                Executors.newSingleThreadExecutor(),
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        try {
+                            val buffer = result.hardwareBuffer
+                            val wrapped = Bitmap.wrapHardwareBuffer(
+                                buffer, result.colorSpace)
+                            val bitmap = wrapped?.copy(
+                                Bitmap.Config.ARGB_8888, false)
+                            buffer.close()
+                            if (bitmap == null) {
+                                onResult(null, 0, 0, density, "decode_failed")
+                                return
+                            }
+                            val out = ByteArrayOutputStream()
+                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            val bytes = out.toByteArray()
+                            val w = bitmap.width
+                            val h = bitmap.height
+                            bitmap.recycle()
+                            Log.d(TAG, "screenshot captured " + w + "x" + h +
+                                " bytes=" + bytes.size)
+                            onResult(bytes, w, h, density, null)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "screenshot decode failed", e)
+                            onResult(null, 0, 0, density, "decode_failed")
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        Log.w(TAG, "screenshot failed code=" + errorCode)
+                        onResult(null, 0, 0, density, "error_" + errorCode)
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "takeScreenshot failed", e)
+            onResult(null, 0, 0, density, "exception")
+        }
     }
 
     // ── Helpers ──

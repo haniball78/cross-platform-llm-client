@@ -10,10 +10,15 @@
      flagRetrieveInteractiveWindows: right after an app switch
      rootInActiveWindow is often null/stale, so dumpScreen falls
      back to getWindows() (active/focused window root) — that API
-     returns nothing without this flag. -->
+     returns nothing without this flag.
+     canTakeScreenshot (phase 4): visionScreen's fallback eye for
+     screens with no useful tree. The screenshot is taken only on
+     an explicit agent request, analysed only by a loaded local
+     vision model, and never sent to any cloud. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeAllMask"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
     android:notificationTimeout="100" />

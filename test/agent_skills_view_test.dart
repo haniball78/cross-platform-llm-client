@@ -131,14 +131,41 @@ void main() {
     }
   });
 
+  testWidgets('routines section lists a saved routine with run/delete',
+      (tester) async {
+    await hive.saveRoutine(name: 'صباح', task: 'افتح الساعة واقرأ المنبهات');
+    await pumpPage(tester);
+    expect(find.byKey(const Key('create_routine_row')), findsOneWidget);
+    expect(find.text('صباح'), findsOneWidget);
+    expect(find.textContaining('الروتينات'), findsWidgets);
+    final routine = hive.getRoutines().single;
+    expect(find.byKey(Key('run_routine_${routine.id}')), findsOneWidget);
+    expect(
+        find.byKey(Key('delete_routine_${routine.id}')), findsOneWidget);
+    // The routine is not also listed as a skill row (no switch).
+    expect(find.byKey(Key('skill_switch_${routine.id}')), findsNothing);
+  });
+
   testWidgets('rows show declared guestTools; sheet edits them',
       (tester) async {
     await pumpPage(tester);
 
     // Built-ins declare their guest programs on the row (Part C).
+    // The routines section sits above the skills now, so scroll
+    // the rows into view first. (No 'Guest: curl, python3' row:
+    // no shipped skill declares that pair any more.)
+    for (var i = 0;
+        i < 12 &&
+            find
+                .textContaining('Guest: python3, curl, jq')
+                .evaluate()
+                .isEmpty;
+        i++) {
+      await tester.drag(find.byType(ListView), const Offset(0, -200));
+      await tester.pumpAndSettle();
+    }
     expect(find.textContaining('Guest: python3, curl, jq'),
         findsOneWidget);
-    expect(find.textContaining('Guest: curl, python3'), findsOneWidget);
     expect(find.textContaining('6 triggers · Guest: python3'),
         findsOneWidget);
 
