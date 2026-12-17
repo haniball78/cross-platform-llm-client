@@ -22,6 +22,7 @@ import '../ffi/sd_ffi_bindings.dart';
 import '../utils/file_marker.dart';
 import '../utils/thought_parser.dart';
 import '../widgets/attachment_preview.dart';
+import '../widgets/approval_card.dart';
 import '../widgets/agent_inspector.dart';
 import '../widgets/task_card.dart';
 import '../widgets/chat_bubble.dart';
@@ -1625,6 +1626,20 @@ class ChatView extends GetView<ChatController> {
                 ]),
               );
             }),
+            // Compound approval: a prepared message / dangerous
+            // action waits here for موافق or إلغاء. Nothing has
+            // been sent or executed yet.
+            if (Get.isRegistered<AgentService>())
+              Obx(() {
+                final pending =
+                    Get.find<AgentService>().pendingDestructive.value;
+                if (pending == null) return const SizedBox.shrink();
+                return ApprovalCard(
+                  pending: pending,
+                  onApprove: controller.approvePending,
+                  onCancel: controller.cancelPending,
+                );
+              }),
             // Attachment preview
             Obx(() {
               final name = controller.selectedFileName.value;

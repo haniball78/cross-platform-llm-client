@@ -276,6 +276,20 @@ class ToolRegistry {
       need: ToolNeed.accessibility,
     ),
     ToolDefinition(
+      name: 'prepareMessage',
+      description: 'prepares a message and STOPS before sending: '
+          'opens the WhatsApp or SMS composer for "recipient" (a '
+          'phone number or a contact name) with "text" typed in, '
+          'then waits for the user\'s approval — it NEVER sends by '
+          'itself. Use this for any "send a message to X" task '
+          'instead of tapping Send yourself',
+      example: '{"tool":"prepareMessage","app":"whatsapp",'
+          '"recipient":"+905551112233","text":"hello"}',
+      requiredArgs: ['app', 'recipient', 'text'],
+      keywords: ['message', 'send', 'whatsapp', 'sms', 'text'],
+      need: ToolNeed.accessibility,
+    ),
+    ToolDefinition(
       name: 'scroll',
       description: 'scrolls the current app in one direction: '
           '"down" shows more below, "up" goes back, "left"/"right" '

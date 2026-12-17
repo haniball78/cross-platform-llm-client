@@ -70,6 +70,7 @@ void main() {
         'dumpScreen',
         'openApp',
         'typeText',
+        'prepareMessage',
         'scroll',
         'copyText',
         'setAlarm',

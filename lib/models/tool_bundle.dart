@@ -183,6 +183,7 @@ class ToolBundle {
         'dumpScreen',
         'openApp',
         'typeText',
+        'prepareMessage',
         'scroll',
         'copyText',
         'setAlarm',

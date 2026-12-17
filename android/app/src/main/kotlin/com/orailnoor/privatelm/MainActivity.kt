@@ -10,6 +10,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import java.util.Locale
 import androidx.core.content.FileProvider
 import android.util.Log
 import android.os.Handler
@@ -39,6 +41,14 @@ class MainActivity : FlutterActivity() {
     private var overlayChannel: MethodChannel? = null
     private val agentChannelName = "com.orailnoor.privatelm/agent"
     private var agentChannel: MethodChannel? = null
+    private val voiceChannelName = "com.orailnoor.privatelm/voice"
+    private var voiceChannel: MethodChannel? = null
+    // Native TTS, lazy: created on first speak, Arabic voice when
+    // available, device default otherwise. An utterance asked for
+    // before init finishes is queued, never dropped silently.
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var pendingUtterance: String? = null
     private val guestPtyChannelName = "com.orailnoor.privatelm/guestPty"
     private var guestPtyChannel: MethodChannel? = null
     private val guestPtyEventsName = "com.orailnoor.privatelm/guestPtyStream"
@@ -380,6 +390,16 @@ class MainActivity : FlutterActivity() {
                     this, hour, minute, label))
                 return@setMethodCallHandler
             }
+            if (call.method == "agentOpenMessageComposer") {
+                val app = call.argument<String>("app").orEmpty()
+                val recipient =
+                    call.argument<String>("recipient").orEmpty()
+                val text = call.argument<String>("text").orEmpty()
+                result.success(
+                    PrivateLmAccessibilityService.openMessageComposer(
+                        this, app, recipient, text))
+                return@setMethodCallHandler
+            }
             if (call.method == "agentCreateReminder") {
                 val title = call.argument<String>("title").orEmpty()
                 val epochMillis =
@@ -560,6 +580,23 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        voiceChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, voiceChannelName)
+        voiceChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "speak" -> {
+                    val text = call.argument<String>("text").orEmpty()
+                    val locale = call.argument<String>("locale") ?: "ar"
+                    result.success(speakText(text, locale))
+                }
+                "stop" -> {
+                    pendingUtterance = null
+                    tts?.stop()
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
         guestPtyEvents = EventChannel(flutterEngine.dartExecutor.binaryMessenger, guestPtyEventsName)
         guestPtyEvents?.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -605,6 +642,60 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+    }
+
+    /**
+     * Speaks [text] with Android TextToSpeech: lazy init, Arabic
+     * locale when the engine has it, device default otherwise.
+     * Returns false only for empty text; an utterance asked for
+     * during init is queued and spoken when ready. Logged (length
+     * only, never the text) so a device test can prove invocation.
+     */
+    private fun speakText(text: String, localeTag: String): Boolean {
+        if (text.isBlank()) return false
+        Log.i("VoiceTts", "speak invoked len=${text.length} locale=$localeTag")
+        val engine = tts
+        if (engine != null && ttsReady) {
+            applyTtsLocale(engine, localeTag)
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "mindloca")
+            return true
+        }
+        pendingUtterance = text
+        if (engine == null) {
+            tts = TextToSpeech(applicationContext) { status ->
+                ttsReady = status == TextToSpeech.SUCCESS
+                Log.i("VoiceTts", "tts init status=$status ready=$ttsReady")
+                val queued = pendingUtterance
+                pendingUtterance = null
+                if (ttsReady && queued != null) {
+                    tts?.let {
+                        applyTtsLocale(it, localeTag)
+                        it.speak(
+                            queued, TextToSpeech.QUEUE_FLUSH, null,
+                            "mindloca")
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun applyTtsLocale(engine: TextToSpeech, localeTag: String) {
+        val wanted = Locale.forLanguageTag(localeTag.replace('_', '-'))
+        val result = engine.setLanguage(wanted)
+        if (result == TextToSpeech.LANG_MISSING_DATA ||
+            result == TextToSpeech.LANG_NOT_SUPPORTED
+        ) {
+            Log.i("VoiceTts", "locale $localeTag unsupported, using default")
+            engine.setLanguage(Locale.getDefault())
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
+        super.onDestroy()
     }
 
     /**

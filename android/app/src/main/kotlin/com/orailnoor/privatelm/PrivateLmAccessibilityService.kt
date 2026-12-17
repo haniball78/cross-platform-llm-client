@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
@@ -472,6 +473,65 @@ class PrivateLmAccessibilityService : AccessibilityService() {
             } catch (e: Exception) {
                 Log.w(TAG, "setAlarm failed", e)
                 false
+            }
+        }
+
+        /**
+         * Opens a message composer for a phone-number [recipient]
+         * with [text] prefilled — WhatsApp via wa.me, SMS via an
+         * ACTION_SENDTO smsto: intent with the body. This only
+         * OPENS the composer; it never sends. Returns the package
+         * that should be in front, or null when nothing accepted
+         * the intent — never a guessed success.
+         */
+        fun openMessageComposer(
+            context: Context,
+            app: String,
+            recipient: String,
+            text: String,
+        ): String? {
+            val digits = recipient.filter { it.isDigit() }
+            if (digits.length < 7 || text.isBlank()) return null
+            return try {
+                when (app) {
+                    "whatsapp" -> {
+                        val uri = Uri.parse(
+                            "https://wa.me/$digits?text=" +
+                                Uri.encode(text))
+                        val intent = Intent(Intent.ACTION_VIEW, uri)
+                            .setPackage("com.whatsapp")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                        "com.whatsapp"
+                    }
+                    "sms" -> {
+                        val number =
+                            if (recipient.trim().startsWith("+")) {
+                                "+$digits"
+                            } else {
+                                digits
+                            }
+                        val intent = Intent(
+                            Intent.ACTION_SENDTO,
+                            Uri.parse("smsto:$number"),
+                        ).apply {
+                            putExtra("sms_body", text)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                        // The default SMS app's package, when it
+                        // resolves; the Dart side re-reads the real
+                        // foreground either way.
+                        val resolve = context.packageManager
+                            .resolveActivity(intent, 0)
+                        resolve?.activityInfo?.packageName
+                            ?: "com.google.android.apps.messaging"
+                    }
+                    else -> null
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "openMessageComposer failed", e)
+                null
             }
         }
 

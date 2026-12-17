@@ -36,6 +36,8 @@
 /// phone still showed 53).
 library;
 
+import 'screen_snapshot.dart';
+
 /// The phone-safety rules for tap-class tools and destructive shell
 /// commands.
 class PhoneBotSafety {
@@ -56,6 +58,10 @@ class PhoneBotSafety {
     'typeText',
     'scroll',
     'openApp',
+    // prepareMessage opens a composer and types into it: tap-class,
+    // so the idle gate covers it exactly like a tap. It never sends
+    // — the send click it prepares waits for approval (below).
+    'prepareMessage',
   };
 
   /// English dangerous click labels, matched as whole words (or
@@ -120,6 +126,99 @@ class PhoneBotSafety {
       }
     }
     return false;
+  }
+
+  /// The dangerous label a raw tap at ([x], [y]) would land on, in
+  /// the retained screen [dump], or null when the point is on no
+  /// dangerous-labelled element. This closes the raw-coordinate
+  /// hole: tap used to bypass the clickText label gate entirely, so
+  /// coordinates aimed at a Send/Pay/Buy/Delete button now wait for
+  /// the same exact yes. Bounds are inclusive; when elements nest,
+  /// the smallest dangerous element containing the point wins (the
+  /// button, not the card behind it).
+  static String? dangerousLabelAt(String dump, num x, num y) {
+    String? best;
+    var bestArea = 1 << 62;
+    for (final node in ScreenSnapshot.parse(dump)) {
+      if (!isDangerousClickLabel(node.label)) continue;
+      if (x < node.left || x > node.right || y < node.top || y > node.bottom) {
+        continue;
+      }
+      final area = (node.right - node.left) * (node.bottom - node.top);
+      if (area < bestArea) {
+        bestArea = area;
+        best = node.label;
+      }
+    }
+    return best;
+  }
+
+  // ── prepareMessage (compound approval) ────────────────────────
+
+  /// Normalises a prepareMessage app argument to 'whatsapp' or
+  /// 'sms', or null for anything else — never a guessed app.
+  static String? normalizeMessageApp(String app) {
+    return switch (app.trim().toLowerCase()) {
+      'whatsapp' || 'wa' || 'واتساب' => 'whatsapp',
+      'sms' || 'messages' || 'message' || 'رسالة' || 'رسائل' => 'sms',
+      _ => null,
+    };
+  }
+
+  /// True when [recipient] reads as a phone number (digits with an
+  /// optional +, spaces, dashes, parentheses; at least 7 digits) —
+  /// those open a composer by intent. Anything else is a contact
+  /// name, opened by tapping it in the app's list.
+  static bool isPhoneNumberRecipient(String recipient) {
+    final trimmed = recipient.trim();
+    if (!RegExp(r'^\+?[0-9\s\-()]+$').hasMatch(trimmed)) return false;
+    return trimmed.replaceAll(RegExp(r'[^0-9]'), '').length >= 7;
+  }
+
+  /// The digits of a phone-number [recipient], for wa.me / smsto:
+  /// intents (a leading + is kept only when [keepPlus]).
+  static String phoneDigits(String recipient, {bool keepPlus = false}) {
+    final digits = recipient.replaceAll(RegExp(r'[^0-9]'), '');
+    return keepPlus && recipient.trim().startsWith('+') ? '+$digits' : digits;
+  }
+
+  /// The send button's label in a composer [dump] — the first
+  /// send-ish dangerous label on screen — or null when the dump
+  /// shows none (an unlabelled icon the dump could not name).
+  static String? sendLabelFromDump(String dump) {
+    for (final node in ScreenSnapshot.parse(dump)) {
+      final label = node.label.trim();
+      final lower = label.toLowerCase();
+      if (lower == 'send' ||
+          label == 'إرسال' ||
+          label == 'أرسل' ||
+          label == 'ارسل') {
+        return label;
+      }
+    }
+    return null;
+  }
+
+  /// The pending call a prepared message stores: the send click
+  /// itself (so approval runs it through the existing gate), plus
+  /// the exact prepared context the approval card/question must
+  /// name. Building this never sends anything.
+  static Map<String, dynamic> preparedMessagePending({
+    required String app,
+    required String recipient,
+    required String text,
+    required String sendLabel,
+    String? foregroundPackage,
+  }) {
+    return {
+      'tool': 'clickText',
+      'text': sendLabel,
+      if (foregroundPackage != null && foregroundPackage.isNotEmpty)
+        '_foregroundPackage': foregroundPackage,
+      '_preparedApp': app,
+      '_preparedRecipient': recipient,
+      '_preparedText': text,
+    };
   }
 
   /// Whether a tap-class action may run.

@@ -116,6 +116,7 @@ class ToolAvailability {
         'recents',
         'dumpScreen',
         'typeText',
+        'prepareMessage',
         'scroll',
       ]);
     }

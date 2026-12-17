@@ -196,13 +196,29 @@ class AgentService extends GetxService {
   /// on a screen the user switched to. Reset at every run start.
   String? _phoneBotLastSeenPackage;
 
-  /// The destructive wirelessShell call waiting for the user's yes,
-  /// or null. Set by the approval gate in [executeTool]; the user's
-  /// next message answers it (ChatController), and [runPendingDestructive]
-  /// runs it once approved. Persisted to Hive so a process restart
-  /// between the question and the answer cannot wipe it (see
-  /// [_persistPendingDestructive]).
-  Map<String, dynamic>? _pendingDestructiveCall;
+  /// The destructive call waiting for the user's yes, or null: a
+  /// destructive shell command, a dangerous click, a raw tap on a
+  /// dangerous label, or a prepared message's send click. Set by
+  /// the approval gate in [executeTool] / prepareMessage; the
+  /// user's next message, voice approval, or the approval card
+  /// answers it, and [runPendingDestructive] runs it once
+  /// approved. Persisted to Hive so a process restart between the
+  /// question and the answer cannot wipe it (see
+  /// [_persistPendingDestructive]). Observable so the Chat
+  /// approval card appears/disappears with it.
+  final pendingDestructive = Rxn<Map<String, dynamic>>();
+
+  Map<String, dynamic>? get _pendingDestructiveCall =>
+      pendingDestructive.value;
+
+  set _pendingDestructiveCall(Map<String, dynamic>? call) =>
+      pendingDestructive.value = call;
+
+  /// The last screen dump this service read (dumpScreen tool or a
+  /// verify-after-action read). The raw-tap gate checks tap
+  /// coordinates against its dangerous labels, closing the
+  /// coordinate bypass of the clickText label gate.
+  String _retainedScreenDump = '';
 
   /// The chat session of the run in progress, recorded with a
   /// persisted pending destructive call so the restored record names
@@ -4059,6 +4075,7 @@ class AgentService extends GetxService {
       case 'recents':
       case 'dumpScreen':
       case 'typeText':
+      case 'prepareMessage':
       case 'scroll':
         if (!availability.accessibility) {
           return 'Accessibility service is not enabled. Enable '
@@ -4269,20 +4286,34 @@ class AgentService extends GetxService {
             '${call['command'] ?? ''}');
     final dangerousClick = name == 'clickText' &&
         PhoneBotSafety.isDangerousClickLabel('${call['text'] ?? ''}');
-    if (!approvedDestructive && (destructiveShell || dangerousClick)) {
+    // Raw-tap gate: coordinates landing inside a dangerous-labelled
+    // element of the retained dump (Send/Pay/Buy/Delete…) wait for
+    // the same yes — coordinates must not bypass the label gate.
+    final tapX = (call['x'] as num?)?.toDouble();
+    final tapY = (call['y'] as num?)?.toDouble();
+    final dangerousTapLabel = (name == 'tap' && tapX != null && tapY != null)
+        ? PhoneBotSafety.dangerousLabelAt(_retainedScreenDump, tapX, tapY)
+        : null;
+    if (!approvedDestructive &&
+        (destructiveShell || dangerousClick || dangerousTapLabel != null)) {
       _pendingDestructiveCall = Map<String, dynamic>.from(call);
-      if (dangerousClick) {
+      if (dangerousClick || dangerousTapLabel != null) {
         final fg = await _foregroundPackage();
         if (fg?.packageName != null) {
           _pendingDestructiveCall!['_foregroundPackage'] = fg!.packageName;
         }
+      }
+      if (dangerousTapLabel != null) {
+        _pendingDestructiveCall!['_dangerousLabel'] = dangerousTapLabel;
       }
       // Durable BEFORE the question goes out: a restart between the
       // question and the user's yes must not lose the call.
       await _persistPendingDestructive(_pendingDestructiveCall);
       final what = destructiveShell
           ? '`${call['command']}`'
-          : 'clicking "${call['text']}"';
+          : dangerousTapLabel != null
+              ? 'tapping "$dangerousTapLabel" at ($tapX, $tapY)'
+              : 'clicking "${call['text']}"';
       return '${PhoneBotSafety.pendingConfirmationPrefix}: '
           '$what. Tell the user '
           'what it would do and ask them to confirm. Do not run it '
@@ -4401,6 +4432,8 @@ class AgentService extends GetxService {
           }
           return _verifyAfterAction(
               'typed ${text.length} characters (not sent)');
+        case 'prepareMessage':
+          return _prepareMessage(call);
         case 'scroll':
           final direction =
               '${call['direction'] ?? ''}'.trim().toLowerCase();
@@ -6726,7 +6759,10 @@ class AgentService extends GetxService {
 
   Future<String> _dumpScreen() async {
     try {
-      return await _channel.invokeMethod<String>('agentDumpScreen') ?? '';
+      final dump =
+          await _channel.invokeMethod<String>('agentDumpScreen') ?? '';
+      if (dump.isNotEmpty) _retainedScreenDump = dump;
+      return dump;
     } on PlatformException catch (e) {
       if (e.code == 'SERVICE_NOT_ENABLED') {
         throw const _AgentNotAvailable(
@@ -6844,6 +6880,111 @@ class AgentService extends GetxService {
         '${labels.join(' | ')}';
   }
 
+  /// prepareMessage: opens the WhatsApp/SMS composer for the
+  /// recipient with the text typed in, then STOPS. The send click
+  /// is stored as the pending destructive call (exact app /
+  /// recipient / text context included) and only the user's
+  /// approval — card button, approval word, or voice — runs it.
+  /// Nothing is ever sent from here.
+  ///
+  /// A phone-number recipient opens by intent (wa.me / smsto: with
+  /// the body prefilled). A contact name opens the app, taps the
+  /// name in its list, focuses the message field and types. Every
+  /// step is verified against the screen; a step that cannot be
+  /// verified fails honestly and stores nothing.
+  Future<String> _prepareMessage(Map<String, dynamic> call) async {
+    final app = PhoneBotSafety.normalizeMessageApp('${call['app'] ?? ''}');
+    final recipient = '${call['recipient'] ?? ''}'.trim();
+    final text = '${call['text'] ?? ''}';
+    if (app == null || recipient.isEmpty || text.trim().isEmpty) {
+      return 'prepareMessage failed: app must be "whatsapp" or '
+          '"sms", and recipient and text are required';
+    }
+    final appName = app == 'whatsapp' ? 'WhatsApp' : 'SMS';
+    if (PhoneBotSafety.isPhoneNumberRecipient(recipient)) {
+      final opened = await _callString('agentOpenMessageComposer', {
+        'app': app,
+        'recipient': recipient,
+        'text': text,
+      });
+      if (opened.isEmpty) {
+        return 'prepareMessage failed: no $appName composer opened '
+            'for $recipient — nothing was sent';
+      }
+      _phoneBotLastSeenPackage = opened;
+      await Future<void>.delayed(const Duration(milliseconds: 1400));
+    } else {
+      final queries = app == 'whatsapp'
+          ? const ['com.whatsapp', 'WhatsApp']
+          : const [
+              'com.google.android.apps.messaging',
+              'com.samsung.android.messaging',
+              'Messages',
+            ];
+      var launched = '';
+      for (final query in queries) {
+        launched = await _callString('agentOpenApp', {'query': query});
+        if (launched.isNotEmpty) break;
+      }
+      if (launched.isEmpty) {
+        return 'prepareMessage failed: could not open $appName — '
+            'nothing was sent';
+      }
+      _phoneBotLastSeenPackage = launched;
+      await Future<void>.delayed(const Duration(milliseconds: 1400));
+      if (!await _callBool('agentClickText', {'text': recipient})) {
+        return 'prepareMessage failed: "$recipient" was not found '
+            'in $appName — nothing was typed or sent';
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      // Focus the message field: tap the editable node's center
+      // (its label is often a hint like "Message", and clickText
+      // on a hint is unreliable), then type — never send.
+      final dump = await _dumpScreen();
+      final fields =
+          ScreenSnapshot.parse(dump).where((n) => n.editable).toList();
+      final field = fields.isEmpty ? null : fields.first;
+      if (field == null) {
+        return 'prepareMessage failed: no message field on screen '
+            'for "$recipient" — nothing was typed or sent';
+      }
+      await _callBool('agentTap',
+          {'x': field.centerX.toDouble(), 'y': field.centerY.toDouble()});
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      if (!await _callBool('agentTypeText', {'text': text})) {
+        return 'prepareMessage failed: could not type into the '
+            'message field — nothing was sent';
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    // Composer is up with the text in it. Read the screen, find
+    // the send label, store the pending send, and stop.
+    var dump = await _dumpScreen();
+    if (dump.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      dump = await _dumpScreen();
+    }
+    final fg = await _foregroundPackage();
+    if (fg?.packageName != null) {
+      _phoneBotLastSeenPackage = fg!.packageName;
+    }
+    final sendLabel = PhoneBotSafety.sendLabelFromDump(dump) ?? 'Send';
+    _pendingDestructiveCall = PhoneBotSafety.preparedMessagePending(
+      app: app,
+      recipient: recipient,
+      text: text,
+      sendLabel: sendLabel,
+      foregroundPackage: fg?.packageName,
+    );
+    await _persistPendingDestructive(_pendingDestructiveCall);
+    return '${PhoneBotSafety.pendingConfirmationPrefix}: '
+        'prepared a $appName message to $recipient with text '
+        '"$text" — it is typed in the composer and NOT sent. Tell '
+        'the user exactly this recipient and text and ask them to '
+        'confirm; only their yes (موافق button, approval word, or '
+        'voice) sends it.';
+  }
+
   /// Whether a destructive command is waiting for the user's yes.
   bool get hasPendingDestructive => _pendingDestructiveCall != null;
 
@@ -6877,6 +7018,16 @@ class AgentService extends GetxService {
           'tool': '${call['tool'] ?? 'wirelessShell'}',
           if (call['command'] != null) 'command': '${call['command']}',
           if (call['text'] != null) 'text': '${call['text']}',
+          if (call['x'] != null) 'x': call['x'],
+          if (call['y'] != null) 'y': call['y'],
+          if (call['_dangerousLabel'] != null)
+            '_dangerousLabel': '${call['_dangerousLabel']}',
+          if (call['_preparedApp'] != null)
+            '_preparedApp': '${call['_preparedApp']}',
+          if (call['_preparedRecipient'] != null)
+            '_preparedRecipient': '${call['_preparedRecipient']}',
+          if (call['_preparedText'] != null)
+            '_preparedText': '${call['_preparedText']}',
           if (call['_foregroundPackage'] != null)
             '_foregroundPackage': '${call['_foregroundPackage']}',
           if (_activeRunSessionId != null)
@@ -6908,6 +7059,21 @@ class AgentService extends GetxService {
       final foregroundPackage = decoded is Map
           ? '${decoded['_foregroundPackage'] ?? ''}'.trim()
           : '';
+      final dangerousLabel = decoded is Map
+          ? '${decoded['_dangerousLabel'] ?? ''}'.trim()
+          : '';
+      final preparedApp = decoded is Map
+          ? '${decoded['_preparedApp'] ?? ''}'.trim()
+          : '';
+      final preparedRecipient = decoded is Map
+          ? '${decoded['_preparedRecipient'] ?? ''}'
+          : '';
+      // Exact, untrimmed: approval must name the prepared text as-is.
+      final preparedText = decoded is Map
+          ? '${decoded['_preparedText'] ?? ''}'
+          : '';
+      final tapX = decoded is Map ? decoded['x'] as num? : null;
+      final tapY = decoded is Map ? decoded['y'] as num? : null;
       final createdAt = decoded is Map
           ? DateTime.tryParse('${decoded['createdAt'] ?? ''}')
           : null;
@@ -6921,7 +7087,11 @@ class AgentService extends GetxService {
           ((tool == 'wirelessShell' &&
                   PhoneBotSafety.isDestructiveShellCommand(command)) ||
               (tool == 'clickText' &&
-                  PhoneBotSafety.isDangerousClickLabel(text)));
+                  PhoneBotSafety.isDangerousClickLabel(text)) ||
+              (tool == 'tap' &&
+                  tapX != null &&
+                  tapY != null &&
+                  PhoneBotSafety.isDangerousClickLabel(dangerousLabel)));
       if (!restorable) {
         unawaited(
             hive.deleteSetting(AppConstants.keyPendingDestructiveCall));
@@ -6931,6 +7101,13 @@ class AgentService extends GetxService {
         'tool': tool,
         if (tool == 'wirelessShell') 'command': command,
         if (tool == 'clickText') 'text': text,
+        if (tool == 'tap') 'x': tapX,
+        if (tool == 'tap') 'y': tapY,
+        if (dangerousLabel.isNotEmpty) '_dangerousLabel': dangerousLabel,
+        if (preparedApp.isNotEmpty) '_preparedApp': preparedApp,
+        if (preparedApp.isNotEmpty)
+          '_preparedRecipient': preparedRecipient,
+        if (preparedApp.isNotEmpty) '_preparedText': preparedText,
         if (foregroundPackage.isNotEmpty)
           '_foregroundPackage': foregroundPackage,
       };
@@ -6972,19 +7149,57 @@ class AgentService extends GetxService {
     // so return to the app the button lives in first, and record
     // it as the screen the bot opened so the idle gate lets the
     // click land there — and only there.
-    if (name == 'clickText') {
+    if (name == 'clickText' || name == 'tap') {
       final target = '${call['_foregroundPackage'] ?? ''}'.trim();
       if (target.isNotEmpty && target != PhoneBotSafety.ownPackage) {
         final launched =
             await _callString('agentOpenApp', {'query': target});
         if (launched.isEmpty) {
-          return 'I did not click "${call['text']}": I could not '
+          return 'I did not run the approved action: I could not '
               'return to $target. Open it yourself and ask again.';
         }
         _phoneBotLastSeenPackage = launched;
         await Future<void>.delayed(
             const Duration(milliseconds: 900));
       }
+    }
+    // An approved prepared message: click the send label found in
+    // the composer, falling back to the other language's label
+    // when the dump could not name the icon. Verify the screen
+    // after — a click that found nothing is reported, not claimed.
+    if ('${call['_preparedApp'] ?? ''}'.isNotEmpty) {
+      // Verify the composer still shows this exact message before
+      // clicking send: if the user (or a restart) moved elsewhere,
+      // a Send button there is not the approved one. An unreadable
+      // screen does not block — the foreground package was already
+      // restored above — but a readable screen without the text
+      // or recipient does.
+      final dump = await _dumpScreen();
+      final preparedText = '${call['_preparedText'] ?? ''}';
+      final recipient = '${call['_preparedRecipient'] ?? ''}';
+      if (dump.isNotEmpty &&
+          !dump.contains(preparedText) &&
+          !dump.contains(recipient)) {
+        return 'I did not send: the composer with your prepared '
+            'message to $recipient is no longer on screen. Ask me '
+            'to prepare it again.';
+      }
+      final candidates = <String>{
+        '${call['text'] ?? 'Send'}',
+        'Send',
+        'إرسال',
+        'أرسل',
+      };
+      for (final label in candidates) {
+        if (await _callBool('agentClickText', {'text': label})) {
+          return _verifyAfterAction(
+              'sent the prepared message to '
+              '${call['_preparedRecipient']}');
+        }
+      }
+      return 'I did not send: no send button was found in the '
+          'composer. The message is still typed there — send it '
+          'yourself or ask again.';
     }
     return _executeToolTimed(
       call,

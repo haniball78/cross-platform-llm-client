@@ -21,6 +21,7 @@ import '../models/chat_session.dart';
 import '../models/bot.dart';
 import '../models/space.dart';
 import '../services/phone_bot_safety.dart';
+import '../services/voice_service.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import '../services/hive_service.dart';
 import '../services/inference_service.dart';
@@ -159,6 +160,16 @@ class ChatController extends GetxController {
   final isListening = false.obs;
   final sttAvailable = false.obs;
   final _speech = stt.SpeechToText();
+  final _voice = const VoiceService();
+
+  /// True for the listening session started in Phone Bot (or while
+  /// an approval is pending): the final recognised words auto-send
+  /// as the task / approval answer, and the reply is spoken.
+  bool _voiceAutoSend = false;
+
+  /// The in-flight send came from voice: speak its final reply (or
+  /// the exact approval question, when one is pending).
+  bool _speakNextReply = false;
 
   final textController = TextEditingController();
   final inputFocus = FocusNode();
@@ -236,14 +247,40 @@ class ChatController extends GetxController {
         }
         if (!sttAvailable.value) return;
       }
+      // Arabic first: prefer an ar_* locale the device offers,
+      // fall back to en_US (VoiceHelpers.pickSttLocale).
+      var localeId = 'en_US';
+      try {
+        final locales = await _speech.locales();
+        localeId = VoiceHelpers.pickSttLocale(
+            locales.map((l) => l.localeId).toList());
+      } catch (_) {
+        // Keep the en_US fallback.
+      }
+      // Voice task: in Phone Bot — or while an approval waits, so
+      // a spoken نعم/موافق answers it — the final result auto-sends
+      // and the reply is spoken. Elsewhere voice only fills the
+      // field, exactly as before.
+      _voiceAutoSend = activeBotId.value == Bot.phoneBotId ||
+          (Get.isRegistered<AgentService>() &&
+              Get.find<AgentService>().hasPendingDestructive);
+      await _voice.stop();
       await _speech.listen(
         onResult: (result) {
           textController.text = result.recognizedWords;
           inputText.value = result.recognizedWords;
+          if (result.finalResult &&
+              _voiceAutoSend &&
+              result.recognizedWords.trim().isNotEmpty) {
+            _voiceAutoSend = false;
+            isListening.value = false;
+            _speakNextReply = true;
+            unawaited(sendMessage());
+          }
         },
         listenFor: const Duration(seconds: 60),
         pauseFor: const Duration(seconds: 4),
-        localeId: 'en_US',
+        localeId: localeId,
       );
       isListening.value = true;
     } catch (_) {
@@ -960,7 +997,51 @@ class ChatController extends GetxController {
     }
   }
 
+  /// Sends the typed (or voice-filled) message. A voice task's
+  /// reply is spoken Arabic: the exact approval question when an
+  /// action waits for approval, else a short summary of the final
+  /// assistant reply. Typed sends never speak.
   Future<void> sendMessage() async {
+    final speak = _speakNextReply;
+    _speakNextReply = false;
+    await _sendMessage();
+    if (!speak) return;
+    if (Get.isRegistered<AgentService>()) {
+      final pending = Get.find<AgentService>().pendingDestructiveCall;
+      if (pending != null) {
+        await _voice.speak(
+            VoiceHelpers.approvalQuestionForPending(pending));
+        return;
+      }
+    }
+    final last = messages.lastOrNull;
+    if (last != null && last.role == 'assistant') {
+      await _voice.speak(VoiceHelpers.spokenSummary(
+          splitThoughtTags(last.content).answer));
+    }
+  }
+
+  /// Approval card موافق: runs the pending action through the
+  /// existing gate and reports its output in chat.
+  Future<void> approvePending() async {
+    if (!Get.isRegistered<AgentService>()) return;
+    final output = await Get.find<AgentService>().runPendingDestructive() ??
+        'Nothing to run.';
+    _saveAssistantMessage(content: output);
+    _scrollToBottom(force: true);
+  }
+
+  /// Approval card إلغاء: clears the pending action; nothing is
+  /// sent or executed.
+  void cancelPending() {
+    if (!Get.isRegistered<AgentService>()) return;
+    Get.find<AgentService>().clearPendingDestructive();
+    _saveAssistantMessage(
+        content: 'ألغيت الإجراء. لم يُرسل ولم يُنفذ شيء.');
+    _scrollToBottom(force: true);
+  }
+
+  Future<void> _sendMessage() async {
     final text = textController.text.trim();
     final hasAttachment =
         selectedImagePath.value != null || selectedFileName.value != null;
@@ -1627,6 +1708,7 @@ class ChatController extends GetxController {
     imageGenStartTime.value = null;
     imageGenDecoding.value = false;
     _batchCancelled = true;
+    unawaited(_voice.stop());
     unawaited(Get.find<InferenceService>().stopGeneration());
     Get.find<LocalImageService>().cancelGeneration();
     Get.find<CloudService>().cancel();

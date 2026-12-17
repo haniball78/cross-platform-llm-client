@@ -422,6 +422,7 @@ class Bot {
         'dumpScreen',
         'openApp',
         'typeText',
+        'prepareMessage',
         'scroll',
         'copyText',
         'setAlarm',

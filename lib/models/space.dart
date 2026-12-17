@@ -353,6 +353,7 @@ class Space {
         'dumpScreen',
         'openApp',
         'typeText',
+        'prepareMessage',
         'scroll',
         'copyText',
         'setAlarm',
