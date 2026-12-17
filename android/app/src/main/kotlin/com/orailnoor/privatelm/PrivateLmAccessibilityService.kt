@@ -308,6 +308,7 @@ class PrivateLmAccessibilityService : AccessibilityService() {
         val density = resources.displayMetrics.density.toDouble()
         try {
             takeScreenshot(
+                0, // DEFAULT_DISPLAY
                 Executors.newSingleThreadExecutor(),
                 object : TakeScreenshotCallback {
                     override fun onSuccess(result: ScreenshotResult) {
