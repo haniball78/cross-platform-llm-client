@@ -433,11 +433,11 @@ class BubbleService : Service() {
             ellipsize = android.text.TextUtils.TruncateAt.END
             background = glassBackground(dp(999).toFloat())
             setPadding(dp(8), dp(2), dp(8), dp(2))
-            layoutParams = FrameLayout.LayoutParams(dp(110), dp(22)).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(84), dp(22)).apply {
                 // Opposite the arc opening so it never sits under a button.
-                val ox = (-kotlin.math.cos(base) * dp(52)).toInt()
-                val oy = (-kotlin.math.sin(base) * dp(52)).toInt()
-                leftMargin = (size / 2 - dp(55) + ox).coerceIn(dp(2), size - dp(112))
+                val ox = (-kotlin.math.cos(base) * dp(72)).toInt()
+                val oy = (-kotlin.math.sin(base) * dp(72)).toInt()
+                leftMargin = (size / 2 - dp(42) + ox).coerceIn(dp(2), size - dp(86))
                 topMargin = (size / 2 - dp(11) + oy).coerceIn(dp(2), size - dp(24))
             }
         }
