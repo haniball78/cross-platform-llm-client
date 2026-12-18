@@ -7,7 +7,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -22,13 +28,10 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import android.content.res.ColorStateList
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 
 /**
@@ -202,7 +205,7 @@ class BubbleService : Service() {
         if ((next == Mode.FAN || next == Mode.INPUT) && mode != Mode.FAN && mode != Mode.INPUT) {
             preFanX = p.x; preFanY = p.y
             // Expand around the gem so it stays under the finger.
-            val shift = dp(FAN_SIZE / 2 - 23)
+            val shift = dp(FAN_SIZE / 2 - 26)
             p.x -= shift; p.y -= shift
         }
         mode = next
@@ -250,24 +253,81 @@ class BubbleService : Service() {
         }
     }
 
-    private fun gemBackground(): GradientDrawable = GradientDrawable(
-        GradientDrawable.Orientation.TL_BR,
-        if (agentWorking || serverRunning)
-            intArrayOf(0xFF3FA37A.toInt(), 0xFF1D5C43.toInt())
-        else
-            intArrayOf(0xFF2E7D5B.toInt(), 0xFF14402E.toInt())
-    ).apply {
-        shape = GradientDrawable.OVAL
-        setStroke(dp(2), 0xE6FFFFFF.toInt())
+    /** Hexagonal gem matching the MindLoca logo: pointy-top hex,
+     *  faceted gradient, white core, progress ring + pulse while working. */
+    private inner class HexGemView : View(this@BubbleService) {
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; color = 0xE6FFFFFF.toInt()
+        }
+        private val facet = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val core = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
+            color = 0xFFBFE8D4.toInt()
+        }
+        private var phase = 0f
+        private var animator: android.animation.ValueAnimator? = null
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (agentWorking || serverRunning) startPulse()
+        }
+        override fun onDetachedFromWindow() { animator?.cancel(); super.onDetachedFromWindow() }
+        private fun startPulse() {
+            animator?.cancel()
+            animator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 1400; repeatCount = android.animation.ValueAnimator.INFINITE
+                addUpdateListener { phase = it.animatedValue as Float; invalidate() }
+                start()
+            }
+        }
+        private fun hexPath(cx: Float, cy: Float, r: Float): Path {
+            val path = Path()
+            for (i in 0..5) {
+                val a = Math.toRadians(-90.0 + i * 60.0)
+                val x = cx + r * kotlin.math.cos(a).toFloat()
+                val y = cy + r * kotlin.math.sin(a).toFloat()
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            path.close(); return path
+        }
+        override fun onDraw(canvas: Canvas) {
+            val cx = width / 2f; val cy = height / 2f
+            val pulse = if (animator?.isRunning == true)
+                1f + 0.035f * kotlin.math.sin(phase * 2 * Math.PI).toFloat() else 1f
+            val r = (minOf(width, height) / 2f - dp(4)) * pulse
+            // soft shadow hex
+            facet.color = 0x401D5C43
+            canvas.drawPath(hexPath(cx, cy + dp(2), r), facet)
+            fill.shader = LinearGradient(cx - r, cy - r, cx + r, cy + r,
+                intArrayOf(0xFF4FB98A.toInt(), 0xFF3FA37A.toInt(), 0xFF1D5C43.toInt(), 0xFF123E2C.toInt()),
+                floatArrayOf(0f, 0.35f, 0.75f, 1f), Shader.TileMode.CLAMP)
+            val hex = hexPath(cx, cy, r)
+            canvas.drawPath(hex, fill)
+            // facets: light top-left triangle, dark bottom-right
+            facet.color = 0x33FFFFFF
+            canvas.drawPath(Path().apply {
+                moveTo(cx, cy - r); lineTo(cx - r * 0.87f, cy - r / 2); lineTo(cx, cy); close()
+            }, facet)
+            facet.color = 0x26000000
+            canvas.drawPath(Path().apply {
+                moveTo(cx, cy + r); lineTo(cx + r * 0.87f, cy + r / 2); lineTo(cx, cy); close()
+            }, facet)
+            stroke.strokeWidth = dp(2).toFloat()
+            canvas.drawPath(hex, stroke)
+            canvas.drawPath(hexPath(cx, cy, r * 0.4f), core)
+            if (agentWorking || serverRunning) {
+                ring.strokeWidth = dp(3).toFloat()
+                val rr = r + dp(2)
+                canvas.drawArc(RectF(cx - rr, cy - rr, cx + rr, cy + rr),
+                    -90f + phase * 360f, 100f, false, ring)
+            }
+        }
     }
 
-    private fun gemView(): TextView = TextView(this).apply {
-        text = "◆"
-        setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-        gravity = Gravity.CENTER
-        background = gemBackground()
-        layoutParams = FrameLayout.LayoutParams(dp(46), dp(46))
+    private fun gemView(): View = HexGemView().apply {
+        layoutParams = FrameLayout.LayoutParams(dp(52), dp(52))
         setOnTouchListener(BubbleTouchListener())
         contentDescription = "MindLoca agent"
     }
@@ -287,10 +347,8 @@ class BubbleService : Service() {
             setPadding(dp(8), dp(6), dp(12), dp(6))
             setOnTouchListener(BubbleTouchListener())
         }
-        pill.addView(ProgressBar(this).apply {
-            isIndeterminate = true
-            indeterminateTintList = ColorStateList.valueOf(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+        pill.addView(HexGemView().apply {
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
         })
         val step = TextView(this).apply {
             text = stepText()
@@ -323,26 +381,26 @@ class BubbleService : Service() {
             gemCy < screenH / 3 -> Math.PI / 2  // fan down
             else -> -Math.PI / 2                // fan up
         }
-        data class Act(val glyph: String, val label: String, val run: () -> Unit)
+        data class Act(val icon: Icon, val label: String, val run: () -> Unit)
         val acts = listOf(
-            Act("\u270E", labels["command"] ?: "Command") { setMode(Mode.INPUT) },
-            Act("\uD83C\uDFA4", labels["voice"] ?: "Voice") {
+            Act(Icon.PENCIL, labels["command"] ?: "Command") { setMode(Mode.INPUT) },
+            Act(Icon.MIC, labels["voice"] ?: "Voice") {
                 onVoice?.invoke(); openApp(); shrink()
             },
-            Act("\u2699", labels["openApp"] ?: "Open MindLoca") { openApp(); shrink() },
-            Act("\u25A0", labels["stop"] ?: "Stop agent") {
+            Act(Icon.GEAR, labels["openApp"] ?: "Open MindLoca") { openApp(); shrink() },
+            Act(Icon.STOP, labels["stop"] ?: "Stop agent") {
                 onStop?.invoke(); agentWorking = false
                 agentStatus = labels["idle"] ?: "Ready"; setMode(Mode.IDLE)
             },
-            Act("\u2715", labels["dismiss"] ?: "Hide") { stopSelf() }
+            Act(Icon.CLOSE, labels["dismiss"] ?: "Hide") { stopSelf() }
         )
-        val radius = dp(70).toDouble()
-        val btn = dp(44)
+        val radius = dp(78).toDouble()
+        val btn = dp(48)
         acts.forEachIndexed { i, act ->
-            val angle = base + Math.toRadians(-72.0 + i * 36.0)
+            val angle = base + Math.toRadians(-80.0 + i * 40.0)
             val cx = size / 2 + (radius * kotlin.math.cos(angle)).toInt()
             val cy = size / 2 + (radius * kotlin.math.sin(angle)).toInt()
-            val b = glassButton(act.glyph, act.label, act.run)
+            val b = glassButton(act.icon, act.label, act.run)
             b.layoutParams = FrameLayout.LayoutParams(btn, btn).apply {
                 leftMargin = cx - btn / 2; topMargin = cy - btn / 2
             }
@@ -361,8 +419,8 @@ class BubbleService : Service() {
         val gem = gemView().apply {
             setOnTouchListener(null)
             setOnClickListener { shrink() }
-            layoutParams = FrameLayout.LayoutParams(dp(46), dp(46)).apply {
-                leftMargin = size / 2 - dp(23); topMargin = size / 2 - dp(23)
+            layoutParams = FrameLayout.LayoutParams(dp(52), dp(52)).apply {
+                leftMargin = size / 2 - dp(26); topMargin = size / 2 - dp(26)
             }
         }
         fan.addView(gem)
@@ -375,8 +433,12 @@ class BubbleService : Service() {
             ellipsize = android.text.TextUtils.TruncateAt.END
             background = glassBackground(dp(999).toFloat())
             setPadding(dp(8), dp(2), dp(8), dp(2))
-            layoutParams = FrameLayout.LayoutParams(dp(110), dp(20)).apply {
-                leftMargin = size / 2 - dp(55); topMargin = size / 2 + dp(26)
+            layoutParams = FrameLayout.LayoutParams(dp(110), dp(22)).apply {
+                // Opposite the arc opening so it never sits under a button.
+                val ox = (-kotlin.math.cos(base) * dp(52)).toInt()
+                val oy = (-kotlin.math.sin(base) * dp(52)).toInt()
+                leftMargin = (size / 2 - dp(55) + ox).coerceIn(dp(2), size - dp(112))
+                topMargin = (size / 2 - dp(11) + oy).coerceIn(dp(2), size - dp(24))
             }
         }
         statusView = status
@@ -394,16 +456,78 @@ class BubbleService : Service() {
             setStroke(dp(1), 0x801D5C43.toInt())
         }
 
-    private fun glassButton(glyph: String, label: String, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = glyph
-            setTextColor(0xFF1D5C43.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            gravity = Gravity.CENTER
+    private enum class Icon { PENCIL, MIC, GEAR, STOP, CLOSE, SEND }
+
+    /** Clean vector-drawn icon on glass — no emoji glyphs. */
+    private inner class IconView(private val icon: Icon, private val tint: Int) :
+        View(this@BubbleService) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = tint; style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tint }
+        override fun onDraw(canvas: Canvas) {
+            val u = minOf(width, height) / 24f
+            paint.strokeWidth = 1.9f * u
+            fun x(v: Float) = width / 2f + (v - 12f) * u
+            fun y(v: Float) = height / 2f + (v - 12f) * u
+            when (icon) {
+                Icon.PENCIL -> {
+                    canvas.drawPath(Path().apply {
+                        moveTo(x(4f), y(20f)); lineTo(x(5.2f), y(15.8f))
+                        lineTo(x(16.5f), y(4.5f)); lineTo(x(19.5f), y(7.5f))
+                        lineTo(x(8.2f), y(18.8f)); close()
+                    }, paint)
+                    canvas.drawLine(x(14.5f), y(6.5f), x(17.5f), y(9.5f), paint)
+                }
+                Icon.MIC -> {
+                    canvas.drawRoundRect(RectF(x(9f), y(3f), x(15f), y(14f)),
+                        3f * u, 3f * u, paint)
+                    canvas.drawArc(RectF(x(5.5f), y(8f), x(18.5f), y(18f)),
+                        0f, 180f, false, paint)
+                    canvas.drawLine(x(12f), y(18f), x(12f), y(21f), paint)
+                    canvas.drawLine(x(8.5f), y(21f), x(15.5f), y(21f), paint)
+                }
+                Icon.GEAR -> {
+                    for (i in 0..7) {
+                        val a = Math.toRadians(i * 45.0)
+                        canvas.drawLine(
+                            x(12f) + 5.2f * u * kotlin.math.cos(a).toFloat(),
+                            y(12f) + 5.2f * u * kotlin.math.sin(a).toFloat(),
+                            x(12f) + 8f * u * kotlin.math.cos(a).toFloat(),
+                            y(12f) + 8f * u * kotlin.math.sin(a).toFloat(), paint)
+                    }
+                    canvas.drawCircle(x(12f), y(12f), 5.4f * u, paint)
+                    canvas.drawCircle(x(12f), y(12f), 2f * u, fillPaint)
+                }
+                Icon.STOP -> canvas.drawRoundRect(
+                    RectF(x(6.5f), y(6.5f), x(17.5f), y(17.5f)), 2f * u, 2f * u, fillPaint)
+                Icon.CLOSE -> {
+                    canvas.drawLine(x(6f), y(6f), x(18f), y(18f), paint)
+                    canvas.drawLine(x(18f), y(6f), x(6f), y(18f), paint)
+                }
+                Icon.SEND -> {
+                    canvas.drawPath(Path().apply {
+                        moveTo(x(4f), y(12f)); lineTo(x(20f), y(4f)); lineTo(x(13f), y(20f))
+                        lineTo(x(10.5f), y(14f)); close()
+                    }, paint)
+                    canvas.drawLine(x(10.5f), y(14f), x(20f), y(4f), paint)
+                }
+            }
+        }
+    }
+
+    private fun glassButton(icon: Icon, label: String, onClick: () -> Unit): FrameLayout =
+        FrameLayout(this).apply {
             background = glassBackground(dp(999).toFloat())
             elevation = dp(6).toFloat()
             contentDescription = label
+            addView(IconView(icon, 0xFF1D5C43.toInt()).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
+            })
             setOnClickListener { onClick() }
+            // Long-press names the action in the status pill.
+            setOnLongClickListener { statusView?.text = label; true }
         }
 
     /** Compact command input only — the one thing needing a field. */
@@ -434,7 +558,7 @@ class BubbleService : Service() {
         }
         commandField = field
         bar.addView(field)
-        bar.addView(glassButton("\u27A4", labels["send"] ?: "Send") {
+        bar.addView(glassButton(Icon.SEND, labels["send"] ?: "Send") {
             val text = field.text.toString().trim()
             if (text.isNotEmpty()) {
                 onCommand?.invoke(text)
@@ -444,15 +568,14 @@ class BubbleService : Service() {
                 setMode(Mode.WORKING)
             }
         }.apply {
-            setTextColor(Color.WHITE)
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF3FA37A.toInt(), 0xFF1D5C43.toInt())
-            ).apply { shape = GradientDrawable.OVAL }
+                intArrayOf(0xFFDFF2E7.toInt(), 0xFFBFE8D4.toInt())
+            ).apply { shape = GradientDrawable.OVAL; setStroke(dp(1), 0xFF1D5C43.toInt()) }
             layoutParams = FrameLayout.LayoutParams(dp(46), dp(46))
                 .apply { setMargins(dp(8), 0, 0, 0) }
         })
-        bar.addView(glassButton("\u2715", labels["dismiss"] ?: "Hide") { shrink() }.apply {
+        bar.addView(glassButton(Icon.CLOSE, labels["dismiss"] ?: "Hide") { shrink() }.apply {
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
                 .apply { setMargins(dp(6), 0, 0, 0) }
         })
@@ -591,7 +714,7 @@ class BubbleService : Service() {
         private const val NOTIFICATION_ID = 101
         private const val LONG_PRESS_MS = 600L
         private const val DRAG_PX = 15
-        private const val FAN_SIZE = 190
+        private const val FAN_SIZE = 216
 
         const val ACTION_STOP = "com.orailnoor.privatelm.STOP_BUBBLE"
 
