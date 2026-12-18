@@ -1967,6 +1967,21 @@ class SettingsView extends GetView<SettingsController> {
         },
       ),
       AppRow(
+        icon: Icons.mic_none_rounded,
+        title: 'bubble_voice'.loc,
+        subtitle: overlay.voiceListening.value
+            ? 'Listening now — say a command, or «hey loca»'
+            : 'Bubble on: 160s direct voice commands, then '
+                '«hey loca» / «هي لوكا» wakes it. On-device only, '
+                'never recorded or uploaded',
+        trailing: Switch(
+          value: overlay.voiceWakeEnabled.value,
+          onChanged: (on) => overlay.setVoiceWakeEnabled(on),
+        ),
+        onTap: () =>
+            overlay.setVoiceWakeEnabled(!overlay.voiceWakeEnabled.value),
+      ),
+      AppRow(
         icon: Icons.accessibility_new_rounded,
         title: 'ui_accessibility_2'.loc,
         subtitle: overlay.accessibilityBound.value

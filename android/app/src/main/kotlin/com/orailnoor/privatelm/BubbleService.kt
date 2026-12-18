@@ -187,7 +187,7 @@ class BubbleService : Service() {
             if (root == null) return@post
             if (mode != Mode.FAN && mode != Mode.INPUT) {
                 val next = if (agentWorking) Mode.WORKING else Mode.IDLE
-                if (next != mode) {
+                if (next != mode || listening) {
                     mode = next
                     render(animate = true)
                 } else {
@@ -271,7 +271,7 @@ class BubbleService : Service() {
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
-            if (agentWorking || serverRunning) startPulse()
+            if (agentWorking || serverRunning || listening) startPulse()
         }
         override fun onDetachedFromWindow() { animator?.cancel(); super.onDetachedFromWindow() }
         private fun startPulse() {
@@ -317,7 +317,14 @@ class BubbleService : Service() {
             stroke.strokeWidth = dp(2).toFloat()
             canvas.drawPath(hex, stroke)
             canvas.drawPath(hexPath(cx, cy, r * 0.4f), core)
-            if (agentWorking || serverRunning) {
+            if (listening) {
+                // Visible mic indicator: green dot, top-right of gem.
+                facet.color = Color.WHITE
+                canvas.drawCircle(cx + r * 0.78f, cy - r * 0.78f, dp(6).toFloat(), facet)
+                facet.color = 0xFF2ECC71.toInt()
+                canvas.drawCircle(cx + r * 0.78f, cy - r * 0.78f, dp(4).toFloat(), facet)
+            }
+            if (agentWorking || serverRunning || listening) {
                 ring.strokeWidth = dp(3).toFloat()
                 val rr = r + dp(2)
                 canvas.drawArc(RectF(cx - rr, cy - rr, cx + rr, cy + rr),
@@ -589,8 +596,11 @@ class BubbleService : Service() {
     private fun stepText(): String =
         agentStatus.ifBlank { labels["working"] ?: "Working…" }
 
-    private fun statusText(): String =
-        if (agentWorking) stepText() else labels["idle"] ?: "Ready"
+    private fun statusText(): String = when {
+        agentWorking -> stepText()
+        listening -> labels["listening"] ?: "Listening\u2026"
+        else -> labels["idle"] ?: "Ready"
+    }
 
     // ── Geometry / drag ───────────────────────────────────────────
 
@@ -736,6 +746,10 @@ class BubbleService : Service() {
 
         @Volatile
         var agentWorking: Boolean = false
+
+        /** Voice wake mode is listening (mic live). Set from Dart. */
+        @Volatile
+        var listening: Boolean = false
 
         /** Localized panel labels. Set from Dart. */
         @Volatile

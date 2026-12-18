@@ -1,0 +1,31 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:privatelm/services/voice_wake.dart';
+
+void main() {
+  final t0 = DateTime(2026, 12, 18, 18, 31);
+
+  test('active window 160s direct commands', () {
+    final m = VoiceWakeMachine()..start(t0);
+    expect(m.phase, VoiceWakePhase.active);
+    expect(m.onUtterance('افتح الساعة', t0), 'افتح الساعة');
+    expect(m.onUtterance('hey loca open clock', t0), 'open clock');
+    expect(m.tick(t0.add(const Duration(seconds: 159))), isFalse);
+  });
+
+  test('after 160s idle wake-only, hey loca reopens', () {
+    final m = VoiceWakeMachine()..start(t0);
+    final later = t0.add(const Duration(seconds: 161));
+    expect(m.tick(later), isTrue);
+    expect(m.phase, VoiceWakePhase.wakeOnly);
+    expect(m.onUtterance('افتح الساعة', later), isNull);
+    expect(m.onUtterance('هي لوكا افتح الساعة', later), 'افتح الساعة');
+    expect(m.phase, VoiceWakePhase.active);
+  });
+
+  test('wake variants and non-wake local', () {
+    expect(VoiceWakeMachine.stripWakePhrase('Hey Loca, stop'), 'stop');
+    expect(VoiceWakeMachine.stripWakePhrase('هي لوكا'), '');
+    expect(VoiceWakeMachine.stripWakePhrase('local models'), isNull);
+    expect(VoiceWakeMachine.stripWakePhrase('hello'), isNull);
+  });
+}

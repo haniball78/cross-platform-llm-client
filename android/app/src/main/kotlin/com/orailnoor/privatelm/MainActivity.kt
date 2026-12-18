@@ -317,6 +317,12 @@ class MainActivity : FlutterActivity() {
                     BubbleService.instance?.refreshFromStatics()
                     result.success(null)
                 }
+                "setListening" -> {
+                    BubbleService.listening =
+                        call.argument<Boolean>("listening") ?: false
+                    BubbleService.instance?.refreshFromStatics()
+                    result.success(null)
+                }
                 "setServerRunning" -> {
                     BubbleService.serverRunning =
                         call.argument<Boolean>("running") ?: false

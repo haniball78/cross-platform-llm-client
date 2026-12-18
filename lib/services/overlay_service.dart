@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 
 import '../controllers/server_controller.dart';
 import '../core/l10n.dart';
+import 'hive_service.dart';
 
 /// Draw-over-apps bubble and the system permission shortcuts behind it.
 ///
@@ -29,6 +30,7 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
     // actually happens. refreshStatus() right after opening Settings
     // runs too early and still reads "not granted".
     WidgetsBinding.instance.addObserver(this);
+    loadVoiceWake();
     // Panel actions from the native bubble (same process, routed
     // through MainActivity): a typed command, a voice request, or
     // stop/takeover. ChatController consumes these observables.
@@ -83,6 +85,36 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
   /// listener never misses one.
   final stopRequests = 0.obs;
   final voiceRequests = 0.obs;
+
+  /// Voice wake mode: bubble on -> 160 s direct voice commands,
+  /// then wake-phrase-only («hey loca»). Persisted, default ON when
+  /// the bubble is enabled (user order 2026-12-18).
+  final voiceWakeEnabled = true.obs;
+  final voiceListening = false.obs;
+
+  void loadVoiceWake() {
+    if (Get.isRegistered<HiveService>()) {
+      voiceWakeEnabled.value = Get.find<HiveService>()
+              .getSetting<bool>('voice_wake_enabled', defaultValue: true) ??
+          true;
+    }
+  }
+
+  Future<void> setVoiceWakeEnabled(bool on) async {
+    voiceWakeEnabled.value = on;
+    if (Get.isRegistered<HiveService>()) {
+      Get.find<HiveService>().setSetting('voice_wake_enabled', on);
+    }
+    if (!on) await setListening(false);
+  }
+
+  /// Visible listening state on the gem (mic indicator + pulse).
+  Future<void> setListening(bool listening) async {
+    voiceListening.value = listening;
+    try {
+      await _channel.invokeMethod('setListening', {'listening': listening});
+    } catch (_) {}
+  }
 
   /// MindLoca's accessibility service is switched on in system
   /// Settings (the user's one manual enable).
@@ -164,6 +196,7 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
         'dismiss': 'bubble_dismiss'.loc,
         'idle': 'bubble_idle'.loc,
         'working': 'bubble_working'.loc,
+        'listening': L10n.code.value == 'ar' ? 'عم اسمعك…' : 'Listening…',
       };
 
   /// Agent status for the bubble. While working, the bubble is

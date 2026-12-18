@@ -24,6 +24,7 @@ import '../models/space.dart';
 import '../services/phone_bot_safety.dart';
 import '../services/phone_routine.dart';
 import '../services/voice_service.dart';
+import '../services/voice_wake.dart';
 import '../ffi/sd_ffi_bindings.dart';
 import '../services/hive_service.dart';
 import '../services/inference_service.dart';
@@ -318,6 +319,104 @@ class ChatController extends GetxController {
     consume(overlay.pendingCommand.value);
     ever(overlay.stopRequests, (_) => stopGenerating(force: true));
     ever(overlay.voiceRequests, (_) => unawaited(toggleListening()));
+    // Voice wake mode: bubble on + toggle on -> 160 s direct
+    // commands, then «hey loca» wake-only. On-device STT only.
+    ever(overlay.isBubbleRunning, (_) => _syncVoiceWake());
+    ever(overlay.voiceWakeEnabled, (_) => _syncVoiceWake());
+    _syncVoiceWake();
+  }
+
+  final _wakeMachine = VoiceWakeMachine();
+  bool _wakeLoopRunning = false;
+  Timer? _wakeTick;
+
+  void _syncVoiceWake() {
+    if (!Get.isRegistered<OverlayService>()) return;
+    final overlay = Get.find<OverlayService>();
+    final want = overlay.isBubbleRunning.value && overlay.voiceWakeEnabled.value;
+    if (want && _wakeMachine.phase == VoiceWakePhase.off) {
+      _wakeMachine.start(DateTime.now());
+      _wakeTick?.cancel();
+      _wakeTick = Timer.periodic(const Duration(seconds: 5), (_) {
+        if (_wakeMachine.tick(DateTime.now())) {
+          overlay.agentStatus.value = '«hey loca»';
+        }
+      });
+      unawaited(_wakeListenLoop());
+    } else if (!want && _wakeMachine.phase != VoiceWakePhase.off) {
+      _wakeMachine.stop();
+      _wakeTick?.cancel();
+      unawaited(_speech.stop());
+      unawaited(overlay.setListening(false));
+    }
+  }
+
+  Future<void> _wakeListenLoop() async {
+    if (_wakeLoopRunning) return;
+    _wakeLoopRunning = true;
+    final overlay = Get.find<OverlayService>();
+    try {
+      if (!sttAvailable.value) {
+        sttAvailable.value = await _speech.initialize(
+          onError: (_) {},
+          onStatus: (_) {},
+        );
+      }
+      var localeId = 'en_US';
+      try {
+        final locales = await _speech.locales();
+        localeId = VoiceHelpers.pickSttLocale(
+            locales.map((l) => l.localeId).toList());
+      } catch (_) {}
+      while (_wakeMachine.listening && sttAvailable.value) {
+        await overlay.setListening(true);
+        final done = Completer<void>();
+        var gotFinal = false;
+        try {
+          await _speech.listen(
+            onResult: (result) {
+              if (!result.finalResult) return;
+              gotFinal = true;
+              final command = _wakeMachine.onUtterance(
+                  result.recognizedWords, DateTime.now());
+              if (command != null && command.isNotEmpty) {
+                textController.text = command;
+                inputText.value = command;
+                _speakNextReply = true;
+                unawaited(sendMessage());
+              }
+              if (!done.isCompleted) done.complete();
+            },
+            listenFor: const Duration(seconds: 55),
+            pauseFor: const Duration(seconds: 3),
+            localeId: localeId,
+            listenOptions: stt.SpeechListenOptions(
+              onDevice: true, // never record/upload audio
+              listenMode: stt.ListenMode.dictation,
+              partialResults: false,
+            ),
+          );
+        } catch (_) {
+          break;
+        }
+        // Session ends on final result, error, or timeout; then
+        // restart while the mode stays on (active or wake-only).
+        await done.future.timeout(const Duration(seconds: 60),
+            onTimeout: () {});
+        try {
+          await _speech.stop();
+        } catch (_) {}
+        if (!gotFinal) {
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+        }
+      }
+    } catch (_) {
+      // Honest limit: on-device STT unavailable on this device.
+      overlay.agentStatus.value = 'Voice unavailable on-device';
+    } finally {
+      _wakeLoopRunning = false;
+      await overlay.setListening(false);
+    }
   }
 
   Future<void> _initSpeech() async {
