@@ -291,95 +291,100 @@ class ChatView extends GetView<ChatController> {
         );
       }),
       actions: [
-        // Phase 0: the Agent Inspector is hidden by default; this small
-        // button opens it. The chat itself is unchanged.
+        // Primary only: new chat + one overflow. Everything else
+        // (search, export, files, agent activity, context) lives in
+        // the labelled overflow sheet — two taps, nothing deleted,
+        // and the title/model line finally gets room to breathe.
         Obx(() {
           if (controller.messages.isEmpty) return const SizedBox.shrink();
           return IconButton(
-            tooltip: 'ui_agent_activity'.loc,
-            icon: Icon(Icons.smart_toy_outlined,
-                size: 20, color: AppTokens.of(context).text),
-            onPressed: () => showAgentInspector(context),
-          );
+              tooltip: 'ui_new_chat'.loc,
+              icon: Icon(Icons.edit_square,
+                  size: 21, color: AppTokens.of(context).text),
+              onPressed: () {
+                Haptics.selectionClick();
+                controller.createNewChat();
+              });
         }),
-        // The Files button shows whenever the chat exists, even with
-        // zero messages: a new empty chat has files to show as soon
-        // as the agent shares one, and the sheet's own empty state
-        // ('No files in this chat yet…') already handles the
-        // zero-file case. No Obx: the button reads no observable
-        // (an Obx with nothing to observe throws in GetX).
         IconButton(
-          tooltip: 'ui_files'.loc,
-          icon: Icon(Icons.folder_outlined,
-              size: 20, color: AppTokens.of(context).text),
-          onPressed: () => _showFilesSheet(context),
+          tooltip: arEn('المزيد', 'More'),
+          icon: Icon(Icons.more_vert_rounded,
+              size: 22, color: AppTokens.of(context).text),
+          onPressed: () => _showChatOverflow(context),
         ),
-        Obx(() {
-          if (controller.messages.isEmpty) return const SizedBox.shrink();
-          final usage = _contextUsage();
-          if (usage == null) return const SizedBox.shrink();
-          final warn = usage.pct >= 0.75;
-          return IconButton(
-            tooltip: 'Context ${(usage.pct * 100).round()}% used',
-            onPressed: () => _showModelSheet(context),
-            icon: SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(
-                value: usage.pct < 0.02 ? 0.02 : usage.pct,
-                strokeWidth: 2.4,
-                strokeCap: StrokeCap.round,
-                backgroundColor: _sep(context),
-                color: warn
-                    ? const Color(0xFFC77400)
-                    : Theme.of(context).hintColor,
-              ),
-            ),
-          );
-        }),
-        Obx(() {
-          if (controller.messages.isEmpty) return const SizedBox.shrink();
-          return IconButton(
-            tooltip: arEn('ابحث في المحادثة', 'Search in conversation'),
-            icon: Icon(
-                controller.chatSearchOpen.value
-                    ? Icons.search_off_rounded
-                    : Icons.search_rounded,
-                size: 20,
-                color: AppTokens.of(context).text),
-            onPressed: () {
+        const SizedBox(width: 4),
+      ],
+    );
+  }
+
+  /// Secondary chat actions, grouped with labels: search, export,
+  /// files, agent activity and context/model. Same handlers as the
+  /// old crowded icon row — moved, never deleted.
+  void _showChatOverflow(BuildContext context) {
+    final hasMessages = controller.messages.isNotEmpty;
+    final usage = hasMessages ? _contextUsage() : null;
+    showAppSheet<void>(
+      context,
+      title: arEn('خيارات المحادثة', 'Conversation options'),
+      builder: (ctx) => AppGroup(dividerIndent: 68, children: [
+        if (hasMessages)
+          AppRow(
+            icon: controller.chatSearchOpen.value
+                ? Icons.search_off_rounded
+                : Icons.search_rounded,
+            title: arEn('ابحث في المحادثة', 'Search in conversation'),
+            chevron: true,
+            onTap: () {
+              Navigator.pop(ctx);
               if (controller.chatSearchOpen.value) {
                 controller.closeChatSearch();
               } else {
                 controller.chatSearchOpen.value = true;
               }
             },
-          );
-        }),
-        Obx(() {
-          if (controller.messages.isEmpty) return const SizedBox.shrink();
-          return IconButton(
-            tooltip: arEn('تصدير المحادثة', 'Export conversation'),
-            icon: Icon(Icons.ios_share_rounded,
-                size: 20, color: AppTokens.of(context).text),
-            onPressed: () => _showExportSheet(context),
-          );
-        }),
-        Obx(() {
-          // Already on a blank chat — a "new chat" button would only create
-          // empty sessions.
-          if (controller.messages.isEmpty) return const SizedBox(width: 8);
-          return IconButton(
-              tooltip: 'ui_new_chat'.loc,
-              icon: Icon(Icons.edit_square,
-                  size: 20, color: AppTokens.of(context).text),
-              onPressed: () {
-                Haptics.selectionClick();
-                controller.createNewChat();
-              });
-        }),
-        const SizedBox(width: 4),
-      ],
+          ),
+        if (hasMessages)
+          AppRow(
+            icon: Icons.ios_share_rounded,
+            title: arEn('تصدير المحادثة', 'Export conversation'),
+            chevron: true,
+            onTap: () {
+              Navigator.pop(ctx);
+              _showExportSheet(context);
+            },
+          ),
+        AppRow(
+          icon: Icons.folder_outlined,
+          title: 'ui_files'.loc,
+          chevron: true,
+          onTap: () {
+            Navigator.pop(ctx);
+            _showFilesSheet(context);
+          },
+        ),
+        if (hasMessages)
+          AppRow(
+            icon: Icons.smart_toy_outlined,
+            title: 'ui_agent_activity'.loc,
+            chevron: true,
+            onTap: () {
+              Navigator.pop(ctx);
+              showAgentInspector(context);
+            },
+          ),
+        if (usage != null)
+          AppRow(
+            icon: Icons.data_usage_rounded,
+            title: arEn('السياق والموديل', 'Context and model'),
+            subtitle:
+                '${(usage.pct * 100).round()}% ${arEn('مستعمل', 'used')}',
+            chevron: true,
+            onTap: () {
+              Navigator.pop(ctx);
+              _showModelSheet(context);
+            },
+          ),
+      ]),
     );
   }
 

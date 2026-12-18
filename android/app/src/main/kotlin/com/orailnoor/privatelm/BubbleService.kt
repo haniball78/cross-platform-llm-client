@@ -21,6 +21,8 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.content.res.ColorStateList
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
@@ -217,20 +219,27 @@ class BubbleService : Service() {
             Mode.WORKING -> view.addView(workingPill())
             Mode.PANEL -> view.addView(panelView())
         }
+        view.elevation = dp(10).toFloat()
         if (animate) {
-            view.alpha = 0.4f
-            view.scaleX = 0.85f
-            view.scaleY = 0.85f
+            view.alpha = 0.3f
+            view.scaleX = 0.8f
+            view.scaleY = 0.8f
+            view.pivotX = if ((params?.x ?: 0) > displaySize().first / 2) view.width.toFloat() else 0f
             view.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                .setDuration(180).start()
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .setDuration(220).start()
         }
     }
 
-    private fun gemBackground(): GradientDrawable = GradientDrawable().apply {
+    private fun gemBackground(): GradientDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        if (agentWorking || serverRunning)
+            intArrayOf(0xFF3FA37A.toInt(), 0xFF1D5C43.toInt())
+        else
+            intArrayOf(0xFF2E7D5B.toInt(), 0xFF14402E.toInt())
+    ).apply {
         shape = GradientDrawable.OVAL
-        // Brand deep green, brighter while the server/agent works.
-        setColor(if (agentWorking || serverRunning) 0xFF2E9E6B.toInt() else 0xFF1D5C43.toInt())
-        setStroke(dp(2), Color.WHITE)
+        setStroke(dp(2), 0xE6FFFFFF.toInt())
     }
 
     private fun gemView(): TextView = TextView(this).apply {
@@ -239,7 +248,7 @@ class BubbleService : Service() {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
         gravity = Gravity.CENTER
         background = gemBackground()
-        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
         setOnTouchListener(BubbleTouchListener())
         contentDescription = "MindLoca agent"
     }
@@ -248,17 +257,20 @@ class BubbleService : Service() {
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(0xF23FA37A.toInt(), 0xF21D5C43.toInt())
+            ).apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(22).toFloat()
-                setColor(0xE61D5C43.toInt())
-                setStroke(dp(1), Color.WHITE)
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1), 0x99FFFFFF.toInt())
             }
             setPadding(dp(8), dp(6), dp(12), dp(6))
             setOnTouchListener(BubbleTouchListener())
         }
         pill.addView(ProgressBar(this).apply {
             isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
         })
         val step = TextView(this).apply {
@@ -280,12 +292,12 @@ class BubbleService : Service() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(24).toFloat()
                 setColor(0xF7FFFFFF.toInt())
                 setStroke(dp(1), 0xFF1D5C43.toInt())
             }
-            setPadding(dp(14), dp(10), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(dp(264), LinearLayout.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(16), dp(12), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(minOf(dp(296), (displaySize().first - dp(24)).coerceAtLeast(dp(220))), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         // Header: gem + status + shrink.
         val header = LinearLayout(this).apply {
@@ -316,7 +328,13 @@ class BubbleService : Service() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             maxLines = 2
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(0xFFF4F1EA.toInt())
+                setStroke(dp(1), 0xFFD8DED9.toInt())
+            }
+            setPadding(dp(12), dp(9), dp(12), dp(9))
         }
         commandField = field
         panel.addView(field)
@@ -367,19 +385,18 @@ class BubbleService : Service() {
         isAllCaps = false
         minWidth = 0
         minimumWidth = 0
-        setPadding(dp(10), dp(4), dp(10), dp(4))
+        minHeight = dp(40)
+        setPadding(dp(12), dp(6), dp(12), dp(6))
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { setMargins(dp(2), dp(4), dp(2), 0) }
-        if (primary) {
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(999).toFloat()
-                setColor(0xFF1D5C43.toInt())
-            }
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(999).toFloat()
+            setColor(if (primary) 0xFF1D5C43.toInt() else 0xFFEAF2ED.toInt())
         }
+        if (primary) setTextColor(Color.WHITE) else setTextColor(0xFF1D5C43.toInt())
         setOnClickListener { onClick() }
     }
 
@@ -423,6 +440,26 @@ class BubbleService : Service() {
         p.y = p.y.coerceIn(0, (h - bh).coerceAtLeast(0))
     }
 
+    /** Glide to the nearest screen edge after a drag, one-hand friendly. */
+    private fun snapToEdge() {
+        val p = params ?: return
+        val (w, _) = displaySize()
+        val bw = root?.width?.takeIf { it > 0 } ?: dp(46)
+        val targetX = if (p.x + bw / 2 < w / 2) dp(8) else (w - bw - dp(8)).coerceAtLeast(dp(8))
+        val startX = p.x
+        val animator = android.animation.ValueAnimator.ofInt(startX, targetX)
+        animator.duration = 200
+        animator.interpolator = DecelerateInterpolator(1.8f)
+        animator.addUpdateListener {
+            p.x = it.animatedValue as Int
+            root?.let { r -> windowManager?.updateViewLayout(r, p) }
+        }
+        animator.addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) = savePosition()
+        })
+        animator.start()
+    }
+
     private fun savePosition() {
         val p = params ?: return
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -456,6 +493,7 @@ class BubbleService : Service() {
                     startY = params?.y ?: 0
                     downTime = System.currentTimeMillis()
                     moved = false
+                    v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start()
                     val stop = Runnable { stopSelf() }
                     longPressRunnable = stop
                     handler.postDelayed(stop, LONG_PRESS_MS)
@@ -477,7 +515,9 @@ class BubbleService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     longPressRunnable?.let { handler.removeCallbacks(it) }
                     longPressRunnable = null
-                    savePosition()
+                    v.animate().scaleX(1f).scaleY(1f)
+                        .setInterpolator(DecelerateInterpolator()).setDuration(140).start()
+                    if (moved) snapToEdge() else savePosition()
                     val held = System.currentTimeMillis() - downTime
                     if (!moved && held < LONG_PRESS_MS) setMode(Mode.PANEL)
                 }
