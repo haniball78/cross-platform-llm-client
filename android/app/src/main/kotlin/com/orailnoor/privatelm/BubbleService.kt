@@ -336,8 +336,8 @@ class BubbleService : Service() {
             },
             Act("\u2715", labels["dismiss"] ?: "Hide") { stopSelf() }
         )
-        val radius = dp(76).toDouble()
-        val btn = dp(54)
+        val radius = dp(70).toDouble()
+        val btn = dp(44)
         acts.forEachIndexed { i, act ->
             val angle = base + Math.toRadians(-72.0 + i * 36.0)
             val cx = size / 2 + (radius * kotlin.math.cos(angle)).toInt()
@@ -398,7 +398,7 @@ class BubbleService : Service() {
         TextView(this).apply {
             text = glyph
             setTextColor(0xFF1D5C43.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             gravity = Gravity.CENTER
             background = glassBackground(dp(999).toFloat())
             elevation = dp(6).toFloat()
@@ -591,7 +591,7 @@ class BubbleService : Service() {
         private const val NOTIFICATION_ID = 101
         private const val LONG_PRESS_MS = 600L
         private const val DRAG_PX = 15
-        private const val FAN_SIZE = 210
+        private const val FAN_SIZE = 190
 
         const val ACTION_STOP = "com.orailnoor.privatelm.STOP_BUBBLE"
 
