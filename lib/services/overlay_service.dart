@@ -156,6 +156,7 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
   /// current language (all 10 via l10n).
   Map<String, String> bubbleLabels() => {
         'commandHint': 'bubble_new_command'.loc,
+        'command': 'bubble_new_command'.loc,
         'send': 'bubble_send'.loc,
         'voice': 'bubble_voice'.loc,
         'stop': 'bubble_stop_agent'.loc,

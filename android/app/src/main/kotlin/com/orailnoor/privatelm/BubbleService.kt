@@ -26,6 +26,7 @@ import android.content.res.ColorStateList
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -45,15 +46,16 @@ import android.widget.TextView
  */
 class BubbleService : Service() {
 
-    private enum class Mode { IDLE, WORKING, PANEL }
+    private enum class Mode { IDLE, WORKING, FAN, INPUT }
 
     private var windowManager: WindowManager? = null
-    private var root: LinearLayout? = null
+    private var root: FrameLayout? = null
     private var params: WindowManager.LayoutParams? = null
     private val handler = Handler(Looper.getMainLooper())
     private var longPressRunnable: Runnable? = null
     private var mode: Mode = Mode.IDLE
-    private var prePanelX: Int? = null
+    private var preFanX: Int? = null
+    private var preFanY: Int? = null
 
     // Views rebuilt per mode (cheap, tiny trees).
     private var statusView: TextView? = null
@@ -141,9 +143,12 @@ class BubbleService : Service() {
     private fun showBubble() {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
-        val view = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+        val view = FrameLayout(this).apply {
+            setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_OUTSIDE &&
+                    (mode == Mode.FAN || mode == Mode.INPUT)) shrink()
+                false
+            }
         }
         root = view
         val layoutParams = WindowManager.LayoutParams(
@@ -177,7 +182,7 @@ class BubbleService : Service() {
     fun refreshFromStatics() {
         handler.post {
             if (root == null) return@post
-            if (mode != Mode.PANEL) {
+            if (mode != Mode.FAN && mode != Mode.INPUT) {
                 val next = if (agentWorking) Mode.WORKING else Mode.IDLE
                 if (next != mode) {
                     mode = next
@@ -193,21 +198,31 @@ class BubbleService : Service() {
 
     private fun setMode(next: Mode) {
         if (mode == next) return
-        if (next == Mode.PANEL) prePanelX = params?.x
+        val p = params ?: return
+        if ((next == Mode.FAN || next == Mode.INPUT) && mode != Mode.FAN && mode != Mode.INPUT) {
+            preFanX = p.x; preFanY = p.y
+            // Expand around the gem so it stays under the finger.
+            val shift = dp(FAN_SIZE / 2 - 23)
+            p.x -= shift; p.y -= shift
+        }
         mode = next
-        // The panel needs focus for its text field/keyboard; the
-        // dot/pill must never steal touches or focus from the app
-        // underneath beyond its own tiny bounds.
-        params?.flags = if (next == Mode.PANEL) {
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-        } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        p.flags = when (next) {
+            Mode.INPUT -> WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+            Mode.FAN -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+            else -> WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
         render(animate = true)
-        root?.let { windowManager?.updateViewLayout(it, params) }
-        if (next != Mode.PANEL) prePanelX?.let { params?.x = it; prePanelX = null }
         clampParams()
-        root?.let { windowManager?.updateViewLayout(it, params) }
+        root?.let { windowManager?.updateViewLayout(it, p) }
+        if (next != Mode.FAN && next != Mode.INPUT) {
+            preFanX?.let { p.x = it }; preFanY?.let { p.y = it }
+            preFanX = null; preFanY = null
+            clampParams()
+            root?.let { windowManager?.updateViewLayout(it, p) }
+        }
     }
 
     /** Rebuilds the tiny view tree for [mode] with a soft
@@ -220,7 +235,8 @@ class BubbleService : Service() {
         when (mode) {
             Mode.IDLE -> view.addView(gemView())
             Mode.WORKING -> view.addView(workingPill())
-            Mode.PANEL -> view.addView(panelView())
+            Mode.FAN -> view.addView(fanView())
+            Mode.INPUT -> view.addView(inputView())
         }
         view.elevation = dp(10).toFloat()
         if (animate) {
@@ -251,7 +267,7 @@ class BubbleService : Service() {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
         gravity = Gravity.CENTER
         background = gemBackground()
-        layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+        layoutParams = FrameLayout.LayoutParams(dp(46), dp(46))
         setOnTouchListener(BubbleTouchListener())
         contentDescription = "MindLoca agent"
     }
@@ -290,118 +306,158 @@ class BubbleService : Service() {
         return pill
     }
 
-    private fun panelView(): LinearLayout {
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(24).toFloat()
-                setColor(0xF7FFFFFF.toInt())
-                setStroke(dp(1), 0xFF1D5C43.toInt())
+    /** Radial fan: translucent glass buttons arc around the gem,
+     *  flipping toward screen centre near edges. No full panel. */
+    private fun fanView(): FrameLayout {
+        val size = dp(FAN_SIZE)
+        val fan = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(size, size)
+        }
+        val (screenW, screenH) = displaySize()
+        val gemCx = (params?.x ?: 0) + size / 2
+        val gemCy = (params?.y ?: 0) + size / 2
+        // Arc opens toward the roomier side; vertical bias away from edges.
+        val base = when {
+            gemCx < screenW / 3 -> 0.0          // fan right
+            gemCx > screenW * 2 / 3 -> Math.PI  // fan left
+            gemCy < screenH / 3 -> Math.PI / 2  // fan down
+            else -> -Math.PI / 2                // fan up
+        }
+        data class Act(val glyph: String, val label: String, val run: () -> Unit)
+        val acts = listOf(
+            Act("\u270E", labels["command"] ?: "Command") { setMode(Mode.INPUT) },
+            Act("\uD83C\uDFA4", labels["voice"] ?: "Voice") {
+                onVoice?.invoke(); openApp(); shrink()
+            },
+            Act("\u2699", labels["openApp"] ?: "Open MindLoca") { openApp(); shrink() },
+            Act("\u25A0", labels["stop"] ?: "Stop agent") {
+                onStop?.invoke(); agentWorking = false
+                agentStatus = labels["idle"] ?: "Ready"; setMode(Mode.IDLE)
+            },
+            Act("\u2715", labels["dismiss"] ?: "Hide") { stopSelf() }
+        )
+        val radius = dp(76).toDouble()
+        val btn = dp(54)
+        acts.forEachIndexed { i, act ->
+            val angle = base + Math.toRadians(-72.0 + i * 36.0)
+            val cx = size / 2 + (radius * kotlin.math.cos(angle)).toInt()
+            val cy = size / 2 + (radius * kotlin.math.sin(angle)).toInt()
+            val b = glassButton(act.glyph, act.label, act.run)
+            b.layoutParams = FrameLayout.LayoutParams(btn, btn).apply {
+                leftMargin = cx - btn / 2; topMargin = cy - btn / 2
             }
-            setPadding(dp(16), dp(12), dp(16), dp(14))
-            layoutParams = LinearLayout.LayoutParams(minOf(dp(296), (displaySize().first - dp(24)).coerceAtLeast(dp(220))), LinearLayout.LayoutParams.WRAP_CONTENT)
+            fan.addView(b)
+            // Staggered pop from the gem outward.
+            b.alpha = 0f; b.scaleX = 0.4f; b.scaleY = 0.4f
+            b.translationX = (size / 2 - cx).toFloat()
+            b.translationY = (size / 2 - cy).toFloat()
+            b.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .translationX(0f).translationY(0f)
+                .setStartDelay(i * 45L)
+                .setInterpolator(android.view.animation.OvershootInterpolator(1.4f))
+                .setDuration(260).start()
         }
-        // Header: gem + status + shrink.
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // Centre gem collapses the fan; status as tiny caption under it.
+        val gem = gemView().apply {
+            setOnTouchListener(null)
+            setOnClickListener { shrink() }
+            layoutParams = FrameLayout.LayoutParams(dp(46), dp(46)).apply {
+                leftMargin = size / 2 - dp(23); topMargin = size / 2 - dp(23)
+            }
         }
-        header.addView(TextView(this).apply {
-            text = "◆"
-            setTextColor(0xFF1D5C43.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        })
+        fan.addView(gem)
         val status = TextView(this).apply {
             text = statusText()
-            setTextColor(0xFF1A1F1C.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            maxLines = 2
+            setTextColor(0xFF1D5C43.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            gravity = Gravity.CENTER
+            maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setPadding(dp(8), 0, dp(4), 0)
+            background = glassBackground(dp(999).toFloat())
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            layoutParams = FrameLayout.LayoutParams(dp(110), dp(20)).apply {
+                leftMargin = size / 2 - dp(55); topMargin = size / 2 + dp(26)
+            }
         }
         statusView = status
-        header.addView(status)
-        header.addView(smallButton("✕") { shrink() })
-        panel.addView(header)
+        fan.addView(status)
+        return fan
+    }
 
+    private fun glassBackground(radius: Float): GradientDrawable =
+        GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(0xD9FFFFFF.toInt(), 0xA6EAF2ED.toInt())
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+            setStroke(dp(1), 0x801D5C43.toInt())
+        }
+
+    private fun glassButton(glyph: String, label: String, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = glyph
+            setTextColor(0xFF1D5C43.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            gravity = Gravity.CENTER
+            background = glassBackground(dp(999).toFloat())
+            elevation = dp(6).toFloat()
+            contentDescription = label
+            setOnClickListener { onClick() }
+        }
+
+    /** Compact command input only — the one thing needing a field. */
+    private fun inputView(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = glassBackground(dp(26).toFloat())
+            setPadding(dp(10), dp(8), dp(8), dp(8))
+            layoutParams = FrameLayout.LayoutParams(
+                minOf(dp(280), (displaySize().first - dp(24)).coerceAtLeast(dp(220))),
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.CENTER }
+        }
         val field = EditText(this).apply {
-            hint = labels["commandHint"] ?: "New command…"
+            hint = labels["commandHint"] ?: "New command\u2026"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             maxLines = 2
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(14).toFloat()
-                setColor(0xFFF4F1EA.toInt())
+                cornerRadius = dp(16).toFloat()
+                setColor(0xB3F4F1EA.toInt())
                 setStroke(dp(1), 0xFFD8DED9.toInt())
             }
             setPadding(dp(12), dp(9), dp(12), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         commandField = field
-        panel.addView(field)
-
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row1.addView(smallButton(labels["send"] ?: "Send", primary = true) {
+        bar.addView(field)
+        bar.addView(glassButton("\u27A4", labels["send"] ?: "Send") {
             val text = field.text.toString().trim()
             if (text.isNotEmpty()) {
                 onCommand?.invoke(text)
                 field.text.clear()
                 agentWorking = true
-                agentStatus = labels["working"] ?: "Working…"
+                agentStatus = labels["working"] ?: "Working\u2026"
                 setMode(Mode.WORKING)
             }
+        }.apply {
+            setTextColor(Color.WHITE)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF3FA37A.toInt(), 0xFF1D5C43.toInt())
+            ).apply { shape = GradientDrawable.OVAL }
+            layoutParams = FrameLayout.LayoutParams(dp(46), dp(46))
+                .apply { setMargins(dp(8), 0, 0, 0) }
         })
-        row1.addView(smallButton(labels["voice"] ?: "Voice") {
-            // Voice needs the app in front for the mic/STT session:
-            // open MindLoca and start listening there.
-            onVoice?.invoke()
-            openApp()
-            shrink()
+        bar.addView(glassButton("\u2715", labels["dismiss"] ?: "Hide") { shrink() }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                .apply { setMargins(dp(6), 0, 0, 0) }
         })
-        panel.addView(row1)
-
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row2.addView(smallButton(labels["stop"] ?: "Stop agent") {
-            onStop?.invoke()
-            agentWorking = false
-            agentStatus = labels["idle"] ?: "Ready"
-            setMode(Mode.IDLE)
-        })
-        row2.addView(smallButton(labels["openApp"] ?: "Open MindLoca") {
-            openApp()
-            shrink()
-        })
-        row2.addView(smallButton(labels["dismiss"] ?: "Hide") { stopSelf() })
-        panel.addView(row2)
-        return panel
-    }
-
-    private fun smallButton(
-        text: String,
-        primary: Boolean = false,
-        onClick: () -> Unit
-    ): Button = Button(this).apply {
-        this.text = text
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        isAllCaps = false
-        minWidth = 0
-        minimumWidth = 0
-        minHeight = dp(40)
-        setPadding(dp(12), dp(6), dp(12), dp(6))
-        minimumHeight = 0
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            dp(42)
-        ).apply { setMargins(dp(2), dp(4), dp(2), 0) }
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(999).toFloat()
-            setColor(if (primary) 0xFF1D5C43.toInt() else 0xFFEAF2ED.toInt())
-        }
-        if (primary) setTextColor(Color.WHITE) else setTextColor(0xFF1D5C43.toInt())
-        setOnClickListener { onClick() }
+        field.requestFocus()
+        return bar
     }
 
     private fun shrink() =
@@ -523,7 +579,7 @@ class BubbleService : Service() {
                         .setInterpolator(DecelerateInterpolator()).setDuration(140).start()
                     if (moved) snapToEdge() else savePosition()
                     val held = System.currentTimeMillis() - downTime
-                    if (!moved && held < LONG_PRESS_MS) setMode(Mode.PANEL)
+                    if (!moved && held < LONG_PRESS_MS) setMode(Mode.FAN)
                 }
             }
             return true
@@ -535,6 +591,7 @@ class BubbleService : Service() {
         private const val NOTIFICATION_ID = 101
         private const val LONG_PRESS_MS = 600L
         private const val DRAG_PX = 15
+        private const val FAN_SIZE = 210
 
         const val ACTION_STOP = "com.orailnoor.privatelm.STOP_BUBBLE"
 
