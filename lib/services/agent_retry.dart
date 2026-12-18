@@ -127,3 +127,46 @@ String? honestFailureNote(Iterable<String> failedTools) {
       '${failed.join(', ')}. Report this honestly — do not claim '
       'those parts succeeded.';
 }
+
+/// Clickable labels from a native-browser read result
+/// (`Clickable (browserClick by exact text): A | B | C`), capped.
+List<String> clickableLabelsFromRead(String readResult) {
+  for (final line in readResult.split('\n')) {
+    const marker = 'Clickable (browserClick by exact text):';
+    final at = line.indexOf(marker);
+    if (at < 0) continue;
+    return line
+        .substring(at + marker.length)
+        .split('|')
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .take(12)
+        .toList();
+  }
+  return const [];
+}
+
+/// True when the user's task (or open plan step) asks to click /
+/// tap / open a link — the case where a text reply after a page
+/// read must earn the browserClick reminder instead of ending.
+bool wantsBrowserClick(String text) {
+  final lower = text.toLowerCase();
+  return lower.contains('click') ||
+      lower.contains('tap ') ||
+      lower.contains('open the link') ||
+      lower.contains('follow the link') ||
+      text.contains('اضغط') ||
+      text.contains('انقر') ||
+      text.contains('افتح الرابط') ||
+      text.contains('اكبس');
+}
+
+/// The one deterministic retry prompt when the model emitted no
+/// tool call after reading a page it was asked to click: name the
+/// tool, forbid the screenshot detour, list exact labels.
+String browserClickRetryPrompt(List<String> labels) =>
+    'You already read the page but emitted no tool call. Click '
+    'now with browserClick using the exact text of one clickable '
+    'item${labels.isEmpty ? '' : ': ${labels.join(' | ')}'}. '
+    'Do not ask for a screenshot — browserClick is how you click '
+    'a page. Emit only the tool call.';

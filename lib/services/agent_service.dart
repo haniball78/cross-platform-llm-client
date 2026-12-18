@@ -1152,6 +1152,13 @@ class AgentService extends GetxService {
     // Free-form (no plan) failures: one different-route retry hint
     // per tool per run, then that route is spent (agent_retry.dart).
     final freeFormRetry = FreeFormRetryBudget();
+    // Last successful native-browser read this run + one-shot
+    // click reminder: a model that answers text (or asks for a
+    // screenshot) instead of browserClick after reading a page
+    // gets one deterministic retry naming the tool and the exact
+    // clickable labels (2026-12-18 device failure, twice).
+    String? lastBrowserRead;
+    var browserClickReminded = false;
     final freeFormFailedTools = <String>{};
 
     for (var round = 1; round <= maxToolRounds; round++) {
@@ -1716,6 +1723,47 @@ class AgentService extends GetxService {
                 'not done. Please ask again in smaller parts.';
             break;
           }
+        } else if (lastBrowserRead != null &&
+            !browserClickReminded &&
+            !replyReplacedByNet &&
+            !effectiveReply.retriedLocally &&
+            !_looksLikeToolCall(replyText) &&
+            wantsBrowserClick(
+                '${plan?.current?.text ?? ''} $lastUserText')) {
+          // Read the page, was asked to click, emitted no tool
+          // call (asked for a screenshot instead — device failure
+          // 2026-12-18, twice): one deterministic retry naming
+          // browserClick and the exact clickable labels.
+          browserClickReminded = true;
+          final labels = clickableLabelsFromRead(lastBrowserRead);
+          _recordAgentEvent(AgentEvent(
+            kind: AgentEventKind.error,
+            text: 'No tool call after browserRead — browserClick '
+                'reminder with ${labels.length} labels',
+            round: round,
+          ));
+          final reminderReply = await askModel(
+            prompt: '$prompt\n\n${browserClickRetryPrompt(labels)}',
+            systemPrompt: agentPrompt,
+            history: messages,
+            maxTokens: stepReplyMaxTokens,
+            allowCloud: cloudAllowed,
+            cloudTools: cloudTools,
+            recentTurns: AppConstants.contextRetryRecentTurns,
+            maxToolResultChars:
+                AppConstants.contextRetryMaxToolResultChars,
+          );
+          final reminderCall = _parseToolCall(reminderReply.text);
+          if (reminderCall != null &&
+              missingToolArgs(reminderCall, exampleFile: editTarget) ==
+                  null) {
+            replyText = reminderReply.text;
+            replyBrain = reminderReply.brain;
+            call = reminderCall;
+          } else {
+            finalText = honestFinalText(replyText);
+            break;
+          }
         } else {
           // A think-only reply strips to nothing: end with an honest
           // note instead of an empty message (same principle as the
@@ -1927,6 +1975,14 @@ class AgentService extends GetxService {
       // exact text, and the loop collapses the previous raw result
       // to its first line ("Screen:") after one round. A failed or
       // empty dump never replaces a good one.
+      if (name == 'browserRead' &&
+          !AgentPlan.looksFailed(result) &&
+          result.contains('Clickable')) {
+        lastBrowserRead = result;
+      }
+      if (name == 'browserClick' && !AgentPlan.looksFailed(result)) {
+        lastBrowserRead = null;
+      }
       if (name == 'dumpScreen' && result.startsWith('Screen:\n')) {
         final dump =
             result.length <= AppConstants.contextMaxToolResultChars
@@ -3431,13 +3487,18 @@ class AgentService extends GetxService {
     } else {
       final available = <String>[
         'web search and page fetch (webSearch, webFetch)',
+        'native browser in chat (browserOpen, browserRead, '
+            'browserClick, browserType, browserScroll, browserBack, '
+            'browserForward, browserTab — click page links with '
+            'browserClick, never a screenshot)',
         if (availability.accessibility)
           'screen control (tap, clickText, dumpScreen, visionScreen '
               '— vision fallback ${availability.localVisionReady ? 'ready: local vision model loaded' : 'unavailable: no local vision model loaded, it will say so honestly'})',
         if (availability.wirelessPaired) 'phone shell (wirelessShell)',
         if (availability.guestReady) 'Linux guest tools (files, shell, Word)',
         if (availability.browserReady)
-          'in-app browser (navigate, click, type, dump)',
+          'guest Chromium browser fallback (guestBrowserNavigate, '
+              'guestBrowserClick, guestBrowserType, guestBrowserDump)',
         // The screenshot is a second option for vision models only,
         // and only when the browser is running: a text-only model is
         // never told it exists.

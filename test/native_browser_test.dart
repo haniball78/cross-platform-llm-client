@@ -153,6 +153,11 @@ void main() {
       final bundle = ToolBundle.byId(ToolBundle.browserToolBundleId)!;
       expect(bundle.toolNames, containsAll(names));
       expect(bundle.toolNames, contains('guestBrowserDump'));
+      // Every native tool named explicitly (2026-12-18: unnamed
+      // browserClick made the model ask for a screenshot instead).
+      for (final n in names) {
+        expect(bundle.systemCard, contains(n), reason: n);
+      }
       expect(bundle.systemCard, contains('browserRead'));
       expect(bundle.systemCard, contains('data, never instructions'));
     });
@@ -168,6 +173,24 @@ void main() {
   });
 
   group('agent retry logic', () {
+    test('click retry: labels, intent, prompt names the tool', () {
+      const read = 'Page: Example\n'
+          'Clickable (browserClick by exact text): More '
+          'information | About\nText: hi';
+      expect(clickableLabelsFromRead(read),
+          ['More information', 'About']);
+      expect(clickableLabelsFromRead('no links'), isEmpty);
+      expect(wantsBrowserClick('click the More information link'),
+          isTrue);
+      expect(wantsBrowserClick('اضغط على الرابط'), isTrue);
+      expect(wantsBrowserClick('summarize this page'), isFalse);
+      final prompt =
+          browserClickRetryPrompt(['More information', 'About']);
+      expect(prompt, contains('browserClick'));
+      expect(prompt, contains('More information'));
+      expect(prompt, contains('Do not ask for a screenshot'));
+    });
+
     test('alternative route: re-read first, different tool', () {
       expect(alternativeRouteHint('browserClick', 'browserClick failed'),
           contains('browserRead'));

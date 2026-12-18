@@ -230,7 +230,15 @@ class BrowserMiniView extends StatelessWidget {
                   value: service.progress.value / 100,
                   minHeight: 2,
                 ),
-              const SizedBox(height: 180, child: BrowserPane()),
+              // Keyboard open: shrink the live page so mini view +
+              // composer + keyboard fit without the 47px overflow
+              // seen on device (2026-12-18).
+              SizedBox(
+                height: MediaQuery.viewInsetsOf(context).bottom > 0
+                    ? 96
+                    : 180,
+                child: const BrowserPane(),
+              ),
             ]),
           ),
         ),
