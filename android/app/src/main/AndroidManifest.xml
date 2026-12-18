@@ -83,6 +83,14 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- Declared control session: persistent tap-to-stop
+             notification while the agent acts. Transparency only. -->
+        <service
+            android:name=".ControlSessionService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Floating bubble, kept alive as a foreground service. -->
         <service
             android:name=".BubbleService"

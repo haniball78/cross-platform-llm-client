@@ -11,6 +11,15 @@ import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.animation.ValueAnimator
+import android.view.animation.DecelerateInterpolator
 import android.os.Build
 import android.os.Bundle
 import android.provider.AlarmClock
@@ -37,8 +46,34 @@ import java.util.concurrent.Executors
 class PrivateLmAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // No passive automation: the service only acts on explicit agent
-        // requests routed through MainActivity.
+        // No passive automation. Window changes only bump the
+        // generation stamp (Joyride staleness discipline): an act
+        // based on a read from an older generation is skipped.
+        if (event == null) return
+        if (event.packageName?.toString() == packageName) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            generation.incrementAndGet()
+            lastWindowClass = event.className?.toString()
+            clearCursor()
+        }
+    }
+
+    /** Current window generation + foreground package/class. */
+    fun screenState(): Map<String, Any?> = mapOf(
+        "generation" to generation.get(),
+        "package" to foregroundPackage(),
+        "className" to lastWindowClass,
+    )
+
+    /** Forbidden windows: permission grants, installers, lock. */
+    fun inForbiddenWindow(): Boolean {
+        val pkg = foregroundPackage()?.lowercase().orEmpty()
+        val cls = lastWindowClass?.lowercase().orEmpty()
+        if (pkg in FORBIDDEN_PACKAGES) return true
+        if ("grantpermissions" in cls || "packageinstaller" in cls ||
+            "keyguard" in cls) return true
+        return false
     }
 
     override fun onInterrupt() {
@@ -52,6 +87,7 @@ class PrivateLmAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        clearCursor()
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -60,6 +96,7 @@ class PrivateLmAccessibilityService : AccessibilityService() {
 
     /** Tap at [xDp],[yDp] in dp. Returns false when the gesture is refused. */
     fun tap(xDp: Float, yDp: Float): Boolean {
+        if (inForbiddenWindow()) return false
         val (x, y) = clampPoint(xDp, yDp)
         val path = Path().apply { moveTo(x, y) }
         return dispatch(path, TAP_MS)
@@ -97,6 +134,7 @@ class PrivateLmAccessibilityService : AccessibilityService() {
      * contains [text], walking up to the nearest clickable ancestor.
      */
     fun clickText(text: String): Boolean {
+        if (inForbiddenWindow()) return false
         val root = bestRoot() ?: return false
         val node = findText(root, text) ?: return false
         var target: AccessibilityNodeInfo? = node
@@ -118,13 +156,23 @@ class PrivateLmAccessibilityService : AccessibilityService() {
      * False when no editable node holds input focus: the agent must
      * click the field first, never type blind.
      */
-    fun typeText(text: String): Boolean {
-        if (text.isEmpty()) return false
-        val root = bestRoot() ?: return false
+    fun typeText(text: String): Boolean = typeTextGuarded(text) == "ok"
+
+    /**
+     * Editor brakes: password fields refused entirely, Enter/Tab
+     * neutralised (never submit), one commitText batch append.
+     * Returns ok / password / no_field / forbidden / failed.
+     */
+    fun typeTextGuarded(rawText: String): String {
+        if (inForbiddenWindow()) return "forbidden"
+        val text = rawText.replace(Regex("[\r\n\t]"), " ")
+        if (text.isBlank()) return "failed"
+        val root = bestRoot() ?: return "no_field"
         val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?.takeIf { it.isEditable }
             ?: findFocusedEditable(root)
-            ?: return false
+            ?: return "no_field"
+        if (node.isPassword) return "password"
         val existing = node.text?.toString().orEmpty()
         val args = Bundle().apply {
             putCharSequence(
@@ -133,13 +181,17 @@ class PrivateLmAccessibilityService : AccessibilityService() {
             )
         }
         if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-            return true
+            return "ok"
         }
         // Fallback: put the text on the clipboard and paste at the
         // cursor. This replaces the user's clipboard — the only
         // route left when the field refuses SET_TEXT.
-        return copyText(this, text) &&
-            node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        return if (copyText(this, text) &&
+            node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+            "ok"
+        } else {
+            "failed"
+        }
     }
 
     private fun findFocusedEditable(
@@ -261,9 +313,13 @@ class PrivateLmAccessibilityService : AccessibilityService() {
 
         fun visit(node: AccessibilityNodeInfo?) {
             if (node == null || count >= MAX_DUMP_NODES || out.length > MAX_DUMP_CHARS) return
-            val label = (node.text?.toString()?.trim().orEmpty())
-                .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
-                .ifEmpty { if (node.isEditable) "(editable field)" else "" }
+            val label = if (node.isPassword) {
+                "(password field)"
+            } else {
+                (node.text?.toString()?.trim().orEmpty())
+                    .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
+                    .ifEmpty { if (node.isEditable) "(editable field)" else "" }
+            }
             if (label.isNotEmpty()) {
                 val r = Rect()
                 node.getBoundsInScreen(r)
@@ -279,6 +335,7 @@ class PrivateLmAccessibilityService : AccessibilityService() {
                 if (classShort.isNotEmpty()) out.append(' ').append(classShort)
                 if (node.isEditable) out.append(" editable")
                 if (node.isFocused) out.append(" focused")
+                if (node.isPassword) out.append(" password")
                 out.append('\n')
                 count++
             }
@@ -350,6 +407,125 @@ class PrivateLmAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ── Cursor + ink overlay (Joyride-style, non-touch-stealing) ──
+
+    private var cursorView: CursorInkView? = null
+    private var cursorAnimator: ValueAnimator? = null
+
+    /**
+     * Shows the gem cursor gliding to the tap target with a ring
+     * around the element bounds (dp). TYPE_ACCESSIBILITY_OVERLAY,
+     * NOT_TOUCHABLE: it can never steal the user's touches.
+     * Clears on window change and after the act.
+     */
+    fun showCursor(
+        xDp: Float, yDp: Float,
+        leftDp: Float, topDp: Float, rightDp: Float, bottomDp: Float,
+    ): Boolean {
+        return try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val density = resources.displayMetrics.density
+            var view = cursorView
+            if (view == null) {
+                view = CursorInkView(this)
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT,
+                ).apply { gravity = Gravity.TOP or Gravity.START }
+                wm.addView(view, params)
+                cursorView = view
+            }
+            val tx = xDp * density
+            val ty = yDp * density
+            view.setRing(
+                leftDp * density, topDp * density,
+                rightDp * density, bottomDp * density)
+            val sx = if (view.cursorX < 0f) tx else view.cursorX
+            val sy = if (view.cursorY < 0f) ty else view.cursorY
+            cursorAnimator?.cancel()
+            cursorAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 380L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { a ->
+                    val f = a.animatedValue as Float
+                    view.cursorX = sx + (tx - sx) * f
+                    view.cursorY = sy + (ty - sy) * f
+                    view.invalidate()
+                }
+                start()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "showCursor failed", e)
+            false
+        }
+    }
+
+    fun clearCursor() {
+        try {
+            cursorAnimator?.cancel()
+            val view = cursorView ?: return
+            cursorView = null
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            wm.removeView(view)
+        } catch (_: Exception) {
+            cursorView = null
+        }
+    }
+
+    /** Full-screen ink: ring around target + hexagonal gem cursor. */
+    private class CursorInkView(context: Context) : View(context) {
+        var cursorX = -1f
+        var cursorY = -1f
+        private var ring: Rect? = null
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+            color = Color.parseColor("#3FA37A")
+        }
+        private val gemPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#1D5C43")
+        }
+        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.WHITE
+        }
+
+        fun setRing(l: Float, t: Float, r: Float, b: Float) {
+            ring = Rect(l.toInt(), t.toInt(), r.toInt(), b.toInt())
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            ring?.let {
+                val pad = 10f
+                canvas.drawRoundRect(
+                    it.left - pad, it.top - pad,
+                    it.right + pad, it.bottom + pad,
+                    28f, 28f, ringPaint)
+            }
+            if (cursorX < 0f) return
+            val r = 26f
+            val path = Path()
+            for (i in 0 until 6) {
+                val angle = Math.toRadians(60.0 * i - 90.0)
+                val px = cursorX + (r * Math.cos(angle)).toFloat()
+                val py = cursorY + (r * Math.sin(angle)).toFloat()
+                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+            }
+            path.close()
+            canvas.drawPath(path, gemPaint)
+            canvas.drawCircle(cursorX, cursorY, 8f, corePaint)
+        }
+    }
+
     // ── Helpers ──
 
     private fun dispatch(path: Path, durationMs: Long): Boolean {
@@ -397,6 +573,15 @@ class PrivateLmAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "PrivateLmA11y"
+        private val generation = java.util.concurrent.atomic.AtomicLong(0)
+        @Volatile private var lastWindowClass: String? = null
+        private val FORBIDDEN_PACKAGES = setOf(
+            "com.google.android.permissioncontroller",
+            "com.android.permissioncontroller",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.samsung.android.packageinstaller",
+        )
         private const val TAP_MS = 100L
         private const val MAX_DUMP_NODES = 80
         private const val MAX_DUMP_CHARS = 6000

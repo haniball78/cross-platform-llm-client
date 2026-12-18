@@ -34,6 +34,7 @@ import 'context_builder.dart';
 import 'guest_docx.dart';
 import 'guest_browser_service.dart';
 import 'guest_paths.dart';
+import 'agent_protocol.dart';
 import 'agent_retry.dart';
 import 'guest_tools.dart';
 import 'native_browser_service.dart';
@@ -223,6 +224,14 @@ class AgentService extends GetxService {
   /// coordinates against its dangerous labels, closing the
   /// coordinate bypass of the clickText label gate.
   String _retainedScreenDump = '';
+
+  /// Generation stamp of [_retainedScreenDump]: an act based on a
+  /// read from an older window generation is skipped as stale.
+  ScreenStamp? _retainedStamp;
+
+  /// Declared control session started for this run (persistent
+  /// tap-to-stop notification). Reset at run start/end.
+  bool _controlSessionStarted = false;
 
   /// The chat session of the run in progress, recorded with a
   /// persisted pending destructive call so the restored record names
@@ -822,6 +831,8 @@ class AgentService extends GetxService {
     // Bots slice 4 — a new run forgets the screen the last run
     // acted on: the user may have switched apps since.
     _phoneBotLastSeenPackage = null;
+    _retainedStamp = null;
+    _controlSessionStarted = false;
     // Recorded with a persisted pending destructive call, so the
     // restored record names the conversation it came from.
     _activeRunSessionId = sessionId;
@@ -2451,6 +2462,12 @@ class AgentService extends GetxService {
                 ? 'Stopped: step limit'
                 : 'Done',
         working: false);
+    if (_controlSessionStarted) {
+      _controlSessionStarted = false;
+      try {
+        await _channel.invokeMethod('agentControlSessionStop');
+      } catch (_) {}
+    }
     return ToolLoopResult(
       finalText: finalText,
       toolUses: toolUses,
@@ -4516,6 +4533,8 @@ class AgentService extends GetxService {
     if (PhoneBotSafety.tapTools.contains(name)) {
       final idleRefusal = await _checkPhoneIdle();
       if (idleRefusal != null) return idleRefusal;
+      final protocolRefusal = await _protocolGate(name);
+      if (protocolRefusal != null) return protocolRefusal;
     }
     // Bots slice 4 — ask before destructive: a wirelessShell
     // command that deletes, uninstalls, clears, force-stops,
@@ -4658,8 +4677,12 @@ class AgentService extends GetxService {
                 'first, take the [left,top,right,bottom] bounds of the '
                 'item, and tap their center';
           }
+          await _showCursor(x: x, y: y);
           final ok = await _callBool('agentTap', {'x': x, 'y': y});
-          if (!ok) return 'tap failed';
+          await _clearCursor();
+          if (!ok) {
+            return 'tap failed\n${receipt(ReceiptStatus.failed, 'gesture refused')}';
+          }
           // The screenshot belongs to the screen before the tap:
           // consume it, so the next image-space tap needs a fresh
           // visionScreen. Verification below re-reads the tree.
@@ -4667,7 +4690,8 @@ class AgentService extends GetxService {
           // Verify-after-action: record the screen it landed on
           // (so the next tap this run is allowed there) and report
           // what is actually in front now.
-          return _verifyAfterAction('tapped ($x, $y)');
+          return '${await _verifyAfterAction('tapped ($x, $y)')}\n'
+              '${receipt(ReceiptStatus.succeeded, 'tap ($x, $y)')}';
         case 'swipe':
           final x1 = (call['x1'] as num?)?.toDouble();
           final y1 = (call['y1'] as num?)?.toDouble();
@@ -4690,9 +4714,22 @@ class AgentService extends GetxService {
             return 'clickText failed: text is required — call dumpScreen '
                 'first and use the item\'s exact text';
           }
+          final node = nodeForLabel(_retainedScreenDump, text);
+          if (node != null) {
+            await _showCursor(
+              x: node.centerX.toDouble(),
+              y: node.centerY.toDouble(),
+              node: node,
+            );
+          }
           final ok = await _callBool('agentClickText', {'text': text});
-          if (!ok) return 'nothing matching "$text" found';
-          return _verifyAfterAction('clicked "$text"');
+          await _clearCursor();
+          if (!ok) {
+            return 'nothing matching "$text" found\n'
+                '${receipt(ReceiptStatus.failed, 'no element matching')}';
+          }
+          return '${await _verifyAfterAction('clicked "$text"')}\n'
+              '${receipt(ReceiptStatus.succeeded, 'click "$text"')}';
         case 'back':
           if (!await _callBool('agentBack')) return 'back failed';
           await _notePhoneForeground();
@@ -4718,7 +4755,8 @@ class AgentService extends GetxService {
           if (dump.isEmpty) {
             return 'Screen is empty or the accessibility service cannot read it.';
           }
-          return 'Screen:\n$dump';
+          return 'Screen (generation ${_retainedStamp?.generation}):\n$dump\n'
+              '${receipt(ReceiptStatus.succeeded, 'dumpScreen')}';
         case 'visionScreen':
           return _visionScreen(call, avail);
         case 'openApp':
@@ -4738,13 +4776,27 @@ class AgentService extends GetxService {
         case 'typeText':
           final text = '${call['text'] ?? ''}';
           if (text.isEmpty) return 'typeText failed: text is required';
-          final ok = await _callBool('agentTypeText', {'text': text});
-          if (!ok) {
-            return 'typeText failed: no editable field is focused — '
-                'clickText or tap the field first, then type';
+          if (focusedFieldIsPassword(_retainedScreenDump)) {
+            return receipt(ReceiptStatus.skipped,
+                'password field — typing refused entirely');
           }
-          return _verifyAfterAction(
-              'typed ${text.length} characters (not sent)');
+          final safe = sanitizeTypeText(text);
+          final code =
+              await _callString('agentTypeTextGuarded', {'text': safe.text});
+          if (code == 'password') {
+            return receipt(ReceiptStatus.skipped,
+                'password field — typing refused entirely');
+          }
+          if (code == 'forbidden') {
+            return receipt(ReceiptStatus.skipped, 'forbidden window');
+          }
+          if (code != 'ok') {
+            return 'typeText failed: no editable field is focused — '
+                'clickText or tap the field first, then type\n'
+                '${receipt(ReceiptStatus.failed, code)}';
+          }
+          return '${await _verifyAfterAction('typed ${safe.text.length} characters (not sent${safe.neutralised ? ', Enter/Tab neutralised' : ''})')}\n'
+              '${receipt(ReceiptStatus.succeeded, 'typeText commitText batch')}';
         case 'prepareMessage':
           return _prepareMessage(call);
         case 'scroll':
@@ -7088,7 +7140,10 @@ class AgentService extends GetxService {
     try {
       final dump =
           await _channel.invokeMethod<String>('agentDumpScreen') ?? '';
-      if (dump.isNotEmpty) _retainedScreenDump = dump;
+      if (dump.isNotEmpty) {
+        _retainedScreenDump = dump;
+        _retainedStamp = await _screenState();
+      }
       return dump;
     } on PlatformException catch (e) {
       if (e.code == 'SERVICE_NOT_ENABLED') {
@@ -7120,6 +7175,102 @@ class AgentService extends GetxService {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Native window generation + foreground package/class, or
+  /// null when unreachable (staleness then fails closed for acts
+  /// based on a stamped read).
+  Future<ScreenStamp?> _screenState() async {
+    try {
+      final r = await _channel
+          .invokeMethod<Map<Object?, Object?>>('agentScreenState');
+      if (r == null) return null;
+      return ScreenStamp(
+        (r['generation'] as num?)?.toInt() ?? -1,
+        r['package'] as String?,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _foregroundClass() async {
+    try {
+      final r = await _channel
+          .invokeMethod<Map<Object?, Object?>>('agentScreenState');
+      return r?['className'] as String?;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Joyride-style protocol gate for tap-class acts: declared
+  /// session (tap-to-stop notification), user-stop check,
+  /// forbidden windows, and staleness against the stamped read.
+  /// Returns a skipped receipt, or null when the act may run.
+  Future<String?> _protocolGate(String name) async {
+    if (!_controlSessionStarted) {
+      _controlSessionStarted = true;
+      try {
+        await _channel.invokeMethod('agentControlSessionStart');
+      } catch (_) {}
+    } else {
+      try {
+        final r = await _channel.invokeMethod<Map<Object?, Object?>>(
+            'agentControlSessionState');
+        if (r?['stoppedByUser'] == true) {
+          return receipt(ReceiptStatus.skipped,
+              'user stopped the control session from its notification');
+        }
+      } catch (_) {}
+    }
+    final fg = await _foregroundPackage();
+    if (isForbiddenWindow(
+      packageName: fg?.packageName,
+      className: await _foregroundClass(),
+    )) {
+      return receipt(ReceiptStatus.skipped,
+          'forbidden window (${fg?.packageName}) — permission, '
+          'install and lock screens are the user\'s own finger');
+    }
+    const stampedActs = {'tap', 'clickText', 'typeText'};
+    if (stampedActs.contains(name) && _retainedStamp != null) {
+      final current = await _screenState();
+      if (_retainedStamp!.isStaleAgainst(current)) {
+        return receipt(ReceiptStatus.skipped,
+            'stale screen — the window changed since the last '
+            'dumpScreen (generation ${_retainedStamp!.generation} '
+            '-> ${current?.generation}); call dumpScreen again');
+      }
+    }
+    return null;
+  }
+
+  /// Cursor + ink: gem glides to the target, ring around the
+  /// element, briefly, before the act. Visual only — a failed
+  /// overlay never blocks a legitimate act.
+  Future<void> _showCursor({
+    required double x,
+    required double y,
+    ScreenNode? node,
+  }) async {
+    try {
+      await _channel.invokeMethod('agentShowCursor', {
+        'x': x,
+        'y': y,
+        'left': (node?.left ?? x - 24).toDouble(),
+        'top': (node?.top ?? y - 24).toDouble(),
+        'right': (node?.right ?? x + 24).toDouble(),
+        'bottom': (node?.bottom ?? y + 24).toDouble(),
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+    } catch (_) {}
+  }
+
+  Future<void> _clearCursor() async {
+    try {
+      await _channel.invokeMethod('agentClearCursor');
+    } catch (_) {}
   }
 
   /// The idle gate for a tap-class tool: null when the tap may run,

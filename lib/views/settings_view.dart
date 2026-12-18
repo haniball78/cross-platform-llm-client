@@ -2001,7 +2001,39 @@ class SettingsView extends GetView<SettingsController> {
                     : 'Off',
             style: t.caption.copyWith(fontSize: 14)),
         chevron: true,
-        onTap: () => overlay.openAccessibilitySettings(),
+        onTap: () async {
+          // Transparency disclosure before the system toggle:
+          // why accessibility is needed, what it can/can't do,
+          // and that sessions are declared with tap-to-stop.
+          final go = await showDialog<bool>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: const Text('ليش إمكانية الوصول؟'),
+              content: const Text(
+                'وكيل MindLoca بيحتاج إمكانية الوصول حتى يقرأ عناصر '
+                'الشاشة ويكبسها بطلبك فقط.\n\n'
+                '• ما بيشتغل بالخفاء: كل جلسة تحكم معلنة بإشعار '
+                'دائم، والكبس عليه بيوقفها فوراً.\n'
+                '• الإرسال والدفع والحذف بتوقف لموافقتك دائماً.\n'
+                '• حقول كلمات المرور وشاشات الأذونات والتثبيت '
+                'ممنوعة عليه كلياً.\n'
+                '• شاشتك ما بتغادر هاتفك، والتعطيل بيدك بأي وقت '
+                'من إعدادات النظام.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('إلغاء'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: const Text('فهمت، افتح الإعدادات'),
+                ),
+              ],
+            ),
+          );
+          if (go == true) overlay.openAccessibilitySettings();
+        },
       ),
       AppRow(
         icon: Icons.battery_charging_full_rounded,

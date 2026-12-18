@@ -23,6 +23,7 @@ class ScreenNode {
   final String? className;
   final bool editable;
   final bool focused;
+  final bool password;
 
   const ScreenNode({
     required this.label,
@@ -34,6 +35,7 @@ class ScreenNode {
     this.className,
     this.editable = false,
     this.focused = false,
+    this.password = false,
   });
 
   int get centerX => (left + right) ~/ 2;
@@ -59,7 +61,8 @@ class ScreenSnapshot {
       // A node with no class name puts its first marker where the
       // class would sit; read it as a marker, not a class.
       var className = match.group(7);
-      if (className == 'editable' || className == 'focused') {
+      if (className == 'editable' || className == 'focused' ||
+          className == 'password') {
         markers.add(className!);
         className = null;
       }
@@ -73,6 +76,7 @@ class ScreenSnapshot {
         className: className,
         editable: markers.contains('editable'),
         focused: markers.contains('focused'),
+        password: markers.contains('password'),
       ));
     }
     return nodes;

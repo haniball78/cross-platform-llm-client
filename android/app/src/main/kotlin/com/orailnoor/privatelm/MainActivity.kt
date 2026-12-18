@@ -402,6 +402,23 @@ class MainActivity : FlutterActivity() {
                 ))
                 return@setMethodCallHandler
             }
+            if (call.method == "agentControlSessionStart") {
+                ControlSessionService.start(this)
+                result.success(true)
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentControlSessionStop") {
+                ControlSessionService.stop(this)
+                result.success(true)
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentControlSessionState") {
+                result.success(mapOf(
+                    "active" to ControlSessionService.active,
+                    "stoppedByUser" to ControlSessionService.stoppedByUser,
+                ))
+                return@setMethodCallHandler
+            }
             // Phone-agent actions that never needed accessibility:
             // they run even while the service is unbound, so they sit
             // before the service-null gate below.
@@ -581,6 +598,23 @@ class MainActivity : FlutterActivity() {
                         val text = call.argument<String>("text").orEmpty()
                         result.success(
                             if (text.isEmpty()) false else service.typeText(text))
+                    }
+                    "agentTypeTextGuarded" -> {
+                        val text = call.argument<String>("text").orEmpty()
+                        result.success(service.typeTextGuarded(text))
+                    }
+                    "agentScreenState" -> result.success(service.screenState())
+                    "agentShowCursor" -> {
+                        fun arg(name: String) =
+                            call.argument<Number>(name)?.toFloat() ?: 0f
+                        result.success(service.showCursor(
+                            arg("x"), arg("y"),
+                            arg("left"), arg("top"),
+                            arg("right"), arg("bottom")))
+                    }
+                    "agentClearCursor" -> {
+                        service.clearCursor()
+                        result.success(true)
                     }
                     "agentDumpScreen" -> {
                         // dumpScreen polls up to ~2s for the
