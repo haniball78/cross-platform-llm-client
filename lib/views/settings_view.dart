@@ -69,6 +69,7 @@ enum SettingsMode { settings, agent }
 /// stateless view keeps it across rebuilds; cleared by the field's
 /// clear button.
 final _settingsSearchQuery = ''.obs;
+final _settingsSearchController = TextEditingController();
 
 /// Settings (5 groups) and Agent sections share one implementation:
 /// reorganization moved sections between tabs, nothing was deleted.
@@ -127,10 +128,11 @@ class SettingsView extends GetView<SettingsController> {
           padding: kPagePadding,
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           children: [
-            if (!searching && mode == SettingsMode.settings) ...[
+            if (mode == SettingsMode.settings) ...[
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: TextField(
+                  controller: _settingsSearchController,
                   onChanged: (v) => _settingsSearchQuery.value = v,
                   style: t.body,
                   decoration: appInputDecoration(
@@ -143,8 +145,10 @@ class SettingsView extends GetView<SettingsController> {
                             tooltip: arEn('امسح', 'Clear'),
                             icon: Icon(Icons.close_rounded,
                                 size: 18, color: t.muted),
-                            onPressed: () =>
-                                _settingsSearchQuery.value = '',
+                            onPressed: () {
+                              _settingsSearchController.clear();
+                              _settingsSearchQuery.value = '';
+                            },
                           )
                         : null,
                   ),

@@ -1945,7 +1945,11 @@ class ModelView extends GetView<ModelController> {
 
   _TextAction _sortAction() => _TextAction(
         icon: Icons.swap_vert_rounded,
-        label: controller.sortMode.value.label,
+        label: switch (controller.sortMode.value) {
+          LocalModelSort.size => arEn('حسب الحجم', 'By size'),
+          LocalModelSort.lastUsed => arEn('آخر استخدام', 'Last used'),
+          LocalModelSort.name => arEn('حسب الاسم', 'By name'),
+        },
         onTap: controller.toggleSort,
       );
 
