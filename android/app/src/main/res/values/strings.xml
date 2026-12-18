@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Honest accessibility description shown in system Settings:
+         what it does, when, and what it never does. -->
+    <string name="accessibility_service_label">MindLoca — وكيل الهاتف</string>
+    <string name="accessibility_service_description">يقرأ عناصر الشاشة ويكبسها فقط أثناء جلسة معلنة بدأتها أنت، مع إشعار دائم للإيقاف الفوري. الإرسال والدفع والحذف تحتاج موافقتك دائماً، وحقول كلمات المرور وشاشات الأذونات والتثبيت ممنوعة كلياً. لا يعمل بالخفاء ولا يرسل شاشتك لأي مكان.</string>
+    <string name="shortcut_session_short">جلسة وكيل</string>
+    <string name="shortcut_session_long">بدء جلسة وكيل MindLoca المعلنة</string>
+    <string name="widget_session_description">بدء جلسة وكيل MindLoca المعلنة بكبسة واحدة</string>
+    <string name="tile_session_label">MindLoca — جلسة وكيل</string>
+</resources>

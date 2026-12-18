@@ -118,7 +118,32 @@ class UpdateSheet extends StatelessWidget {
             label: installing ? 'Opening installer…' : 'Download & install',
             icon: Icons.download_rounded,
             busy: installing,
-            onPressed: updates.downloadAndInstall,
+            onPressed: () async {
+              // Arabic disclosure before the install permission
+              // (phase 5): what installs, from where, whose finger.
+              final go = await showDialog<bool>(
+                context: context,
+                builder: (dialogContext) => AlertDialog(
+                  title: const Text('تثبيت التحديث؟'),
+                  content: const Text(
+                    'رح ينزل تحديث MindLoca من GitHub وينفتح مثبّت '
+                    'النظام. إذا طلب النظام إذن «تثبيت تطبيقات غير '
+                    'معروفة» فهو لهالتحديث بس، والتثبيت النهائي بكبستك '
+                    'أنت — الوكيل ممنوع يكبس شاشات التثبيت.'),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialogContext, false),
+                      child: const Text('إلغاء'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(dialogContext, true),
+                      child: const Text('فهمت، نزّل وثبّت'),
+                    ),
+                  ],
+                ),
+              );
+              if (go == true) updates.downloadAndInstall();
+            },
           ),
           SizedBox(height: 10),
           Row(children: [

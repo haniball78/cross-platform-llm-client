@@ -57,6 +57,40 @@ class MainActivity : FlutterActivity() {
     private var pendingModelsDir: String? = null
     private val monitoredInAppDownloads = ConcurrentHashMap.newKeySet<Long>()
 
+    /** Session declared by QS tile / widget / shortcut before the
+     *  Dart handler existed; delivered once the channel is up. */
+    private var pendingSessionSource: String? = null
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleSessionIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleSessionIntent(intent)
+    }
+
+    private fun handleSessionIntent(intent: Intent?) {
+        if (intent?.action != ACTION_START_SESSION) return
+        val source = intent.getStringExtra("source") ?: "shortcut"
+        val channel = overlayChannel
+        if (channel == null) {
+            pendingSessionSource = source
+        } else {
+            mainHandler.post {
+                channel.invokeMethod(
+                    "sessionStartRequest", mapOf("source" to source))
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_START_SESSION =
+            "com.orailnoor.privatelm.START_SESSION"
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         importChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, importChannelName)
@@ -260,6 +294,21 @@ class MainActivity : FlutterActivity() {
         BubbleService.onVoice = {
             mainHandler.post { overlayChannel?.invokeMethod("bubbleVoice", null) }
         }
+        BubbleService.onSessionStop = {
+            mainHandler.post { overlayChannel?.invokeMethod("sessionStop", null) }
+        }
+        BubbleService.onSessionPause = {
+            mainHandler.post {
+                overlayChannel?.invokeMethod("sessionPauseToggle", null)
+            }
+        }
+        pendingSessionSource?.let { source ->
+            pendingSessionSource = null
+            mainHandler.post {
+                overlayChannel?.invokeMethod(
+                    "sessionStartRequest", mapOf("source" to source))
+            }
+        }
         overlayChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "canDrawOverlays" -> result.success(Settings.canDrawOverlays(this))
@@ -288,7 +337,9 @@ class MainActivity : FlutterActivity() {
                         )
                         return@setMethodCallHandler
                     }
+                    BubbleService.overlayWanted = true
                     val intent = Intent(this, BubbleService::class.java)
+                        .setAction(BubbleService.ACTION_SHOW_BUBBLE)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         startForegroundService(intent)
                     } else {
@@ -297,7 +348,15 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "stopBubble" -> {
-                    stopService(Intent(this, BubbleService::class.java))
+                    // Dismiss the overlay only: a live declared
+                    // session keeps its merged notification.
+                    if (BubbleService.instance != null) {
+                        startService(
+                            Intent(this, BubbleService::class.java)
+                                .setAction(BubbleService.ACTION_STOP))
+                    } else {
+                        BubbleService.overlayWanted = false
+                    }
                     result.success(true)
                 }
                 "isBubbleRunning" -> result.success(BubbleService.isRunning)
@@ -326,7 +385,8 @@ class MainActivity : FlutterActivity() {
                 "setServerRunning" -> {
                     BubbleService.serverRunning =
                         call.argument<Boolean>("running") ?: false
-                    if (BubbleService.isRunning) {
+                    if (BubbleService.isRunning &&
+                        BubbleService.instance != null) {
                         // Nudge the service so onStartCommand repaints the
                         // bubble dot now instead of on the next bubble start.
                         startService(Intent(this, BubbleService::class.java))
@@ -399,23 +459,38 @@ class MainActivity : FlutterActivity() {
                 result.success(mapOf(
                     "enabled" to accessibilityEnabledInSettings(),
                     "bound" to (PrivateLmAccessibilityService.instance != null),
+                    "diedAt" to PrivateLmAccessibilityService.diedAtMillis,
                 ))
                 return@setMethodCallHandler
             }
             if (call.method == "agentControlSessionStart") {
-                ControlSessionService.start(this)
+                BubbleService.updateSession(
+                    this, true, "MindLoca يتحكم بالهاتف الآن",
+                    "جلسة معلنة بموافقتك — الإيقاف من هنا فوراً", false)
                 result.success(true)
                 return@setMethodCallHandler
             }
             if (call.method == "agentControlSessionStop") {
-                ControlSessionService.stop(this)
+                BubbleService.updateSession(this, false, "", "", false)
+                result.success(true)
+                return@setMethodCallHandler
+            }
+            if (call.method == "agentControlSessionUpdate") {
+                BubbleService.updateSession(
+                    this,
+                    call.argument<Boolean>("show") == true,
+                    call.argument<String>("label") ?: "",
+                    call.argument<String>("status") ?: "",
+                    call.argument<Boolean>("paused") == true,
+                )
                 result.success(true)
                 return@setMethodCallHandler
             }
             if (call.method == "agentControlSessionState") {
                 result.success(mapOf(
-                    "active" to ControlSessionService.active,
-                    "stoppedByUser" to ControlSessionService.stoppedByUser,
+                    "active" to BubbleService.sessionActive,
+                    "stoppedByUser" to BubbleService.stoppedByUser,
+                    "paused" to BubbleService.sessionPaused,
                 ))
                 return@setMethodCallHandler
             }

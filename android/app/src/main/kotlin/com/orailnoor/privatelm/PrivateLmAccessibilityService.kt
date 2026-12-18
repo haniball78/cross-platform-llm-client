@@ -83,13 +83,66 @@ class PrivateLmAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        diedAtMillis = 0L
         Log.d(TAG, "connected")
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        announceDeath()
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         clearCursor()
+        announceDeath()
         if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    /** Service-death detection + announce (phase 4): Samsung can
+     *  kill the bound service while the setting stays on. Record
+     *  when, and tell the user with a notification instead of
+     *  failing silently on the next act. Only announced when a
+     *  session is live — no noise when nothing was running. */
+    private fun announceDeath() {
+        if (instance !== this) return
+        diedAtMillis = System.currentTimeMillis()
+        Log.w(TAG, "accessibility service died/unbound")
+        if (!BubbleService.sessionActive) return
+        try {
+            val channelId = "mindloca_control_session"
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE)
+                as android.app.NotificationManager
+            manager.createNotificationChannel(
+                android.app.NotificationChannel(
+                    channelId,
+                    "جلسة تحكم MindLoca",
+                    android.app.NotificationManager.IMPORTANCE_DEFAULT,
+                )
+            )
+            val launch = packageManager.getLaunchIntentForPackage(packageName)
+            val pending = launch?.let {
+                android.app.PendingIntent.getActivity(
+                    this, 7, it,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                        android.app.PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+            manager.notify(
+                4712,
+                android.app.Notification.Builder(this, channelId)
+                    .setContentTitle("خدمة إمكانية الوصول توقفت")
+                    .setContentText(
+                        "النظام أوقفها أثناء الجلسة — فعّل MindLoca " +
+                            "من جديد من إعدادات إمكانية الوصول")
+                    .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .apply {
+                        if (pending != null) setContentIntent(pending)
+                    }
+                    .setAutoCancel(true)
+                    .build(),
+            )
+        } catch (_: Exception) {}
     }
 
     // ── Actions, called from MainActivity on the main thread ──
@@ -593,6 +646,12 @@ class PrivateLmAccessibilityService : AccessibilityService() {
         /** The running service, or null when the user has not enabled it. */
         @Volatile
         var instance: PrivateLmAccessibilityService? = null
+            private set
+
+        /** When the bound service last died/was unbound (0 = alive
+         *  or never connected). Dart announces enabled-but-dead. */
+        @Volatile
+        var diedAtMillis: Long = 0L
             private set
 
         // ── Context actions: no accessibility service needed ──

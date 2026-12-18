@@ -28,6 +28,7 @@ import 'services/terminal_service.dart';
 import 'services/cloud_service.dart';
 import 'services/download_service.dart';
 import 'services/overlay_service.dart';
+import 'services/session_controller.dart';
 import 'services/update_service.dart';
 import 'services/device_info_service.dart';
 import 'services/local_image_service.dart';
@@ -109,6 +110,7 @@ void main() {
     Get.put(InferenceService());
     Get.put(CloudService());
     Get.put(DownloadService());
+    Get.put(SessionController(), permanent: true);
     Get.put(OverlayService());
     Get.put(AgentService());
     Get.put(AgentMemoryService());

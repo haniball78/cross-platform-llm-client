@@ -179,6 +179,16 @@ void main() {
               return 'com.whatsapp';
             }
             return null;
+          case 'agentAccessibilityState':
+            return {'enabled': true, 'bound': true};
+          case 'agentScreenState':
+            return {
+              'generation': 1,
+              'package': foreground['package'],
+              'className': 'Main',
+            };
+          case 'agentTypeTextGuarded':
+            return 'ok';
           case 'agentTypeText':
           case 'agentCopyText':
           case 'agentSetAlarm':
@@ -264,7 +274,7 @@ void main() {
         {'tool': 'dumpScreen'},
         availability: ToolAvailability.all(),
       );
-      expect(result, startsWith('Screen:\n'));
+      expect(result, startsWith('Screen (generation'));
       expect(result, contains('WhatsApp'));
     });
 

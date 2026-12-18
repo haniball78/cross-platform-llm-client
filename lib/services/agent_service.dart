@@ -34,7 +34,9 @@ import 'context_builder.dart';
 import 'guest_docx.dart';
 import 'guest_browser_service.dart';
 import 'guest_paths.dart';
+import 'agent_command.dart';
 import 'agent_protocol.dart';
+import 'session_controller.dart';
 import 'agent_retry.dart';
 import 'guest_tools.dart';
 import 'native_browser_service.dart';
@@ -232,6 +234,17 @@ class AgentService extends GetxService {
   /// Declared control session started for this run (persistent
   /// tap-to-stop notification). Reset at run start/end.
   bool _controlSessionStarted = false;
+
+  /// Phase 4 command unit: every tool act is numbered, stamped,
+  /// validated, run through the single serial executor, and logged
+  /// to the recovery trail. Reset per run.
+  CommandSequencer _sequencer = CommandSequencer();
+  CommandExecutor _executor = CommandExecutor();
+  RecoveryLog _recoveryLog = RecoveryLog();
+
+  SessionController? get _session => Get.isRegistered<SessionController>()
+      ? Get.find<SessionController>()
+      : null;
 
   /// The chat session of the run in progress, recorded with a
   /// persisted pending destructive call so the restored record names
@@ -833,6 +846,27 @@ class AgentService extends GetxService {
     _phoneBotLastSeenPackage = null;
     _retainedStamp = null;
     _controlSessionStarted = false;
+    // Phase 4: fresh command unit per run; the previous run's
+    // recovery log is read first — an interrupted dangerous act is
+    // reported, never repeated; read-only leftovers may resume
+    // only if the user asks again.
+    _sequencer = CommandSequencer();
+    _executor = CommandExecutor();
+    _recoveryLog = RecoveryLog();
+    if (Get.isRegistered<HiveService>()) {
+      final prior = RecoveryLog.decode(Get.find<HiveService>()
+          .getSetting<String>('agent_recovery_log'));
+      final plan = prior.resumePlan();
+      if (!plan.isEmpty) {
+        _recordAgentEvent(AgentEvent(
+          kind: AgentEventKind.note,
+          text: 'Recovery: previous run interrupted — '
+              '${plan.neverRepeat.length} act(s) not repeated '
+              '(${plan.neverRepeat.map((e) => e.tool).join(', ')}), '
+              '${plan.resumable.length} read-only resumable',
+        ));
+      }
+    }
     // Recorded with a persisted pending destructive call, so the
     // restored record names the conversation it came from.
     _activeRunSessionId = sessionId;
@@ -2464,10 +2498,13 @@ class AgentService extends GetxService {
         working: false);
     if (_controlSessionStarted) {
       _controlSessionStarted = false;
-      try {
-        await _channel.invokeMethod('agentControlSessionStop');
-      } catch (_) {}
+      if (_session == null) {
+        try {
+          await _channel.invokeMethod('agentControlSessionStop');
+        } catch (_) {}
+      }
     }
+    _session?.endExecuting();
     return ToolLoopResult(
       finalText: finalText,
       toolUses: toolUses,
@@ -4400,21 +4437,89 @@ class AgentService extends GetxService {
     final budget = (name == 'opencodeRun' || name == 'claudeRun')
         ? const Duration(seconds: CliTools.maxTimeoutSeconds + 30)
         : toolExecutionTimeout;
-    try {
-      return await executeTool(
-        call,
-        availability: availability,
-        space: space,
-        bot: bot,
-        allowedTools: allowedTools,
-        approvedDestructive: approvedDestructive,
-      ).timeout(budget);
-    } on TimeoutException {
-      final failure = 'error: $name timed out after '
-          '${budget.inSeconds}s — the phone did not answer';
-      _logToolFailure('Tool $name timed out', details: failure);
-      return failure;
+    // Phase 3/4: the act enters the unified session + command unit.
+    // Browser acts declare source=browser, phone acts source=phone;
+    // everything else is the chat run that asked for it.
+    final source = name.startsWith('browser')
+        ? SessionSource.browser
+        : PhoneBotSafety.tapTools.contains(name)
+            ? SessionSource.phone
+            : SessionSource.chat;
+    _session?.beginExecuting(source, status: name);
+    // Pause freezes acts: wait here (bounded by the user resuming
+    // or stopping from the live notification), never act paused.
+    while (_session?.paused == true && _session?.stopped != true) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
     }
+    if (_session?.stopped == true && !approvedDestructive) {
+      return receipt(ReceiptStatus.skipped,
+          'user stopped the control session from its notification');
+    }
+    final dangerous = CommandValidator.dangerousCall(name, call);
+    final cmd = _sequencer.next(
+      call,
+      generation: _retainedStamp?.generation,
+      timeout: budget,
+      dangerous: dangerous,
+    );
+    // Pure validator first: forbidden/password/stopped never reach
+    // the executor. Approval verdicts fall through to executeTool,
+    // whose gate stores the pending call for the user's yes.
+    final verdict = const CommandValidator().validate(
+      cmd,
+      ValidationContext(
+        retainedDump: _retainedScreenDump,
+        sessionStopped: _session?.stopped == true && !approvedDestructive,
+        approvedDestructive: approvedDestructive,
+      ),
+    );
+    if (verdict.kind == VerdictKind.forbid) {
+      _recoveryLog.record(cmd, RecoveryStatus.skipped);
+      unawaited(_persistRecoveryLog());
+      return receipt(ReceiptStatus.skipped, verdict.reason);
+    }
+    _recoveryLog.record(cmd, RecoveryStatus.started);
+    unawaited(_persistRecoveryLog());
+    final result = await _executor.run(cmd, (c) async {
+      try {
+        return await executeTool(
+          Map<String, dynamic>.from(call),
+          availability: availability,
+          space: space,
+          bot: bot,
+          allowedTools: allowedTools,
+          approvedDestructive: approvedDestructive,
+        );
+      } catch (e) {
+        return 'error: $name failed: $e';
+      }
+    });
+    _recoveryLog.record(
+        cmd,
+        result.status == ReceiptStatus.succeeded
+            ? RecoveryStatus.succeeded
+            : result.status == ReceiptStatus.skipped
+                ? RecoveryStatus.skipped
+                : RecoveryStatus.failed);
+    unawaited(_persistRecoveryLog());
+    if (result.failure == FailureKind.approval) {
+      _session?.setAwaitingApproval(true);
+    } else if (approvedDestructive) {
+      _session?.setAwaitingApproval(false);
+    }
+    if (result.failure == FailureKind.timeout) {
+      _logToolFailure('Tool $name timed out', details: result.result);
+    }
+    return result.result;
+  }
+
+  Future<void> _persistRecoveryLog() async {
+    try {
+      if (Get.isRegistered<HiveService>()) {
+        await Get.find<HiveService>()
+            .setSetting('agent_recovery_log', _recoveryLog.encode());
+      }
+    } catch (_) {}
   }
 
   /// Native-browser tools: delegate to [NativeBrowserService],
@@ -7209,11 +7314,31 @@ class AgentService extends GetxService {
   /// forbidden windows, and staleness against the stamped read.
   /// Returns a skipped receipt, or null when the act may run.
   Future<String?> _protocolGate(String name) async {
+    // Accessibility service death: enabled in Settings but not
+    // bound (Samsung killed it) is announced by name, never a
+    // silent generic failure — and never retried (RetryPolicy).
+    try {
+      final a11y = await _channel
+          .invokeMethod<Map<Object?, Object?>>('agentAccessibilityState');
+      if (a11y?['enabled'] == true && a11y?['bound'] != true) {
+        _session?.setStatus('خدمة إمكانية الوصول توقفت');
+        return '$name failed: accessibility service died — enabled '
+            'in Settings but not running. Toggle MindLoca off and '
+            'on in Accessibility settings, then ask again.\n'
+            '${receipt(ReceiptStatus.failed, 'accessibility service died')}';
+      }
+    } catch (_) {}
+    if (_session?.stopped == true) {
+      return receipt(ReceiptStatus.skipped,
+          'user stopped the control session from its notification');
+    }
     if (!_controlSessionStarted) {
       _controlSessionStarted = true;
-      try {
-        await _channel.invokeMethod('agentControlSessionStart');
-      } catch (_) {}
+      if (_session == null) {
+        try {
+          await _channel.invokeMethod('agentControlSessionStart');
+        } catch (_) {}
+      }
     } else {
       try {
         final r = await _channel.invokeMethod<Map<Object?, Object?>>(

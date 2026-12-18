@@ -37,6 +37,7 @@ import '../services/agent_service.dart';
 import '../services/agent_memory_service.dart';
 import '../services/agent_plan.dart';
 import '../services/overlay_service.dart';
+import '../services/session_controller.dart';
 import '../services/app_log_service.dart';
 import '../services/send_stop_guard.dart';
 import '../services/image_generation_notification_service.dart';
@@ -323,6 +324,23 @@ class ChatController extends GetxController {
     // commands, then «hey loca» wake-only. On-device STT only.
     ever(overlay.isBubbleRunning, (_) => _syncVoiceWake());
     ever(overlay.voiceWakeEnabled, (_) => _syncVoiceWake());
+    // QS tile / widget / shortcut declared a session: bubble up
+    // (if permitted), then the voice window follows the toggle.
+    ever(overlay.sessionStartRequests, (_) async {
+      try {
+        await overlay.startBubble();
+      } catch (_) {
+        // No overlay permission: the declared session still lives
+        // in-app + on the live notification; nothing is faked.
+      }
+      _syncVoiceWake();
+    });
+    // Notification stop ends listening at once (phase 3).
+    if (Get.isRegistered<SessionController>()) {
+      ever(Get.find<SessionController>().state, (state) {
+        if (state == SessionState.stopped) _syncVoiceWake();
+      });
+    }
     _syncVoiceWake();
   }
 
@@ -333,8 +351,23 @@ class ChatController extends GetxController {
   void _syncVoiceWake() {
     if (!Get.isRegistered<OverlayService>()) return;
     final overlay = Get.find<OverlayService>();
-    final want = overlay.isBubbleRunning.value && overlay.voiceWakeEnabled.value;
+    // No listening outside a declared session: bubble on + toggle
+    // on declares it (the user's own switches), a notification
+    // stop un-declares it until the next declaration.
+    final session = Get.isRegistered<SessionController>()
+        ? Get.find<SessionController>()
+        : null;
+    var want = overlay.isBubbleRunning.value && overlay.voiceWakeEnabled.value;
+    if (want && session != null) {
+      if (session.stopped) {
+        want = false;
+      } else if (!session.declared) {
+        session.declare(SessionSource.voice);
+      }
+    }
+    if (!want) session?.endListening();
     if (want && _wakeMachine.phase == VoiceWakePhase.off) {
+      if (session != null && !session.beginListening()) return;
       _wakeMachine.start(DateTime.now());
       _wakeTick?.cancel();
       _wakeTick = Timer.periodic(const Duration(seconds: 5), (_) {

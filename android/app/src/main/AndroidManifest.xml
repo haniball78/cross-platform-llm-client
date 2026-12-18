@@ -3,18 +3,32 @@
 
     <!-- Permissions for AI Chat -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- No RECEIVE_BOOT_COMPLETED: MindLoca never auto-opens or
+         auto-starts after reboot (phase 5). Sessions are declared
+         by the user: bubble, QS tile, widget, shortcut, chat. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Bubble/session + background compute are specialUse, not
+         dataSync: nothing here syncs data (phase 5). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- No MANAGE_EXTERNAL_STORAGE (phase 5): files come through
+         the system picker (SAF), app-specific storage, and
+         MediaStore Downloads. Legacy storage only where it still
+         means something, capped by maxSdkVersion. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- No REQUEST_IGNORE_BATTERY_OPTIMIZATIONS (phase 5): the
+         battery row opens the system battery-optimisation list,
+         which needs no permission; the user decides there. -->
     <!-- Microphone for speech-to-text -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-    <!-- In-app updates from GitHub Releases -->
+    <!-- In-app updates from GitHub Releases. Kept because the
+         update function needs it; gated behind an Arabic
+         disclosure before the system screen (phase 5), and the
+         agent itself can never tap installer windows. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Floating bubble over other apps -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -52,6 +66,9 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -64,16 +81,23 @@
             android:name="id.flutter.flutter_background_service.BackgroundService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="dataSync"
+            android:foregroundServiceType="specialUse"
             android:stopWithTask="false"
-            tools:replace="android:exported,android:foregroundServiceType" />
+            tools:replace="android:exported,android:foregroundServiceType">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started local AI compute (image generation / guest jobs) with progress notification" />
+        </service>
 
-        <!-- Accessibility: the user enables PrivateLM manually in system
-             Settings. The service performs no automation. -->
+        <!-- Accessibility: the user enables MindLoca manually in
+             system Settings after an Arabic disclosure. It acts
+             only inside a declared session (see strings.xml for
+             the honest description shown by the system). -->
         <service
             android:name=".PrivateLmAccessibilityService"
             android:enabled="true"
             android:exported="false"
+            android:label="@string/accessibility_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -83,30 +107,48 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- Declared control session: persistent tap-to-stop
-             notification while the agent acts. Transparency only. -->
-        <service
-            android:name=".ControlSessionService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-
-        <!-- Floating bubble, kept alive as a foreground service. -->
+        <!-- One merged foreground service (phase 3/5): floating
+             bubble + declared-session live notification (stop /
+             pause / status) share a single service and a single
+             notification. specialUse, not dataSync. -->
         <service
             android:name=".BubbleService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-declared agent session: floating bubble and persistent stop/pause notification while the agent acts or listens" />
+        </service>
 
-        <!-- Boot receiver to restart after reboot -->
-        <receiver
-            android:name=".BootReceiver"
+        <!-- QS tile: declare/stop a session from Quick Settings. -->
+        <service
+            android:name=".SessionTileService"
             android:enabled="true"
-            android:exported="true">
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/tile_session_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- Home-screen widget: declare a session with one tap. -->
+        <receiver
+            android:name=".SessionWidgetProvider"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/shortcut_session_short">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/session_widget_info" />
         </receiver>
 
         <provider

@@ -37,7 +37,16 @@ void main() {
   test('service config keeps window-content retrieval and events', () async {
     final config = await readConfig();
     expect(config, contains('android:canRetrieveWindowContent="true"'));
-    expect(config, contains('android:accessibilityEventTypes="typeAllMask"'));
+    // Narrowed mask (phase 5): only the window events the handler
+    // uses — typeAllMask was pure battery cost.
+    expect(
+        config,
+        contains('android:accessibilityEventTypes='
+            '"typeWindowStateChanged|typeWindowsChanged"'));
+    expect(config, isNot(contains('"typeAllMask"')));
+    // Honest system description, not a generic/wrong one.
+    expect(config,
+        contains('android:description="@string/accessibility_service_description"'));
     // flagRetrieveInteractiveWindows is load-bearing: without it
     // getWindows() returns nothing and dumpScreen has no fallback
     // when rootInActiveWindow is null/stale right after openApp

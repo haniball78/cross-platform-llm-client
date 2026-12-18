@@ -1899,6 +1899,83 @@ class SettingsView extends GetView<SettingsController> {
     return buffer.toString();
   }
 
+  /// Arabic disclosure before a sensitive permission (phase 5):
+  /// what, why, limits, and that revoking is always the user's.
+  Future<bool> _disclose(
+    BuildContext context, {
+    required String title,
+    required String body,
+    String confirm = 'فهمت، كمّل',
+  }) async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(confirm),
+          ),
+        ],
+      ),
+    );
+    return go == true;
+  }
+
+  /// In-app privacy page (phase 5): every sensitive permission,
+  /// why it exists, its limits, and how to revoke it.
+  Widget _buildPrivacyPage(BuildContext context) {
+    final t = AppTokens.of(context);
+    Widget item(String title, String body) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: t.body.copyWith(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              Text(body, style: t.caption.copyWith(height: 1.5)),
+            ],
+          ),
+        );
+    return AppGroup(children: [
+      item('الجلسة المعلنة',
+          'الوكيل ما بيشتغل ولا بيسمع بالخفاء. كل جلسة بتبدأ بكبسة منك '
+          '(الفقاعة، بلاطة الإعدادات السريعة، الودجت، الاختصار، أو أمر '
+          'بالمحادثة) وبتظهر بإشعار دائم فيه إيقاف وإيقاف مؤقت وحالة. '
+          'الإيقاف من الإشعار بيوقف كل شي فوراً، بما فيه الاستماع.'),
+      item('إمكانية الوصول',
+          'حتى يقرأ الوكيل عناصر الشاشة ويكبسها بطلبك فقط. الإرسال '
+          'والدفع والشراء والحذف بتوقف لموافقتك دائماً. حقول كلمات '
+          'المرور وشاشات الأذونات والتثبيت والقفل ممنوعة كلياً. شاشتك '
+          'ما بتغادر هاتفك. الإلغاء: إعدادات النظام ← إمكانية الوصول.'),
+      item('الظهور فوق التطبيقات (الفقاعة)',
+          'جوهرة صغيرة فوق التطبيقات التانية حتى تشوف الوكيل وتوقفه '
+          'وين ما كنت. ما بتقرأ شي من الشاشة.'),
+      item('الميكروفون والاستماع',
+          'بس داخل جلسة معلنة والفقاعة شغالة: ١٦٠ ثانية أوامر مباشرة، '
+          'وبعدها «hey loca» بس. التعرف على الجهاز نفسه، الصوت ما '
+          'بيتسجل ولا بيترفع، والجوهرة بتبين الاستماع.'),
+      item('تثبيت التحديثات',
+          'حتى يثبت MindLoca تحديثه من GitHub لما تطلب أنت. الوكيل '
+          'ممنوع يكبس شاشات التثبيت — التثبيت بكبستك أنت.'),
+      item('البطارية',
+          'اختياري: حتى سامسونج ما يبطئ النموذج بالخلفية. بنفتح قائمة '
+          'النظام وأنت بتقرر — التطبيق ما بيطلب الإعفاء لحاله أبداً.'),
+      item('الملفات والتخزين',
+          'ما في صلاحية ملفات شاملة. الملفات من منتقي النظام باختيارك، '
+          'والحفظ بمجلد التطبيق أو التنزيلات عبر النظام.'),
+      item('عند إعادة التشغيل',
+          'MindLoca ما بيفتح لحاله ولا بيبدأ أي جلسة بعد إعادة تشغيل '
+          'الهاتف.'),
+      const SizedBox(height: 12),
+    ]);
+  }
+
   Widget _buildPermissionsGroup(BuildContext context) {
     final t = AppTokens.of(context);
     if (!Get.isRegistered<OverlayService>()) {
@@ -1911,6 +1988,16 @@ class SettingsView extends GetView<SettingsController> {
     final overlay = Get.find<OverlayService>();
     return Column(children: [
       AppRow(
+        icon: Icons.privacy_tip_outlined,
+        title: 'الخصوصية والأذونات الحساسة',
+        subtitle: 'شو كل إذن، ليش، وحدوده، وكيف تلغيه',
+        chevron: true,
+        onTap: () => Get.to(() => _SettingsPage(
+            title: 'الخصوصية والأذونات الحساسة',
+            builder: (ctx) => _buildPrivacyPage(ctx),
+            reactive: false)),
+      ),
+      AppRow(
         icon: Icons.layers_outlined,
         title: 'ui_draw_over_other_apps'.loc,
         subtitle: overlay.canDrawOverlays.value
@@ -1921,6 +2008,17 @@ class SettingsView extends GetView<SettingsController> {
             style: t.caption.copyWith(fontSize: 14)),
         chevron: true,
         onTap: () async {
+          if (!overlay.canDrawOverlays.value && context.mounted) {
+            final go = await _disclose(
+              context,
+              title: 'الظهور فوق التطبيقات؟',
+              body: 'حتى تظهر فقاعة الوكيل الصغيرة فوق التطبيقات '
+                  'التانية: بتشوف حالته وبتوقفه وين ما كنت. الفقاعة '
+                  'ما بتقرأ الشاشة، وإخفاؤها أو إلغاء الإذن بيدك بأي وقت.',
+              confirm: 'فهمت، افتح الإعدادات',
+            );
+            if (!go) return;
+          }
           await overlay.requestOverlayPermission();
           if (!overlay.canDrawOverlays.value && context.mounted) {
             showToast('Overlay not granted',
@@ -1976,7 +2074,20 @@ class SettingsView extends GetView<SettingsController> {
                 'never recorded or uploaded',
         trailing: Switch(
           value: overlay.voiceWakeEnabled.value,
-          onChanged: (on) => overlay.setVoiceWakeEnabled(on),
+          onChanged: (on) async {
+            if (on && context.mounted) {
+              final go = await _disclose(
+                context,
+                title: 'الاستماع الصوتي؟',
+                body: 'بس لما الفقاعة شغالة وبجلسة معلنة: ١٦٠ ثانية '
+                    'أوامر صوتية مباشرة، وبعدها «hey loca» بس. التعرف '
+                    'على الجهاز نفسه — الصوت ما بيتسجل ولا بيترفع، '
+                    'والجوهرة بتبين الاستماع، وإيقاف الجلسة بيوقفه فوراً.',
+              );
+              if (!go) return;
+            }
+            overlay.setVoiceWakeEnabled(on);
+          },
         ),
         onTap: () =>
             overlay.setVoiceWakeEnabled(!overlay.voiceWakeEnabled.value),
@@ -2042,6 +2153,15 @@ class SettingsView extends GetView<SettingsController> {
             'ui_stops_samsung_moving_mindloca_to_slow_cores_in_t'.loc,
         chevron: true,
         onTap: () async {
+          final go = await _disclose(
+            context,
+            title: 'بطارية غير مقيدة؟',
+            body: 'اختياري: بيمنع سامسونج يبطئ النموذج وهو بالخلفية، '
+                'مقابل استهلاك بطارية أعلى شوي. رح نفتح قائمة إعدادات '
+                'البطارية بالنظام وأنت بتختار MindLoca وبتقرر.',
+            confirm: 'فهمت، افتح القائمة',
+          );
+          if (!go) return;
           try {
             await LlamaCluster.requestBatteryUnrestricted();
             if (context.mounted) {

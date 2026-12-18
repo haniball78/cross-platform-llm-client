@@ -54,7 +54,7 @@ class ImageGenerationNotificationService {
         initialNotificationContent:
             'Working in the background — you can leave the app.',
         foregroundServiceNotificationId: _foregroundNotificationId,
-        foregroundServiceTypes: const [AndroidForegroundType.dataSync],
+        foregroundServiceTypes: const [AndroidForegroundType.specialUse],
       ),
       iosConfiguration: IosConfiguration(autoStart: false),
     );
@@ -67,7 +67,8 @@ class ImageGenerationNotificationService {
             AndroidFlutterLocalNotificationsPlugin>()
         ?.requestNotificationsPermission();
     await Permission.notification.request();
-    await Permission.ignoreBatteryOptimizations.request();
+    // Battery exemption is never requested automatically (phase 5):
+    // only from the explicit Settings row, after Arabic disclosure.
   }
 
   Future<void> start({

@@ -66,28 +66,86 @@ class BubbleService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        if (!Settings.canDrawOverlays(this)) {
-            Log.w(TAG, "no overlay permission, stopping")
+        // Merged foreground service (phase 3/5): one service, one
+        // notification for bubble + declared session. Session-only
+        // mode needs no overlay permission; bubble mode does.
+        if (!Settings.canDrawOverlays(this) && !sessionActive) {
+            Log.w(TAG, "no overlay permission and no session, stopping")
             stopSelf()
             return
         }
-        isRunning = true
         instance = this
         startForeground(NOTIFICATION_ID, buildNotification())
-        showBubble()
+        if (overlayWanted && Settings.canDrawOverlays(this)) showBubble()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> { // bubble dismissed / stopBubble
+                dismissBubble()
+                return START_NOT_STICKY
+            }
+            ACTION_SESSION_STOP -> {
+                stopSession()
+                return START_NOT_STICKY
+            }
+            ACTION_SESSION_PAUSE -> {
+                sessionPaused = !sessionPaused
+                onSessionPause?.invoke()
+                refreshNotification()
+                return START_STICKY
+            }
+            ACTION_SESSION_SHOW -> {
+                sessionActive = true
+                stoppedByUser = false
+                refreshNotification()
+                return START_STICKY
+            }
+            ACTION_SHOW_BUBBLE -> {
+                overlayWanted = true
+                if (root == null && Settings.canDrawOverlays(this)) {
+                    showBubble()
+                }
+                refreshNotification()
+                return START_STICKY
+            }
         }
         refreshFromStatics()
         return START_STICKY
     }
 
+    /** Bubble off; a live declared session keeps the one
+     *  notification (notification-only mode), else service ends. */
+    private fun dismissBubble() {
+        overlayWanted = false
+        root?.let {
+            try { windowManager?.removeView(it) } catch (_: Exception) {}
+        }
+        root = null
+        isRunning = false
+        if (sessionActive) refreshNotification() else stopSelf()
+    }
+
+    /** User stop (notification action or QS tile): session ends,
+     *  bubble (if up) stays as idle gem, else service ends. */
+    fun stopSession() {
+        stoppedByUser = true
+        sessionActive = false
+        sessionPaused = false
+        onSessionStop?.invoke()
+        if (overlayWanted && root != null) refreshNotification()
+        else stopSelf()
+    }
+
+    fun refreshNotification() {
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        } catch (_: Exception) {}
+    }
+
     override fun onDestroy() {
         isRunning = false
+        sessionActive = false
         if (instance === this) instance = null
         longPressRunnable?.let { handler.removeCallbacks(it) }
         try {
@@ -104,6 +162,7 @@ class BubbleService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun buildNotification(): Notification {
+        if (sessionActive) return buildSessionNotification()
         val channelId = "privatelm_bubble"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -141,6 +200,63 @@ class BubbleService : Service() {
             .build()
     }
 
+    /** The one live session notification: status + stop + pause.
+     *  Arabic, persistent while declared, tap opens the app. */
+    private fun buildSessionNotification(): Notification {
+        val channelId = "mindloca_control_session"
+        val manager =
+            getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(
+            NotificationChannel(
+                channelId,
+                "جلسة تحكم MindLoca",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description =
+                    "يظهر أثناء جلسة الوكيل المعلنة، مع إيقاف وإيقاف مؤقت"
+            }
+        )
+        fun servicePending(action: String, code: Int): PendingIntent =
+            PendingIntent.getService(
+                this, code,
+                Intent(this, BubbleService::class.java).setAction(action),
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE,
+            )
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val openPending = launchIntent?.let {
+            PendingIntent.getActivity(
+                this, 0, it,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+        val title = sessionLabel.ifEmpty { "MindLoca — جلسة معلنة" }
+        val text = sessionStatus.ifEmpty {
+            "جلسة معلنة بموافقتك — الإيقاف من هنا فوراً"
+        }
+        return Notification.Builder(this, channelId)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setOngoing(true)
+            .apply { if (openPending != null) setContentIntent(openPending) }
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    if (sessionPaused) "استئناف" else "إيقاف مؤقت",
+                    servicePending(ACTION_SESSION_PAUSE, 2),
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    null, "إيقاف",
+                    servicePending(ACTION_SESSION_STOP, 3),
+                ).build()
+            )
+            .build()
+    }
+
     // ── Window ────────────────────────────────────────────────────
 
     private fun showBubble() {
@@ -167,6 +283,7 @@ class BubbleService : Service() {
             y = prefs.getInt(KEY_Y, dp(300))
         }
         params = layoutParams
+        isRunning = true
         mode = if (agentWorking) Mode.WORKING else Mode.IDLE
         render(animate = false)
         clampParams()
@@ -175,7 +292,7 @@ class BubbleService : Service() {
         } catch (e: Exception) {
             Log.w(TAG, "addView failed", e)
             isRunning = false
-            stopSelf()
+            if (!sessionActive) stopSelf()
         }
     }
 
@@ -399,7 +516,7 @@ class BubbleService : Service() {
                 onStop?.invoke(); agentWorking = false
                 agentStatus = labels["idle"] ?: "Ready"; setMode(Mode.IDLE)
             },
-            Act(Icon.CLOSE, labels["dismiss"] ?: "Hide") { stopSelf() }
+            Act(Icon.CLOSE, labels["dismiss"] ?: "Hide") { dismissBubble() }
         )
         val radius = dp(78).toDouble()
         val btn = dp(48)
@@ -687,7 +804,7 @@ class BubbleService : Service() {
                     downTime = System.currentTimeMillis()
                     moved = false
                     v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start()
-                    val stop = Runnable { stopSelf() }
+                    val stop = Runnable { dismissBubble() }
                     longPressRunnable = stop
                     handler.postDelayed(stop, LONG_PRESS_MS)
                 }
@@ -727,6 +844,72 @@ class BubbleService : Service() {
         private const val FAN_SIZE = 216
 
         const val ACTION_STOP = "com.orailnoor.privatelm.STOP_BUBBLE"
+        const val ACTION_SHOW_BUBBLE =
+            "com.orailnoor.privatelm.SHOW_BUBBLE"
+        const val ACTION_SESSION_SHOW =
+            "com.orailnoor.privatelm.SESSION_SHOW"
+        const val ACTION_SESSION_STOP =
+            "com.orailnoor.privatelm.STOP_CONTROL_SESSION"
+        const val ACTION_SESSION_PAUSE =
+            "com.orailnoor.privatelm.PAUSE_CONTROL_SESSION"
+
+        // ── Declared session (merged into this service) ──
+        @Volatile var sessionActive: Boolean = false
+        @Volatile var sessionPaused: Boolean = false
+        @Volatile var stoppedByUser: Boolean = false
+        @Volatile var sessionLabel: String = ""
+        @Volatile var sessionStatus: String = ""
+        @Volatile var overlayWanted: Boolean = false
+
+        @Volatile var onSessionStop: (() -> Unit)? = null
+        @Volatile var onSessionPause: (() -> Unit)? = null
+
+        /** Dart session sync: show/update/hide the live
+         *  notification. Starting the FGS from the app process
+         *  while it is in use; failures are reported by Dart
+         *  state, never faked here. */
+        fun updateSession(
+            context: Context,
+            show: Boolean,
+            label: String,
+            status: String,
+            paused: Boolean,
+        ) {
+            sessionLabel = label
+            sessionStatus = status
+            sessionPaused = paused
+            if (show) {
+                sessionActive = true
+                stoppedByUser = false
+                val inst = instance
+                if (inst != null) {
+                    // Already foreground: repaint the one
+                    // notification in place, no service restart.
+                    inst.refreshNotification()
+                } else {
+                    try {
+                        context.startForegroundService(
+                            Intent(context, BubbleService::class.java)
+                                .setAction(ACTION_SESSION_SHOW)
+                        )
+                    } catch (_: Exception) {
+                        // Background FGS start refused: Dart state
+                        // stays honest; next foreground declare
+                        // raises the notification.
+                    }
+                }
+            } else {
+                sessionActive = false
+                val inst = instance
+                if (inst != null) {
+                    if (overlayWanted && inst.root != null) {
+                        inst.refreshNotification()
+                    } else {
+                        inst.stopSelf()
+                    }
+                }
+            }
+        }
 
         private const val PREFS = "privatelm_bubble"
         private const val KEY_X = "bubble_x"

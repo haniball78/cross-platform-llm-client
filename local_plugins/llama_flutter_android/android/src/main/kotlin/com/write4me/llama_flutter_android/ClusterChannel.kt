@@ -114,12 +114,15 @@ class ClusterChannel(
                 result.success(null)
             }
             "requestBatteryUnrestricted" -> {
-                // Android's own prompt; Samsung otherwise throttles a busy
-                // worker in the background (slow cores, low CPU share).
+                // Lighter route (phase 5): the system battery-
+                // optimisation list needs no
+                // REQUEST_IGNORE_BATTERY_OPTIMIZATIONS permission;
+                // the user finds MindLoca there and decides.
+                // Samsung otherwise throttles a busy worker in the
+                // background (slow cores, low CPU share).
                 if (!isBatteryUnrestricted()) {
-                    @Suppress("BatteryLife")
-                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                        .setData(Uri.parse("package:${context.packageName}"))
+                    val intent = Intent(
+                        Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     runCatching { context.startActivity(intent) }.onFailure {
                         context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)

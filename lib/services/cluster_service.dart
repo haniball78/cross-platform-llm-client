@@ -175,12 +175,10 @@ class ClusterService extends GetxService {
   }
 
   Future<void> startWorker() async {
-    if (Platform.isAndroid) {
-      // Unrestricted battery keeps Android (Samsung especially) from moving
-      // the worker to slow cores once it gets busy.
-      final status = await LlamaCluster.workerStatus();
-      if (!status.batteryUnrestricted) await LlamaCluster.requestBatteryUnrestricted();
-    }
+    // Battery exemption is not requested here (phase 5): the
+    // explicit cluster/settings button opens the system list
+    // after Arabic disclosure. Unrestricted battery keeps Samsung
+    // from moving the worker to slow cores once it gets busy.
     _workerRequested.value = true;
     worker.value = const ClusterWorkerStatus(state: 'starting');
     await LlamaCluster.startWorker();

@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import '../controllers/server_controller.dart';
 import '../core/l10n.dart';
 import 'hive_service.dart';
+import 'session_controller.dart';
 
 /// Draw-over-apps bubble and the system permission shortcuts behind it.
 ///
@@ -45,6 +46,33 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
           stopRequests.value++;
           agentWorking.value = false;
           agentStatus.value = 'bubble_idle'.loc;
+          if (Get.isRegistered<SessionController>()) {
+            Get.find<SessionController>().stop();
+          }
+        case 'sessionStop':
+          // Stop tapped on the one live notification.
+          if (Get.isRegistered<SessionController>()) {
+            Get.find<SessionController>().onNativeStop();
+          }
+          stopRequests.value++;
+          agentWorking.value = false;
+        case 'sessionPauseToggle':
+          if (Get.isRegistered<SessionController>()) {
+            Get.find<SessionController>().onNativePauseToggle();
+          }
+        case 'sessionStartRequest':
+          // QS tile / widget / app shortcut declared a session.
+          final source = '${(call.arguments as Map?)?['source'] ?? ''}';
+          sessionStartRequests.value++;
+          sessionStartSource.value = source;
+          if (Get.isRegistered<SessionController>()) {
+            Get.find<SessionController>().declare(switch (source) {
+              'qsTile' => SessionSource.qsTile,
+              'widget' => SessionSource.widget,
+              'shortcut' => SessionSource.shortcut,
+              _ => SessionSource.bubble,
+            });
+          }
       }
       return null;
     });
@@ -85,6 +113,12 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
   /// listener never misses one.
   final stopRequests = 0.obs;
   final voiceRequests = 0.obs;
+
+  /// Session declared from outside the app (QS tile / widget /
+  /// shortcut). ChatController consumes: bubble up, voice window
+  /// opens if the toggle is on.
+  final sessionStartRequests = 0.obs;
+  final sessionStartSource = ''.obs;
 
   /// Voice wake mode: bubble on -> 160 s direct voice commands,
   /// then wake-phrase-only («hey loca»). Persisted, default ON when
@@ -142,8 +176,21 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
     try {
       final state = await _agentChannel
           .invokeMethod<Map<Object?, Object?>>('agentAccessibilityState');
+      final wasBound = accessibilityBound.value;
       accessibilityEnabled.value = state?['enabled'] == true;
       accessibilityBound.value = state?['bound'] == true;
+      // Service death announced, not silent: it was running, now
+      // it is enabled-but-not-bound (Samsung killed it).
+      if (wasBound &&
+          accessibilityEnabled.value &&
+          !accessibilityBound.value) {
+        agentStatus.value =
+            'خدمة إمكانية الوصول توقفت — فعّلها من جديد من الإعدادات';
+        if (Get.isRegistered<SessionController>()) {
+          Get.find<SessionController>()
+              .setStatus('خدمة إمكانية الوصول توقفت');
+        }
+      }
     } catch (_) {
       accessibilityEnabled.value = false;
       accessibilityBound.value = false;
@@ -182,6 +229,10 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
     });
     await _channel.invokeMethod('startBubble');
     await refreshStatus();
+    // Bubble on = the user declared a session (phase 3).
+    if (Get.isRegistered<SessionController>()) {
+      Get.find<SessionController>().declare(SessionSource.bubble);
+    }
   }
 
   /// Localized panel labels for the native bubble, in the app's
@@ -235,6 +286,11 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
       await _channel.invokeMethod('stopBubble');
     } catch (_) {}
     await refreshStatus();
+    // Bubble off ends the declared session and its listening.
+    if (Get.isRegistered<SessionController>()) {
+      Get.find<SessionController>().endSession();
+    }
+    await setListening(false);
   }
 
   /// Tells the bubble whether the local API server is serving, so its
