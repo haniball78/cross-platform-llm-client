@@ -35,10 +35,10 @@ class ApprovalCard extends StatelessWidget {
         margin: const EdgeInsets.fromLTRB(4, 0, 4, 8),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: const Color(0xFFFF9500).withValues(alpha: 0.10),
+          color: const Color(0xFFC77400).withValues(alpha: 0.10),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: const Color(0xFFFF9500).withValues(alpha: 0.35),
+            color: const Color(0xFFC77400).withValues(alpha: 0.35),
           ),
         ),
         child: Column(
@@ -47,12 +47,12 @@ class ApprovalCard extends StatelessWidget {
           children: [
             Row(children: [
               Icon(Icons.warning_amber_rounded,
-                  size: 16, color: Color(0xFFFF9500)),
+                  size: 16, color: Color(0xFFC77400)),
               SizedBox(width: 6),
               Text('ui_waiting_for_your_approval_nothing_has_been_sent_'.loc,
                   style: theme.textTheme.labelLarge?.copyWith(
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFFFF9500))),
+                      color: Color(0xFFC77400))),
             ]),
             SizedBox(height: 6),
             Text(question, style: theme.textTheme.bodyMedium),

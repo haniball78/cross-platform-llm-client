@@ -17,6 +17,18 @@ import 'terminal_view.dart';
 class DeveloperView extends StatelessWidget {
   const DeveloperView({super.key});
 
+  static bool _probed = false;
+
+  static void _probeOnce() {
+    if (_probed || !Get.isRegistered<AgentService>()) return;
+    _probed = true;
+    final agent = Get.find<AgentService>();
+    agent.refreshGuestSetup();
+    agent.probeOpencodeInstalled();
+    agent.probeClaudeInstalled();
+    agent.probeAgyInstalled();
+  }
+
   /// Terminal opens the guest screen (its Browser pane toggle still
   /// reaches the guest Chromium); Browser opens the native browser.
   void _openTerminal(BuildContext context) {
@@ -30,8 +42,87 @@ class DeveloperView extends StatelessWidget {
         ));
   }
 
+  /// Guest + CLI status at a glance: Linux guest state and which
+  /// CLI tools are installed, without opening each page. Probes run
+  /// once when the section first builds (same probes the CLI page
+  /// uses; a missing guest just reads as not ready).
+  Widget _statusGlance(BuildContext context) {
+    final t = AppTokens.of(context);
+    final agent =
+        Get.isRegistered<AgentService>() ? Get.find<AgentService>() : null;
+    if (agent == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: FadeRise(
+        child: AppCard(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                IconBadge(Icons.terminal_rounded, size: 36),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(arEn('حالة الضيف والأدوات', 'Guest & CLI status'),
+                          style: t.bodyStrong),
+                      const SizedBox(height: 2),
+                      Text(
+                        switch (agent.guestSetupState.value) {
+                          'ready' || 'ready_no_packages' =>
+                            arEn('ضيف لينكس جاهز', 'Linux guest ready'),
+                          'downloading' || 'extracting' || 'installing' =>
+                            arEn('عم يجهّز الضيف…', 'Guest setting up…'),
+                          'failed' =>
+                            arEn('تجهيز الضيف فشل', 'Guest setup failed'),
+                          _ => arEn('الضيف غير مجهّز بعد',
+                              'Guest not set up yet'),
+                        },
+                        style: t.caption,
+                      ),
+                    ],
+                  ),
+                ),
+                StatusDot(agent.guestReady ? t.green : t.orange),
+              ]),
+              const SizedBox(height: 12),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                _cliChip(context, 'opencode', agent.opencodeInstalled.value),
+                _cliChip(context, 'Claude Code', agent.claudeInstalled.value),
+                _cliChip(context, 'agy', agent.agyInstalled.value),
+              ]),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _cliChip(BuildContext context, String label, bool installed) {
+    final t = AppTokens.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: installed ? t.accentSoft : t.fill,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(installed ? Icons.check_rounded : Icons.remove_rounded,
+            size: 13, color: installed ? t.accent : t.muted),
+        const SizedBox(width: 5),
+        Text(label,
+            style: t.small.copyWith(
+                fontWeight: FontWeight.w600,
+                color: installed ? t.accent : t.muted)),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    _probeOnce();
     final t = AppTokens.of(context);
     return Scaffold(
       backgroundColor: t.bg,
@@ -39,6 +130,7 @@ class DeveloperView extends StatelessWidget {
       body: Obx(() => ListView(
             padding: kPagePadding,
             children: [
+              _statusGlance(context),
               SectionHeader('developer_hint'.loc,
                   padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
               AppGroup(dividerIndent: 68, children: [

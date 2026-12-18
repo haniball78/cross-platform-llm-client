@@ -17,6 +17,7 @@ import '../models/ai_model.dart';
 import '../core/constants.dart';
 import '../core/ui.dart';
 import '../services/cluster_service.dart';
+import '../services/improvement_logic.dart';
 import 'settings_controller.dart';
 
 enum _ModelLoadAction { cancel, unloadAndContinue, continueLoad }
@@ -121,11 +122,34 @@ class ModelController extends GetxController {
   final importCopiedBytes = 0.obs;
   final importTotalBytes = 0.obs;
   final importBytesPerSecond = 0.0.obs;
-  final sortSmallestFirst = true.obs;
+  /// Local-model sort: by size → last used → by name, persisted.
+  final sortMode = LocalModelSort.size.obs;
   final externalDownloadId = Rx<int?>(null);
 
   void toggleSort() {
-    sortSmallestFirst.value = !sortSmallestFirst.value;
+    sortMode.value = sortMode.value.next;
+    _hive.setSetting(AppConstants.keyLocalModelSort, sortMode.value.name);
+  }
+
+  /// Last successful load time per model filename.
+  Map<String, DateTime> get modelLastUsed {
+    final raw = _hive.getSetting<Map>(AppConstants.keyLocalModelLastUsed);
+    if (raw == null) return {};
+    return {
+      for (final e in raw.entries)
+        if (DateTime.tryParse('${e.value}') != null)
+          '${e.key}': DateTime.parse('${e.value}'),
+    };
+  }
+
+  Future<void> _recordModelUsed(String filename) async {
+    final raw = _hive.getSetting<Map>(AppConstants.keyLocalModelLastUsed);
+    final map = <String, String>{
+      if (raw != null)
+        for (final e in raw.entries) '${e.key}': '${e.value}',
+      filename: DateTime.now().toIso8601String(),
+    };
+    await _hive.setSetting(AppConstants.keyLocalModelLastUsed, map);
   }
 
   /// Apple Neural Engine (Core ML) models are only usable on Apple devices.
@@ -142,22 +166,22 @@ class ModelController extends GetxController {
   List<AiModel> get displayedModels {
     // Loading a model doesn't move it: the list keeps its normal order and
     // the loaded model is marked in place.
-    final models = [...availableModels];
-    models.sort((a, b) {
-      final aDownloaded = isDownloaded(a.filename);
-      final bDownloaded = isDownloaded(b.filename);
-      if (aDownloaded != bDownloaded) return aDownloaded ? -1 : 1;
-
-      if (sortSmallestFirst.value) {
-        final aBytes = _knownModelBytes(a);
-        final bBytes = _knownModelBytes(b);
-        if (aBytes > 0 && bBytes > 0 && aBytes != bBytes) {
-          return aBytes.compareTo(bBytes);
-        }
-      }
-      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-    });
-    return models;
+    final byFilename = {for (final m in availableModels) m.filename: m};
+    final lastUsed = modelLastUsed;
+    final sorted = sortModelFilenames(
+      availableModels.map((m) => m.filename).toList(),
+      sort: sortMode.value,
+      bytesOf: (f) => _knownModelBytes(byFilename[f]!),
+      lastUsedOf: (f) => lastUsed[f],
+      nameOf: (f) => byFilename[f]!.name,
+    );
+    final models = [for (final f in sorted) byFilename[f]!];
+    // Downloaded first, keeping the sort order inside each group
+    // (List.sort isn't stable, so partition instead).
+    return [
+      ...models.where((m) => isDownloaded(m.filename)),
+      ...models.where((m) => !isDownloaded(m.filename)),
+    ];
   }
 
   List<AiModel> get filteredDisplayedModels {
@@ -201,6 +225,8 @@ class ModelController extends GetxController {
   @override
   void onInit() {
     super.onInit();
+    sortMode.value = LocalModelSortCycle.fromName(
+        _hive.getSetting<String>(AppConstants.keyLocalModelSort));
     _loadCustomModels();
     availableModels.value = AppConstants.availableModels
         .map((m) => AiModel.fromMap(m))
@@ -989,6 +1015,7 @@ class ModelController extends GetxController {
 
       final isError = !_localImage.isModelLoaded.value;
       if (!isError) {
+        await _recordModelUsed(filename);
         // The service already persisted what this load applied
         // (the user's saved adjustments for this model, else its
         // preset); sync Settings' observables to the same values
@@ -1029,6 +1056,7 @@ class ModelController extends GetxController {
         mmprojPath: mmprojPath,
       );
       if (_inference.isModelLoaded.value) {
+        await _recordModelUsed(filename);
         final fallbackToText = result.toLowerCase().contains('text-only');
         _inference.isVisionLoaded.value = isLiteRt
             ? (!fallbackToText && model != null && isVisionModel(model))

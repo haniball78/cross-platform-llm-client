@@ -107,6 +107,44 @@ class AppTokens {
   TextStyle get mono => GoogleFonts.firaCode(fontSize: 12.5, color: text);
 }
 
+/// One corner-radius scale for the whole app (Soft Calm):
+/// cards 26, sheets 28, inputs/notices 18, tiles 12, chips pill.
+class AppRadius {
+  AppRadius._();
+  static const double card = 26;
+  static const double sheet = 28;
+  static const double input = 18;
+  static const double tile = 12;
+  static const double pill = 999;
+}
+
+/// Arabic-first label for new surfaces: Arabic when the app
+/// language is Arabic, English otherwise (the honest fallback the
+/// rest of the unkeyed strings already use).
+String arEn(String ar, String en) => L10n.code.value == 'ar' ? ar : en;
+
+/// Light entrance motion: a short fade + 6dp rise, once. Used for
+/// section content and status cards — never on scrolling rows.
+class FadeRise extends StatelessWidget {
+  final Widget child;
+  const FadeRise({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      builder: (context, value, child) => Opacity(
+        opacity: value.clamp(0.0, 1.0),
+        child: Transform.translate(
+            offset: Offset(0, 6 * (1 - value)), child: child),
+      ),
+      child: child,
+    );
+  }
+}
+
 // ── Page chrome ─────────────────────────────────────────────────────────
 
 /// Standard tab-screen app bar: left-aligned bold title, page background,

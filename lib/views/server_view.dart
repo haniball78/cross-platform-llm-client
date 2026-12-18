@@ -479,7 +479,7 @@ class _CodeBlock extends StatelessWidget {
     final t = AppTokens.of(context);
     return Container(
       decoration: BoxDecoration(
-        color: t.isDark ? const Color(0xFF0E0E10) : const Color(0xFFF0F0F2),
+        color: t.isDark ? const Color(0xFF121613) : const Color(0xFFECE7DB),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: t.hairline, width: 0.5),
       ),

@@ -20,6 +20,19 @@ class ChatMessage {
   final int? imageGenDurationMs; // Time taken to generate image locally
   final DateTime timestamp;
 
+  /// Who answered this reply, for the source badge: 'local',
+  /// 'cloud' or 'opencode' (null on messages saved before badges —
+  /// they show no badge rather than a guessed one).
+  final String? sourceKind;
+
+  /// Provider id when [sourceKind] is 'cloud' (e.g. 'groq'), so a
+  /// fallback answer is explicit about who actually replied.
+  final String? sourceProvider;
+
+  /// Model name that produced the reply (local filename or cloud
+  /// model id), when known.
+  final String? sourceModel;
+
   // Cache decoded bytes to prevent flickering on re-build
   Uint8List? _decodedImageBytes;
   Uint8List? get decodedImageBytes {
@@ -45,6 +58,9 @@ class ChatMessage {
     this.tokensPerSec,
     this.thoughtDurationSeconds,
     this.imageGenDurationMs,
+    this.sourceKind,
+    this.sourceProvider,
+    this.sourceModel,
     DateTime? timestamp,
   }) : timestamp = timestamp ?? DateTime.now();
 
@@ -54,6 +70,9 @@ class ChatMessage {
     double? tokensPerSec,
     int? thoughtDurationSeconds,
     int? imageGenDurationMs,
+    String? sourceKind,
+    String? sourceProvider,
+    String? sourceModel,
   }) {
     return ChatMessage(
       id: id,
@@ -73,8 +92,24 @@ class ChatMessage {
       thoughtDurationSeconds:
           thoughtDurationSeconds ?? this.thoughtDurationSeconds,
       imageGenDurationMs: imageGenDurationMs ?? this.imageGenDurationMs,
+      sourceKind: sourceKind ?? this.sourceKind,
+      sourceProvider: sourceProvider ?? this.sourceProvider,
+      sourceModel: sourceModel ?? this.sourceModel,
       timestamp: timestamp,
     );
+  }
+
+  /// Human badge text: 'Cloud · Groq · model', 'Local · model',
+  /// 'opencode'. Null when the source was never recorded.
+  String? get sourceLabel {
+    final model = (sourceModel ?? '').trim();
+    return switch (sourceKind) {
+      'cloud' =>
+        'Cloud · ${sourceProvider ?? 'cloud'}${model.isEmpty ? '' : ' · $model'}',
+      'local' => 'Local${model.isEmpty ? '' : ' · $model'}',
+      'opencode' => 'opencode',
+      _ => null,
+    };
   }
 
   Map<String, dynamic> toMap() => {
@@ -94,6 +129,9 @@ class ChatMessage {
         'tokensPerSec': tokensPerSec,
         'thoughtDurationSeconds': thoughtDurationSeconds,
         'imageGenDurationMs': imageGenDurationMs,
+        'sourceKind': sourceKind,
+        'sourceProvider': sourceProvider,
+        'sourceModel': sourceModel,
         'timestamp': timestamp.toIso8601String(),
       };
 
@@ -121,6 +159,9 @@ class ChatMessage {
         imageGenDurationMs: map['imageGenDurationMs'] != null
             ? (map['imageGenDurationMs'] as num).toInt()
             : null,
+        sourceKind: map['sourceKind'] as String?,
+        sourceProvider: map['sourceProvider'] as String?,
+        sourceModel: map['sourceModel'] as String?,
         timestamp: DateTime.tryParse(map['timestamp'] ?? '') ?? DateTime.now(),
       );
 }

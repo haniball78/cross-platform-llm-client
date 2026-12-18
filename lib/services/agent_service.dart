@@ -413,6 +413,14 @@ class AgentService extends GetxService {
 
   String? _lastCloudProvider;
 
+  /// Who answered the most recent brain round ('local'/'cloud'),
+  /// for the chat source badge. Provider/model name the actual
+  /// answerer — after a cloud fallback that is the fallback
+  /// provider, never the one that failed.
+  String? lastBrainKind;
+  String? lastBrainProvider;
+  String? lastBrainModel;
+
   @override
   void onInit() {
     super.onInit();
@@ -2888,6 +2896,9 @@ class AgentService extends GetxService {
     int maxTokens = stepReplyMaxTokens,
     String? imagePath,
   }) {
+    lastBrainKind = 'local';
+    lastBrainProvider = null;
+    lastBrainModel = Get.find<InferenceService>().loadedModelName.value;
     return Get.find<InferenceService>().generate(
       prompt: prompt,
       systemPrompt: systemPrompt,
@@ -2962,7 +2973,13 @@ class AgentService extends GetxService {
     // the loop's ERROR branch already logs it. An empty reply is not
     // a reply (e.g. a provider returning no candidates).
     if (reply.isNotEmpty && !reply.startsWith('ERROR')) {
-      _logCloudReply(provider, reply);
+      lastBrainKind = 'cloud';
+      lastBrainProvider = cloud.lastAnsweredProvider.value.isNotEmpty
+          ? cloud.lastAnsweredProvider.value
+          : provider;
+      lastBrainModel = cloud.lastAnsweredModel.value;
+      _lastCloudProvider = lastBrainProvider;
+      _logCloudReply(lastBrainProvider!, reply);
     }
     return reply;
   }

@@ -90,6 +90,15 @@ class AppConstants {
   static const String keyCerebrasModel = 'cerebras_model';
   static const String keyMistralModel = 'mistral_model';
   static const String keyCustomCloudModel = 'custom_cloud_model';
+  // 2026-12-18 improvement batch: user-ordered cloud fallback chain,
+  // its on/off switch, the local per-provider/model usage counter
+  // (requests + tokens, never cost), and per-model last-used times
+  // for the local-model sort.
+  static const String keyCloudFallbackOrder = 'cloud_fallback_order';
+  static const String keyCloudFallbackEnabled = 'cloud_fallback_enabled';
+  static const String keyCloudUsage = 'cloud_usage_v1';
+  static const String keyLocalModelLastUsed = 'local_model_last_used';
+  static const String keyLocalModelSort = 'local_model_sort';
   static const String keyGlobalSystemPrompt = 'global_system_prompt';
   static const String keyLocalModelPath = 'local_model_path';
   static const String keyLocalModelName = 'local_model_name';

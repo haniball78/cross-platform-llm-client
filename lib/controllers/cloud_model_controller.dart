@@ -79,6 +79,18 @@ class CloudModelController extends GetxController {
       'gemini-1.5-flash',
       'gemini-1.5-pro',
     ],
+    'anthropic': [
+      'claude-sonnet-4-6',
+      'claude-opus-4-6',
+      'claude-haiku-4-5',
+      'claude-3-5-sonnet-latest',
+    ],
+    'kimi': [
+      'kimi-k2.6',
+      'kimi-k2-turbo-preview',
+      'moonshot-v1-128k',
+      'moonshot-v1-32k',
+    ],
     'nvidia': [
       'meta/llama-3.1-8b-instruct',
       'meta/llama-3.1-70b-instruct',
@@ -130,6 +142,18 @@ class CloudModelController extends GetxController {
       name: 'Google Gemini',
       description: 'Gemini native API models',
       icon: Icons.diamond_outlined,
+    ),
+    CloudProviderInfo(
+      id: 'anthropic',
+      name: 'Anthropic',
+      description: 'Claude native API · streaming + agent tools',
+      icon: Icons.psychology_outlined,
+    ),
+    CloudProviderInfo(
+      id: 'kimi',
+      name: 'Kimi',
+      description: 'Moonshot AI · OpenAI compatible · streaming + tools',
+      icon: Icons.nightlight_outlined,
     ),
     CloudProviderInfo(
       id: 'nvidia',
@@ -198,6 +222,10 @@ class CloudModelController extends GetxController {
         return _settings.mistralModel.value;
       case 'google':
         return _settings.googleModel.value;
+      case 'anthropic':
+        return _settings.anthropicModel.value;
+      case 'kimi':
+        return _settings.kimiModel.value;
       case 'nvidia':
         return _settings.nvidiaModel.value;
       case 'custom':
@@ -221,6 +249,10 @@ class CloudModelController extends GetxController {
         return _settings.mistralKey.value;
       case 'google':
         return _settings.googleKey.value;
+      case 'anthropic':
+        return _settings.anthropicKey.value;
+      case 'kimi':
+        return _settings.kimiKey.value;
       case 'nvidia':
         return _settings.nvidiaKey.value;
       case 'custom':
@@ -493,6 +525,19 @@ class CloudModelController extends GetxController {
         return http.get(
           Uri.parse(AppConstants.googleEndpoint),
           headers: {'x-goog-api-key': apiKeyFor(provider)},
+        );
+      case 'anthropic':
+        return http.get(
+          Uri.parse('https://api.anthropic.com/v1/models'),
+          headers: {
+            'x-api-key': apiKeyFor(provider),
+            'anthropic-version': '2023-06-01',
+          },
+        );
+      case 'kimi':
+        return http.get(
+          Uri.parse('https://api.moonshot.ai/v1/models'),
+          headers: {'Authorization': 'Bearer ${apiKeyFor(provider)}'},
         );
       case 'nvidia':
         return http.get(

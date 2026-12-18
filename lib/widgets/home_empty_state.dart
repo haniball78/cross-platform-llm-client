@@ -98,9 +98,9 @@ class _HomeTokens {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return _HomeTokens(
       isDark: isDark,
-      text: isDark ? Colors.white : const Color(0xFF0B0B0C),
-      muted: isDark ? const Color(0xFF8E8E93) : const Color(0xFF6E6E73),
-      faint: isDark ? const Color(0xFF5A5A5F) : const Color(0xFFAEAEB2),
+      text: isDark ? Colors.white : const Color(0xFF1A1F1C),
+      muted: isDark ? const Color(0xFFA9B0A4) : const Color(0xFF6B7268),
+      faint: isDark ? const Color(0xFF6F7A70) : const Color(0xFFA8A294),
       accent: isDark ? const Color(0xFF3FA37A) : const Color(0xFF1D5C43),
       card: isDark ? const Color(0xFF1B211D) : const Color(0xFFFFFFFF),
       cardPressed: isDark ? const Color(0xFF1E1E21) : const Color(0xFFEBEBED),

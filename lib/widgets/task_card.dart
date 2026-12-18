@@ -145,7 +145,7 @@ class TaskRunCard extends StatelessWidget {
     final (icon, color) = switch (step.status) {
       StepTraceStatus.done => (
           Icons.check_circle_rounded,
-          const Color(0xFF34C759),
+          const Color(0xFF2F8F5B),
         ),
       StepTraceStatus.doing => (
           Icons.radio_button_checked_rounded,
@@ -153,7 +153,7 @@ class TaskRunCard extends StatelessWidget {
         ),
       StepTraceStatus.failed => (
           Icons.error_rounded,
-          const Color(0xFFFF3B30),
+          const Color(0xFFC93A2E),
         ),
       StepTraceStatus.pending => (
           Icons.radio_button_unchecked_rounded,
@@ -199,12 +199,12 @@ class TaskRunCard extends StatelessWidget {
     return switch (status) {
       TaskRunStatus.done => (
           Icons.check_circle_rounded,
-          const Color(0xFF34C759),
+          const Color(0xFF2F8F5B),
           'Done',
         ),
       TaskRunStatus.failed => (
           Icons.error_rounded,
-          const Color(0xFFFF3B30),
+          const Color(0xFFC93A2E),
           'Failed',
         ),
       TaskRunStatus.stopped => (

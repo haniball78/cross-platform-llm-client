@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 import '../core/constants.dart';
 import 'hive_service.dart';
+import 'improvement_logic.dart';
 import 'app_log_service.dart';
 
 /// Cloud API service supporting native and OpenAI-compatible providers.
@@ -13,6 +14,165 @@ class CloudService extends GetxService {
   /// One-call provider override for the agent brain. Null means the
   /// provider selected in Settings. Never persisted.
   String? _providerOverride;
+
+  /// Who actually answered the last cloud request — the explicit
+  /// badge source. Set on every successful reply, including a
+  /// fallback provider, so a fallback is never silent.
+  final lastAnsweredProvider = ''.obs;
+  final lastAnsweredModel = ''.obs;
+
+  /// Bumps whenever the usage counter changes, so the Cloud tab
+  /// rebuilds its usage card.
+  final usageVersion = 0.obs;
+
+  /// Usage reported by the provider for the attempt in flight
+  /// (null = not reported; the counter then estimates from text).
+  int? _attemptTokensIn;
+  int? _attemptTokensOut;
+
+  /// Whether the user-ordered fallback chain is on (default on;
+  /// the chain itself only ever contains providers with a saved
+  /// key, and the answering provider is always badged).
+  bool get fallbackEnabled =>
+      _hive.getSetting<bool>(AppConstants.keyCloudFallbackEnabled,
+          defaultValue: true) ??
+      true;
+
+  Future<void> setFallbackEnabled(bool enabled) async {
+    await _hive.setSetting(AppConstants.keyCloudFallbackEnabled, enabled);
+    usageVersion.value++;
+  }
+
+  /// The user's ordered fallback providers (canonical order until
+  /// they reorder it in the Cloud tab).
+  List<String> get fallbackOrder => normalizeFallbackOrder(
+      _hive.getSetting<List>(AppConstants.keyCloudFallbackOrder));
+
+  Future<void> setFallbackOrder(List<String> order) async {
+    await _hive.setSetting(
+        AppConstants.keyCloudFallbackOrder, normalizeFallbackOrder(order));
+    usageVersion.value++;
+  }
+
+  /// True when [provider] has everything it needs to answer.
+  bool isProviderConfigured(String provider) {
+    if (provider == 'custom') {
+      final baseUrl =
+          _hive.getSetting(AppConstants.keyCustomCloudBaseUrl) ?? '';
+      return _keyForProvider(provider).isNotEmpty &&
+          modelNameForProvider(provider, _hive).isNotEmpty &&
+          baseUrl.isNotEmpty;
+    }
+    return _keyForProvider(provider).isNotEmpty;
+  }
+
+  /// The local usage counter: provider|model → entry. Counts only,
+  /// never cost.
+  Map<String, CloudUsageEntry> get usageTable {
+    final raw = _hive.getSetting<Map>(AppConstants.keyCloudUsage);
+    if (raw == null) return {};
+    return {
+      for (final e in raw.entries)
+        if (e.value is Map) '${e.key}': CloudUsageEntry.fromMap(e.value as Map),
+    };
+  }
+
+  Future<void> _recordUsage({
+    required String provider,
+    required bool ok,
+    required String promptText,
+    required String replyText,
+  }) async {
+    final table = recordUsage(
+      usageTable,
+      provider: provider,
+      model: modelNameForProvider(provider, _hive),
+      ok: ok,
+      tokensIn: _attemptTokensIn,
+      tokensOut: _attemptTokensOut,
+      promptText: promptText,
+      replyText: replyText,
+    );
+    await _hive.setSetting(AppConstants.keyCloudUsage,
+        {for (final e in table.entries) e.key: e.value.toMap()});
+    usageVersion.value++;
+  }
+
+  /// Tests a saved key against the provider's model-list endpoint:
+  /// validates the key without generating (no tokens spent). The
+  /// key itself is never returned, logged or shown.
+  Future<({bool ok, String detail})> testProviderKey(String provider) async {
+    if (!isProviderConfigured(provider)) {
+      return (ok: false, detail: 'No key saved for this provider.');
+    }
+    final key = _keyForProvider(provider);
+    final (url, headers) = switch (provider) {
+      'anthropic' => (
+          'https://api.anthropic.com/v1/models',
+          {'x-api-key': key, 'anthropic-version': '2023-06-01'}
+        ),
+      'google' => (AppConstants.googleEndpoint, {'x-goog-api-key': key}),
+      'kimi' => (
+          'https://api.moonshot.ai/v1/models',
+          {'Authorization': 'Bearer $key'}
+        ),
+      'openrouter' => (
+          '${AppConstants.openRouterEndpoint}/models',
+          {'Authorization': 'Bearer $key'}
+        ),
+      'deepseek' => (
+          '${AppConstants.deepSeekEndpoint}/models',
+          {'Authorization': 'Bearer $key'}
+        ),
+      'groq' => (
+          '${AppConstants.groqEndpoint}/models',
+          {'Authorization': 'Bearer $key'}
+        ),
+      'cerebras' => (
+          '${AppConstants.cerebrasEndpoint}/models',
+          {'Authorization': 'Bearer $key'}
+        ),
+      'mistral' => (
+          '${AppConstants.mistralEndpoint}/models',
+          {'Authorization': 'Bearer $key'}
+        ),
+      'nvidia' => (
+          '${AppConstants.nvidiaEndpoint}/models',
+          {'Authorization': 'Bearer $key'}
+        ),
+      'custom' => (
+          '${(_hive.getSetting(AppConstants.keyCustomCloudBaseUrl) ?? '').toString().replaceAll(RegExp(r'/+$'), '')}/models',
+          {'Authorization': 'Bearer $key'}
+        ),
+      _ => (
+          'https://api.openai.com/v1/models',
+          {'Authorization': 'Bearer $key'}
+        ),
+    };
+    try {
+      final response = await http
+          .get(Uri.parse(_endpointFor('test:$provider', url)), headers: headers)
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode == 200) {
+        return (ok: true, detail: 'Key works — provider answered.');
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        return (
+          ok: false,
+          detail: 'Key rejected (${response.statusCode}). Check the key.'
+        );
+      }
+      if (response.statusCode == 429) {
+        return (
+          ok: false,
+          detail: 'Rate-limited (429) — key may be fine, try again later.'
+        );
+      }
+      return (ok: false, detail: 'Provider answered ${response.statusCode}.');
+    } catch (e) {
+      return (ok: false, detail: 'Could not reach the provider — $e');
+    }
+  }
 
   String get _provider =>
       _providerOverride ??
@@ -70,8 +230,7 @@ class CloudService extends GetxService {
       case 'kimi':
         return hive.getSetting(AppConstants.keyKimiModel) ?? 'kimi-k2.6';
       case 'stability':
-        return hive.getSetting(AppConstants.keyStabilityModel) ??
-            'sd3.5-flash';
+        return hive.getSetting(AppConstants.keyStabilityModel) ?? 'sd3.5-flash';
       case 'nvidia':
         return hive.getSetting(AppConstants.keyNvidiaModel) ??
             'meta/llama-3.1-8b-instruct';
@@ -85,8 +244,7 @@ class CloudService extends GetxService {
         return hive.getSetting(AppConstants.keyGroqModel) ??
             'openai/gpt-oss-120b';
       case 'cerebras':
-        return hive.getSetting(AppConstants.keyCerebrasModel) ??
-            'gpt-oss-120b';
+        return hive.getSetting(AppConstants.keyCerebrasModel) ?? 'gpt-oss-120b';
       case 'mistral':
         return hive.getSetting(AppConstants.keyMistralModel) ??
             'mistral-small-latest';
@@ -142,8 +300,7 @@ class CloudService extends GetxService {
   /// model picker, or null when they never picked one. Persisted, so
   /// the pick survives restarts.
   String? get agentPickedProvider {
-    final picked =
-        _hive.getSetting(AppConstants.keyAgentCloudProvider) ?? '';
+    final picked = _hive.getSetting(AppConstants.keyAgentCloudProvider) ?? '';
     return picked.isEmpty ? null : picked;
   }
 
@@ -199,6 +356,7 @@ class CloudService extends GetxService {
   // endpoint) leaves the chat loading forever.
   static const _connectTimeout = Duration(seconds: 30);
   static const _responseTimeout = Duration(seconds: 120);
+
   /// Max gap between streamed chunks. Not const so tests can shorten it.
   static Duration streamIdleTimeout = const Duration(seconds: 60);
 
@@ -286,8 +444,92 @@ class CloudService extends GetxService {
     if (!isConfigured) {
       return 'ERROR: No API key configured for $_provider. Go to Settings.';
     }
+    // Fallback chain: primary first, then the user's ordered
+    // providers. A 429/outage falls through to the next configured
+    // provider; the one that answers is recorded for the badge.
+    // Streaming only falls through before the first token — after
+    // tokens reached the screen a retry would duplicate them.
+    final primary = _provider;
+    final chain = fallbackChain(
+      primary: primary,
+      ordered: fallbackOrder,
+      enabled: fallbackEnabled,
+      isConfigured: isProviderConfigured,
+    );
+    final promptText = messages.map((m) => m['content'] ?? '').join('\n');
+    var streamedAny = false;
+    void trackingToken(String token) {
+      streamedAny = true;
+      onToken?.call(token);
+    }
 
+    var reply = '';
+    for (var i = 0; i < chain.length; i++) {
+      final provider = chain[i];
+      _attemptTokensIn = null;
+      _attemptTokensOut = null;
+      final previous = _providerOverride;
+      _providerOverride = provider;
+      try {
+        reply = await _sendOnce(
+          messages: messages,
+          imageBase64: imageBase64,
+          temperature: temperature,
+          maxTokens: maxTokens,
+          onToken: onToken == null ? null : trackingToken,
+          tools: tools,
+        );
+      } finally {
+        _providerOverride = previous;
+      }
+      final ok = !reply.startsWith('ERROR');
+      await _recordUsage(
+        provider: provider,
+        ok: ok,
+        promptText: promptText,
+        replyText: ok ? reply : '',
+      );
+      if (ok) {
+        lastAnsweredProvider.value = provider;
+        lastAnsweredModel.value = modelNameForProvider(provider, _hive);
+        if (provider != primary) {
+          Get.find<AppLogService>()
+              .info('Cloud fallback: ${cloudProviderLabel(primary)} failed, '
+                  '${cloudProviderLabel(provider)} answered');
+        }
+        return reply;
+      }
+      final canFallThrough =
+          i + 1 < chain.length && !streamedAny && shouldFallbackOnError(reply);
+      if (!canFallThrough) return reply;
+      Get.find<AppLogService>()
+          .warning('Cloud ${cloudProviderLabel(provider)} failed '
+              '(${reply.split('—').first.trim()}), trying '
+              '${cloudProviderLabel(chain[i + 1])}');
+    }
+    return reply;
+  }
+
+  /// One attempt with the currently selected provider (no fallback).
+  Future<String> _sendOnce({
+    required List<Map<String, String>> messages,
+    String? imageBase64,
+    double? temperature,
+    int? maxTokens,
+    void Function(String token)? onToken,
+    List<Map<String, dynamic>>? tools,
+  }) async {
     try {
+      if (onToken != null && _provider == 'anthropic') {
+        return await _streamAnthropic(
+            messages, imageBase64, temperature, maxTokens,
+            onToken: onToken, tools: tools);
+      }
+      if (onToken != null && _provider == 'google') {
+        return await _streamGoogle(
+            messages, imageBase64, temperature, maxTokens,
+            onToken: onToken, tools: tools);
+      }
       if (onToken != null && _supportsStreaming) {
         return await _streamOpenAICompatible(
           endpoint: _openAICompatibleEndpoint,
@@ -305,10 +547,12 @@ class CloudService extends GetxService {
       switch (_provider) {
         case 'anthropic':
           return await _sendAnthropic(
-              messages, imageBase64, temperature, maxTokens);
+              messages, imageBase64, temperature, maxTokens,
+              tools: tools);
         case 'google':
           return await _sendGoogle(
-              messages, imageBase64, temperature, maxTokens);
+              messages, imageBase64, temperature, maxTokens,
+              tools: tools);
         case 'kimi':
           return await _sendKimi(messages, imageBase64, temperature, maxTokens,
               tools: tools);
@@ -327,8 +571,7 @@ class CloudService extends GetxService {
               messages, imageBase64, temperature, maxTokens,
               tools: tools);
         case 'groq':
-          return await _sendGroq(
-              messages, imageBase64, temperature, maxTokens,
+          return await _sendGroq(messages, imageBase64, temperature, maxTokens,
               tools: tools);
         case 'cerebras':
           return await _sendCerebras(
@@ -414,6 +657,10 @@ class CloudService extends GetxService {
             'Custom API';
       case 'kimi':
         return 'Kimi';
+      case 'anthropic':
+        return 'Anthropic';
+      case 'google':
+        return 'Gemini';
       default:
         return 'OpenAI';
     }
@@ -479,27 +726,71 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
+    if (data is Map) _captureOpenAIUsage(data);
     return extractOpenAICompatibleReply(data as Map);
   }
 
   // ─── Anthropic ──────────────────────────────────
 
-  Future<String> _sendAnthropic(
+  /// OpenAI-format tool specs → Anthropic tools
+  /// ({name, description, input_schema}).
+  static List<Map<String, dynamic>> anthropicTools(
+      List<Map<String, dynamic>>? tools) {
+    if (tools == null || tools.isEmpty) return const [];
+    return [
+      for (final tool in tools)
+        if (tool['function'] is Map)
+          {
+            'name': (tool['function'] as Map)['name'],
+            'description': (tool['function'] as Map)['description'] ?? '',
+            'input_schema': (tool['function'] as Map)['parameters'] ??
+                {'type': 'object', 'properties': <String, dynamic>{}},
+          },
+    ];
+  }
+
+  /// Anthropic content blocks → reply text, with tool_use blocks as
+  /// the JSON lines the agent parser reads (same shape as the
+  /// OpenAI-compatible extractor).
+  static String extractAnthropicReply(Map data) {
+    final content = data['content'];
+    if (content is! List) return '';
+    final lines = <String>[];
+    for (final block in content) {
+      if (block is! Map) continue;
+      if (block['type'] == 'tool_use') {
+        final name = block['name']?.toString() ?? '';
+        if (name.isEmpty) continue;
+        final input = block['input'];
+        lines.add(jsonEncode({
+          'name': name,
+          'arguments': input is Map
+              ? Map<String, dynamic>.from(input)
+              : <String, dynamic>{},
+        }));
+      } else if (block['type'] == 'text') {
+        final text = block['text']?.toString() ?? '';
+        if (text.isNotEmpty) lines.add(text);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  Map<String, dynamic> _anthropicBody(
     List<Map<String, String>> messages,
     String? imageBase64,
     double? temperature,
-    int? maxTokens,
-  ) async {
-    // Extract system message
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+    bool stream = false,
+  }) {
     String? systemMsg;
     final apiMessages = <Map<String, dynamic>>[];
-
     for (final msg in messages) {
       if (msg['role'] == 'system') {
         systemMsg = msg['content'];
         continue;
       }
-
       if (msg['role'] == 'user' &&
           imageBase64 != null &&
           msg == messages.last) {
@@ -519,12 +810,11 @@ class CloudService extends GetxService {
         });
       } else {
         apiMessages.add({
-          'role': msg['role'],
+          'role': msg['role'] == 'assistant' ? 'assistant' : 'user',
           'content': msg['content'],
         });
       }
     }
-
     final body = <String, dynamic>{
       'model': _model,
       'messages': apiMessages,
@@ -532,83 +822,420 @@ class CloudService extends GetxService {
       'temperature': temperature ?? AppConstants.defaultTemperature,
     };
     if (systemMsg != null) body['system'] = systemMsg;
+    final converted = anthropicTools(tools);
+    if (converted.isNotEmpty) body['tools'] = converted;
+    if (stream) body['stream'] = true;
+    return body;
+  }
 
+  void _captureAnthropicUsage(Map data) {
+    final usage = data['usage'];
+    if (usage is Map) {
+      _attemptTokensIn =
+          (usage['input_tokens'] as num?)?.toInt() ?? _attemptTokensIn;
+      _attemptTokensOut =
+          (usage['output_tokens'] as num?)?.toInt() ?? _attemptTokensOut;
+    }
+  }
+
+  Future<String> _sendAnthropic(
+    List<Map<String, String>> messages,
+    String? imageBase64,
+    double? temperature,
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) async {
     final response = await _post(
-      Uri.parse(AppConstants.anthropicEndpoint),
+      Uri.parse(_endpointFor('anthropic', AppConstants.anthropicEndpoint)),
       headers: {
         'x-api-key': _apiKey,
         'anthropic-version': '2023-06-01',
         'Content-Type': 'application/json',
       },
-      body: jsonEncode(body),
+      body: jsonEncode(_anthropicBody(
+          messages, imageBase64, temperature, maxTokens,
+          tools: tools)),
     );
-
     if (response.statusCode != 200) {
       return 'ERROR: Anthropic returned ${response.statusCode} — ${response.body}';
     }
-
     final data = jsonDecode(response.body);
-    final content = data['content'] as List;
-    return content.isNotEmpty ? content[0]['text'] ?? '' : '';
+    if (data is Map) _captureAnthropicUsage(data);
+    return data is Map ? extractAnthropicReply(data) : '';
+  }
+
+  /// Anthropic SSE streaming: text deltas stream to [onToken];
+  /// tool_use blocks accumulate and return as JSON lines at the end
+  /// (the agent parser's shape), exactly like the one-shot path.
+  Future<String> _streamAnthropic(
+    List<Map<String, String>> messages,
+    String? imageBase64,
+    double? temperature,
+    int? maxTokens, {
+    required void Function(String token) onToken,
+    List<Map<String, dynamic>>? tools,
+  }) async {
+    for (var attempt = 0;; attempt++) {
+      final client = http.Client();
+      _activeStreamClient = client;
+      try {
+        final request = http.Request(
+            'POST',
+            Uri.parse(
+                _endpointFor('anthropic', AppConstants.anthropicEndpoint)));
+        request.headers.addAll({
+          'x-api-key': _apiKey,
+          'anthropic-version': '2023-06-01',
+          'Content-Type': 'application/json',
+          'Accept': 'text/event-stream',
+        });
+        request.body = jsonEncode(_anthropicBody(
+            messages, imageBase64, temperature, maxTokens,
+            tools: tools, stream: true));
+        final response = await client.send(request).timeout(_connectTimeout);
+        if (response.statusCode == 429 && attempt == 0) {
+          final wait = retryDelayFor429Headers(response.headers);
+          await response.stream.bytesToString();
+          await Future.delayed(wait);
+          continue;
+        }
+        if (response.statusCode != 200) {
+          final body = await response.stream.bytesToString();
+          return 'ERROR: Anthropic returned ${response.statusCode} — $body';
+        }
+        final buffer = StringBuffer();
+        final toolCalls = <int, ({String name, StringBuffer json})>{};
+        var finished = false;
+        String? streamError;
+        final lines = response.stream
+            .timeout(streamIdleTimeout)
+            .transform(utf8.decoder)
+            .transform(const LineSplitter());
+        await for (final line in lines) {
+          final trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          Map? data;
+          try {
+            final decoded = jsonDecode(trimmed.substring(5).trim());
+            if (decoded is Map) data = decoded;
+          } catch (_) {
+            continue;
+          }
+          if (data == null) continue;
+          switch (data['type']) {
+            case 'message_start':
+              final message = data['message'];
+              if (message is Map) _captureAnthropicUsage(message);
+            case 'message_delta':
+              _captureAnthropicUsage(data);
+            case 'content_block_start':
+              final block = data['content_block'];
+              final index = (data['index'] as num?)?.toInt() ?? 0;
+              if (block is Map && block['type'] == 'tool_use') {
+                toolCalls[index] = (
+                  name: block['name']?.toString() ?? '',
+                  json: StringBuffer(),
+                );
+              }
+            case 'content_block_delta':
+              final delta = data['delta'];
+              final index = (data['index'] as num?)?.toInt() ?? 0;
+              if (delta is Map && delta['type'] == 'text_delta') {
+                final token = delta['text']?.toString() ?? '';
+                if (token.isNotEmpty) {
+                  buffer.write(token);
+                  onToken(token);
+                }
+              } else if (delta is Map && delta['type'] == 'input_json_delta') {
+                toolCalls[index]
+                    ?.json
+                    .write(delta['partial_json']?.toString() ?? '');
+              }
+            case 'message_stop':
+              finished = true;
+            case 'error':
+              final error = data['error'];
+              streamError =
+                  error is Map ? '${error['message'] ?? error}' : '$error';
+          }
+        }
+        final text = buffer.toString();
+        if (streamError != null) {
+          return text.isEmpty
+              ? 'ERROR: Anthropic returned an error — $streamError'
+              : '$text\n\n⚠️ Anthropic stopped with an error: $streamError';
+        }
+        final callLines = <String>[];
+        for (final call in toolCalls.values) {
+          if (call.name.isEmpty) continue;
+          dynamic args;
+          try {
+            args = jsonDecode(call.json.toString());
+          } catch (_) {
+            args = <String, dynamic>{};
+          }
+          callLines.add(jsonEncode({
+            'name': call.name,
+            'arguments': args is Map ? Map<String, dynamic>.from(args) : {},
+          }));
+        }
+        if (callLines.isNotEmpty) {
+          return [if (text.isNotEmpty) text, ...callLines].join('\n');
+        }
+        if (text.isEmpty) {
+          return 'ERROR: Anthropic returned an empty response.';
+        }
+        if (!finished) {
+          return '$text\n\n⚠️ The response was cut off before it finished.';
+        }
+        return text;
+      } finally {
+        if (identical(_activeStreamClient, client)) {
+          _activeStreamClient = null;
+        }
+        client.close();
+      }
+    }
   }
 
   // ─── Google Gemini ──────────────────────────────
+
+  /// OpenAI-format tool specs → Gemini functionDeclarations.
+  static List<Map<String, dynamic>> geminiTools(
+      List<Map<String, dynamic>>? tools) {
+    if (tools == null || tools.isEmpty) return const [];
+    final declarations = [
+      for (final tool in tools)
+        if (tool['function'] is Map)
+          {
+            'name': (tool['function'] as Map)['name'],
+            'description': (tool['function'] as Map)['description'] ?? '',
+            'parameters': (tool['function'] as Map)['parameters'] ??
+                {'type': 'object', 'properties': <String, dynamic>{}},
+          },
+    ];
+    if (declarations.isEmpty) return const [];
+    return [
+      {'functionDeclarations': declarations}
+    ];
+  }
+
+  /// Gemini candidate parts → reply text, with functionCall parts
+  /// as the JSON lines the agent parser reads.
+  static String extractGeminiReply(Map data) {
+    final candidates = data['candidates'];
+    if (candidates is! List || candidates.isEmpty) return '';
+    final content = (candidates.first as Map?)?['content'];
+    final parts = content is Map ? content['parts'] : null;
+    if (parts is! List) return '';
+    final lines = <String>[];
+    for (final part in parts) {
+      if (part is! Map) continue;
+      final call = part['functionCall'];
+      if (call is Map) {
+        final name = call['name']?.toString() ?? '';
+        if (name.isEmpty) continue;
+        final args = call['args'];
+        lines.add(jsonEncode({
+          'name': name,
+          'arguments': args is Map
+              ? Map<String, dynamic>.from(args)
+              : <String, dynamic>{},
+        }));
+      } else {
+        final text = part['text']?.toString() ?? '';
+        if (text.isNotEmpty) lines.add(text);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  Map<String, dynamic> _geminiBody(
+    List<Map<String, String>> messages,
+    String? imageBase64,
+    double? temperature,
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) {
+    String? systemMsg;
+    final contents = <Map<String, dynamic>>[];
+    for (final msg in messages) {
+      if (msg['role'] == 'system') {
+        systemMsg = msg['content'];
+        continue;
+      }
+      final parts = <Map<String, dynamic>>[
+        {'text': msg['content'] ?? ''},
+      ];
+      if (msg['role'] == 'user' &&
+          imageBase64 != null &&
+          msg == messages.last) {
+        parts.add({
+          'inline_data': {
+            'mime_type': 'image/jpeg',
+            'data': imageBase64,
+          }
+        });
+      }
+      contents.add({
+        'role': msg['role'] == 'assistant' ? 'model' : 'user',
+        'parts': parts,
+      });
+    }
+    final body = <String, dynamic>{
+      'contents': contents,
+      'generationConfig': {
+        'temperature': temperature ?? AppConstants.defaultTemperature,
+        'maxOutputTokens': maxTokens ?? AppConstants.defaultMaxTokens,
+      },
+    };
+    if (systemMsg != null && systemMsg.isNotEmpty) {
+      body['systemInstruction'] = {
+        'parts': [
+          {'text': systemMsg}
+        ]
+      };
+    }
+    final converted = geminiTools(tools);
+    if (converted.isNotEmpty) body['tools'] = converted;
+    return body;
+  }
+
+  void _captureGeminiUsage(Map data) {
+    final usage = data['usageMetadata'];
+    if (usage is Map) {
+      _attemptTokensIn =
+          (usage['promptTokenCount'] as num?)?.toInt() ?? _attemptTokensIn;
+      _attemptTokensOut =
+          (usage['candidatesTokenCount'] as num?)?.toInt() ?? _attemptTokensOut;
+    }
+  }
+
+  String get _geminiUrl {
+    final override = testEndpointOverrides['google'];
+    if (override != null) return override;
+    return '${AppConstants.googleEndpoint}/$_model:generateContent';
+  }
 
   Future<String> _sendGoogle(
     List<Map<String, String>> messages,
     String? imageBase64,
     double? temperature,
-    int? maxTokens,
-  ) async {
-    final parts = <Map<String, dynamic>>[];
-
-    // Combine all messages into parts
-    for (final msg in messages) {
-      parts.add({'text': '${msg['role']}: ${msg['content']}'});
-    }
-
-    // Add image if present
-    if (imageBase64 != null) {
-      parts.add({
-        'inline_data': {
-          'mime_type': 'image/jpeg',
-          'data': imageBase64,
-        }
-      });
-    }
-
+    int? maxTokens, {
+    List<Map<String, dynamic>>? tools,
+  }) async {
     // Key goes in a header, not the URL, so it can't leak via exception
     // messages (http's ClientException includes the full URI).
-    final url = '${AppConstants.googleEndpoint}/$_model:generateContent';
-
     final response = await _post(
-      Uri.parse(url),
+      Uri.parse(_geminiUrl),
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': _apiKey,
       },
-      body: jsonEncode({
-        'contents': [
-          {'parts': parts}
-        ],
-        'generationConfig': {
-          'temperature': temperature ?? AppConstants.defaultTemperature,
-          'maxOutputTokens': maxTokens ?? AppConstants.defaultMaxTokens,
-        },
-      }),
+      body: jsonEncode(_geminiBody(
+          messages, imageBase64, temperature, maxTokens,
+          tools: tools)),
     );
-
     if (response.statusCode != 200) {
       return 'ERROR: Google returned ${response.statusCode} — ${response.body}';
     }
-
     final data = jsonDecode(response.body);
-    final candidates = data['candidates'] as List?;
-    if (candidates != null && candidates.isNotEmpty) {
-      final contentParts = candidates[0]['content']['parts'] as List;
-      return contentParts.map((p) => p['text'] ?? '').join('');
+    if (data is Map) _captureGeminiUsage(data);
+    return data is Map ? extractGeminiReply(data) : '';
+  }
+
+  /// Gemini SSE streaming (streamGenerateContent?alt=sse): text
+  /// parts stream to [onToken]; functionCall parts return as JSON
+  /// lines at the end, like the one-shot path.
+  Future<String> _streamGoogle(
+    List<Map<String, String>> messages,
+    String? imageBase64,
+    double? temperature,
+    int? maxTokens, {
+    required void Function(String token) onToken,
+    List<Map<String, dynamic>>? tools,
+  }) async {
+    final url = testEndpointOverrides['google'] ??
+        '${AppConstants.googleEndpoint}/$_model:streamGenerateContent?alt=sse';
+    for (var attempt = 0;; attempt++) {
+      final client = http.Client();
+      _activeStreamClient = client;
+      try {
+        final request = http.Request('POST', Uri.parse(url));
+        request.headers.addAll({
+          'Content-Type': 'application/json',
+          'x-goog-api-key': _apiKey,
+          'Accept': 'text/event-stream',
+        });
+        request.body = jsonEncode(_geminiBody(
+            messages, imageBase64, temperature, maxTokens,
+            tools: tools));
+        final response = await client.send(request).timeout(_connectTimeout);
+        if (response.statusCode == 429 && attempt == 0) {
+          final wait = retryDelayFor429Headers(response.headers);
+          await response.stream.bytesToString();
+          await Future.delayed(wait);
+          continue;
+        }
+        if (response.statusCode != 200) {
+          final body = await response.stream.bytesToString();
+          return 'ERROR: Google returned ${response.statusCode} — $body';
+        }
+        final buffer = StringBuffer();
+        final callLines = <String>[];
+        String? streamError;
+        final lines = response.stream
+            .timeout(streamIdleTimeout)
+            .transform(utf8.decoder)
+            .transform(const LineSplitter());
+        await for (final line in lines) {
+          final trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          Map? data;
+          try {
+            final decoded = jsonDecode(trimmed.substring(5).trim());
+            if (decoded is Map) data = decoded;
+          } catch (_) {
+            continue;
+          }
+          if (data == null) continue;
+          if (data['error'] != null) {
+            final error = data['error'];
+            streamError =
+                error is Map ? '${error['message'] ?? error}' : '$error';
+            break;
+          }
+          _captureGeminiUsage(data);
+          final reply = extractGeminiReply(data);
+          for (final part in reply.split('\n')) {
+            if (part.startsWith('{"name"')) {
+              callLines.add(part);
+            } else if (part.isNotEmpty) {
+              buffer.write(part);
+              onToken(part);
+            }
+          }
+        }
+        final text = buffer.toString();
+        if (streamError != null) {
+          return text.isEmpty
+              ? 'ERROR: Google returned an error — $streamError'
+              : '$text\n\n⚠️ Google stopped with an error: $streamError';
+        }
+        if (callLines.isNotEmpty) {
+          return [if (text.isNotEmpty) text, ...callLines].join('\n');
+        }
+        if (text.isEmpty) {
+          return 'ERROR: Google returned an empty response.';
+        }
+        return text;
+      } finally {
+        if (identical(_activeStreamClient, client)) {
+          _activeStreamClient = null;
+        }
+        client.close();
+      }
     }
-    return '';
   }
 
   // ─── Kimi (Moonshot AI — OpenAI-compatible) ─────
@@ -646,6 +1273,7 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
+    if (data is Map) _captureOpenAIUsage(data);
     return extractOpenAICompatibleReply(data as Map);
   }
 
@@ -698,6 +1326,7 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
+    if (data is Map) _captureOpenAIUsage(data);
     return extractOpenAICompatibleReply(data as Map);
   }
 
@@ -860,7 +1489,18 @@ class CloudService extends GetxService {
     }
 
     final data = jsonDecode(response.body);
+    if (data is Map) _captureOpenAIUsage(data);
     return extractOpenAICompatibleReply(data as Map);
+  }
+
+  void _captureOpenAIUsage(Map data) {
+    final usage = data['usage'];
+    if (usage is Map) {
+      _attemptTokensIn =
+          (usage['prompt_tokens'] as num?)?.toInt() ?? _attemptTokensIn;
+      _attemptTokensOut =
+          (usage['completion_tokens'] as num?)?.toInt() ?? _attemptTokensOut;
+    }
   }
 
   /// Builds the OpenAI-compatible request body. When [tools] is
@@ -984,71 +1624,72 @@ class CloudService extends GetxService {
           return 'ERROR: $providerLabel returned ${response.statusCode} — $body';
         }
 
-      final buffer = StringBuffer();
-      final lines = response.stream
-          .timeout(streamIdleTimeout)
-          .transform(utf8.decoder)
-          .transform(const LineSplitter());
+        final buffer = StringBuffer();
+        final lines = response.stream
+            .timeout(streamIdleTimeout)
+            .transform(utf8.decoder)
+            .transform(const LineSplitter());
 
-      // Providers can fail after the 200 (rate limits, moderation, upstream
-      // errors) by sending an error event, or just drop the connection. Track
-      // both so they aren't shown as a normal, complete reply.
-      var finished = false;
-      String? streamError;
+        // Providers can fail after the 200 (rate limits, moderation, upstream
+        // errors) by sending an error event, or just drop the connection. Track
+        // both so they aren't shown as a normal, complete reply.
+        var finished = false;
+        String? streamError;
 
-      await for (final line in lines) {
-        final trimmed = line.trim();
-        if (trimmed.isEmpty || !trimmed.startsWith('data:')) continue;
+        await for (final line in lines) {
+          final trimmed = line.trim();
+          if (trimmed.isEmpty || !trimmed.startsWith('data:')) continue;
 
-        final payload = trimmed.substring(5).trim();
-        if (payload == '[DONE]') {
-          finished = true;
-          break;
+          final payload = trimmed.substring(5).trim();
+          if (payload == '[DONE]') {
+            finished = true;
+            break;
+          }
+
+          Map? data;
+          try {
+            final decoded = jsonDecode(payload);
+            if (decoded is Map) data = decoded;
+          } catch (_) {
+            continue; // Malformed keep-alive chunk.
+          }
+          if (data == null) continue;
+          _captureOpenAIUsage(data);
+
+          final error = data['error'];
+          if (error != null) {
+            streamError = error is Map
+                ? '${error['message'] ?? error['code'] ?? error}'
+                : '$error';
+            break;
+          }
+
+          final choices = data['choices'];
+          final choice =
+              choices is List && choices.isNotEmpty ? choices.first : null;
+          if (choice is! Map) continue;
+          if (choice['finish_reason'] != null) finished = true;
+          final delta = choice['delta'];
+          final token = delta is Map ? delta['content']?.toString() : null;
+          if (token != null && token.isNotEmpty) {
+            buffer.write(token);
+            onToken(token);
+          }
         }
 
-        Map? data;
-        try {
-          final decoded = jsonDecode(payload);
-          if (decoded is Map) data = decoded;
-        } catch (_) {
-          continue; // Malformed keep-alive chunk.
+        final text = buffer.toString();
+        if (streamError != null) {
+          return text.isEmpty
+              ? 'ERROR: $providerLabel returned an error — $streamError'
+              : '$text\n\n⚠️ $providerLabel stopped with an error: $streamError';
         }
-        if (data == null) continue;
-
-        final error = data['error'];
-        if (error != null) {
-          streamError = error is Map
-              ? '${error['message'] ?? error['code'] ?? error}'
-              : '$error';
-          break;
+        if (text.isEmpty) {
+          return 'ERROR: $providerLabel returned an empty response.';
         }
-
-        final choices = data['choices'];
-        final choice =
-            choices is List && choices.isNotEmpty ? choices.first : null;
-        if (choice is! Map) continue;
-        if (choice['finish_reason'] != null) finished = true;
-        final delta = choice['delta'];
-        final token = delta is Map ? delta['content']?.toString() : null;
-        if (token != null && token.isNotEmpty) {
-          buffer.write(token);
-          onToken(token);
+        if (!finished) {
+          return '$text\n\n⚠️ The response was cut off before it finished.';
         }
-      }
-
-      final text = buffer.toString();
-      if (streamError != null) {
-        return text.isEmpty
-            ? 'ERROR: $providerLabel returned an error — $streamError'
-            : '$text\n\n⚠️ $providerLabel stopped with an error: $streamError';
-      }
-      if (text.isEmpty) {
-        return 'ERROR: $providerLabel returned an empty response.';
-      }
-      if (!finished) {
-        return '$text\n\n⚠️ The response was cut off before it finished.';
-      }
-      return text;
+        return text;
       } finally {
         if (identical(_activeStreamClient, client)) {
           _activeStreamClient = null;

@@ -178,16 +178,21 @@ class _ChatDrawerState extends State<ChatDrawer> {
   /// The sessions the list currently shows (blank shells hidden except
   /// the open one, search filter applied). Shared by the list and by
   /// the selection bar's Select-all, so both agree on what is visible.
+  /// Full-text matches for the current query: chat id → snippet.
+  /// Recomputed per build while searching (local Hive read only).
+  Map<String, String> get _searchSnippets =>
+      _query.isEmpty ? const {} : _chat.searchAllChats(_query);
+
   List<ChatSession> _visibleSessions() {
     final current = _chat.currentSessionId.value;
-    return _chat.sessions
+    final visible = _chat.sessions
         .where(
             (s) => (s.lastMessage ?? '').trim().isNotEmpty || s.id == current)
-        .where((s) =>
-            _query.isEmpty ||
-            s.title.toLowerCase().contains(_query) ||
-            (s.lastMessage ?? '').toLowerCase().contains(_query))
         .toList();
+    if (_query.isEmpty) return visible;
+    // Full-text: titles + every saved message body.
+    final matches = _searchSnippets;
+    return visible.where((s) => matches.containsKey(s.id)).toList();
   }
 
   /// Buckets sessions (already sorted newest first) into date sections.
@@ -216,10 +221,10 @@ class _ChatDrawerState extends State<ChatDrawer> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final text = isDark ? Colors.white : const Color(0xFF0B0B0C);
-    final muted = isDark ? const Color(0xFF8E8E93) : const Color(0xFF6E6E73);
+    final text = isDark ? Colors.white : const Color(0xFF1A1F1C);
+    final muted = isDark ? const Color(0xFFA9B0A4) : const Color(0xFF6B7268);
     final accent = isDark ? const Color(0xFF3FA37A) : const Color(0xFF1D5C43);
-    final bg = isDark ? const Color(0xFF0E0E10) : const Color(0xFFF7F7F8);
+    final bg = isDark ? const Color(0xFF121613) : const Color(0xFFF4F1EA);
     final field = isDark
         ? Colors.white.withValues(alpha: 0.07)
         : Colors.black.withValues(alpha: 0.05);
@@ -364,6 +369,9 @@ class _ChatDrawerState extends State<ChatDrawer> {
                   for (final s in g.$2)
                     _SessionRow(
                       session: s,
+                      snippet: _query.isEmpty
+                          ? null
+                          : _searchSnippets[s.id],
                       active: s.id == current,
                       text: text,
                       selected: selected,
@@ -441,6 +449,9 @@ class _ChatDrawerState extends State<ChatDrawer> {
 
 class _SessionRow extends StatelessWidget {
   final ChatSession session;
+
+  /// Search-result snippet around the match, when searching.
+  final String? snippet;
   final bool active;
   final Color text;
   final Color selected;
@@ -453,6 +464,7 @@ class _SessionRow extends StatelessWidget {
 
   const _SessionRow({
     required this.session,
+    this.snippet,
     required this.active,
     required this.text,
     required this.selected,
@@ -489,14 +501,29 @@ class _SessionRow extends StatelessWidget {
                 const SizedBox(width: 10),
               ],
               Expanded(
-                child: Text(session.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                        fontSize: 15,
-                        letterSpacing: -0.15,
-                        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                        color: text)),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(session.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                            fontSize: 15,
+                            letterSpacing: -0.15,
+                            fontWeight:
+                                active ? FontWeight.w600 : FontWeight.w400,
+                            color: text)),
+                    if (snippet != null && snippet!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(snippet!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                              fontSize: 12.5, height: 1.35, color: muted)),
+                    ],
+                  ],
+                ),
               ),
             ]),
           ),

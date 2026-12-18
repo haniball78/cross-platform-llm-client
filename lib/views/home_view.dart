@@ -87,6 +87,9 @@ class _HomeViewState extends State<HomeView> {
                 lazy(4, const SettingsView()),
               ],
             );
+            // Light section-switch motion: the stack keeps every
+            // visited tab alive; only opacity/rise animate.
+            final animated = _SectionMotion(tab: tab, child: content);
             if (_isWide) {
               return Row(children: [
                 _buildSidebar(context, isDark),
@@ -96,10 +99,10 @@ class _HomeViewState extends State<HomeView> {
                     color: isDark
                         ? Colors.white.withValues(alpha: 0.08)
                         : Colors.black.withValues(alpha: 0.08)),
-                Expanded(child: content),
+                Expanded(child: animated),
               ]);
             }
-            return content;
+            return animated;
           }),
           bottomNavigationBar: showFirstRun
               ? null
@@ -288,4 +291,55 @@ class _NavItem {
   final String label;
   const _NavItem(
       {required this.icon, required this.activeIcon, required this.label});
+}
+
+/// Light section-switch motion without remounting the tab stack:
+/// the child element (and every visited tab's state) survives;
+/// only opacity and a 6dp rise animate on tab change.
+class _SectionMotion extends StatefulWidget {
+  final int tab;
+  final Widget child;
+  const _SectionMotion({required this.tab, required this.child});
+
+  @override
+  State<_SectionMotion> createState() => _SectionMotionState();
+}
+
+class _SectionMotionState extends State<_SectionMotion>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+    value: 1,
+  );
+
+  @override
+  void didUpdateWidget(_SectionMotion oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tab != widget.tab) {
+      _controller.forward(from: 0.55);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final value = Curves.easeOutCubic.transform(_controller.value);
+        return Opacity(
+          opacity: value.clamp(0.0, 1.0),
+          child: Transform.translate(
+              offset: Offset(0, 6 * (1 - value)), child: child),
+        );
+      },
+      child: widget.child,
+    );
+  }
 }

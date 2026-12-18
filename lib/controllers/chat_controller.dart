@@ -29,6 +29,7 @@ import '../services/hive_service.dart';
 import '../services/inference_service.dart';
 import '../services/memory_facts.dart';
 import '../services/cloud_service.dart';
+import '../services/improvement_logic.dart';
 import '../services/context_builder.dart';
 import '../services/local_image_service.dart';
 import '../services/agent_service.dart';
@@ -73,6 +74,84 @@ class ChatController extends GetxController {
   // State
   final sessions = <ChatSession>[].obs;
   final messages = <ChatMessage>[].obs;
+
+  /// In-conversation search: non-empty filters the message list to
+  /// matches (with a count + clear bar in the chat view).
+  final chatSearchQuery = ''.obs;
+  final chatSearchOpen = false.obs;
+
+  List<ChatMessage> get visibleMessages {
+    final q = chatSearchQuery.value.trim().toLowerCase();
+    if (q.isEmpty) return messages;
+    return messages
+        .where((m) => m.content.toLowerCase().contains(q))
+        .toList();
+  }
+
+  int get chatSearchMatchCount => chatSearchQuery.value.trim().isEmpty
+      ? 0
+      : searchMessageIndices(
+              messages.map((m) => m.content).toList(),
+              chatSearchQuery.value)
+          .length;
+
+  void closeChatSearch() {
+    chatSearchOpen.value = false;
+    chatSearchQuery.value = '';
+  }
+
+  /// This conversation as plain text (export/share/copy).
+  String exportCurrentChatText() {
+    final session =
+        sessions.firstWhereOrNull((s) => s.id == currentSessionId.value);
+    return exportConversationText(
+      title: session?.title ?? 'MindLoca chat',
+      messages: [
+        for (final m in messages)
+          (
+            role: m.role,
+            content: m.role == 'assistant'
+                ? splitThoughtTags(m.content).answer
+                : m.content,
+            timestamp: m.timestamp,
+            sourceLabel: m.sourceLabel,
+            attachmentName: m.fileName ??
+                (m.imageBase64 != null ? 'image' : null),
+          ),
+      ],
+    );
+  }
+
+  /// Full-text chat search for the drawer: titles + every saved
+  /// message body, newest chat first. Returns chat id → snippet.
+  Map<String, String> searchAllChats(String query) {
+    final q = query.trim();
+    if (q.isEmpty) return const {};
+    final byChat = <String, List<String>>{};
+    for (final raw in _hive.getAllMessages()) {
+      final chatId = '${raw['chatId'] ?? ''}';
+      final content = '${raw['content'] ?? ''}';
+      if (chatId.isEmpty || content.isEmpty) continue;
+      (byChat[chatId] ??= []).add(content);
+    }
+    final ids = searchChats(
+      query: q,
+      chatIdsNewestFirst: sessions.map((s) => s.id).toList(),
+      titles: {for (final s in sessions) s.id: s.title},
+      messagesByChat: byChat,
+    );
+    return {
+      for (final id in ids)
+        id: () {
+          for (final content in byChat[id] ?? const <String>[]) {
+            if (content.toLowerCase().contains(q.toLowerCase())) {
+              return searchSnippet(content, q);
+            }
+          }
+          return sessions.firstWhereOrNull((s) => s.id == id)?.title ?? '';
+        }(),
+    };
+  }
   final currentSessionId = ''.obs;
   // Phase 4 — the space the current chat runs in. The session stores the
   // id; this is the live, observable copy the UI and prompt read.
@@ -1320,6 +1399,10 @@ class ChatController extends GetxController {
       }
 
       String rawResponse;
+      // Source badge for the saved reply: who actually answered.
+      String? sourceKind;
+      String? sourceProvider;
+      String? sourceModel;
       // Base image message saved BEFORE face refinement runs, so a
       // refine crash/failure can never lose the finished base
       // image. The refined result updates this same message.
@@ -1417,10 +1500,18 @@ class ChatController extends GetxController {
             (loop.stopped
                 ? 'Stopped.'
                 : 'The model stopped without a final answer.');
+        final agent = Get.find<AgentService>();
+        sourceKind = agent.lastBrainKind;
+        sourceProvider = agent.lastBrainProvider == null
+            ? null
+            : cloudProviderLabel(agent.lastBrainProvider!);
+        sourceModel = agent.lastBrainModel;
       } else if (inferenceMode == 'local') {
         final localImage = Get.find<LocalImageService>();
 
         if (localImage.isModelLoaded.value) {
+          sourceKind = 'local';
+          sourceModel = localImage.loadedModelName.value;
           // Local image generation
           final imageNotifications =
               Get.find<ImageGenerationNotificationService>();
@@ -1490,6 +1581,8 @@ class ChatController extends GetxController {
                 role: 'assistant',
                 content: 'Here is your generated image:',
                 imageBase64: await compute(base64Encode, basePngBytes),
+                sourceKind: 'local',
+                sourceModel: localImage.loadedModelName.value,
               );
               baseImageMessageId = baseMsg.id;
               messages.add(baseMsg);
@@ -1556,6 +1649,8 @@ class ChatController extends GetxController {
           }
         } else {
           final inference = Get.find<InferenceService>();
+          sourceKind = 'local';
+          sourceModel = inference.loadedModelName.value;
 
           // LiteRT models can consume image/audio attachments. GGUF currently
           // returns a clear unsupported message from the inference layer.
@@ -1591,6 +1686,17 @@ class ChatController extends GetxController {
             _scrollToBottom();
           },
         );
+      }
+
+      if (inferenceMode != 'local' && sourceKind == null) {
+        final cloud = Get.find<CloudService>();
+        if (cloud.lastAnsweredProvider.value.isNotEmpty &&
+            !rawResponse.startsWith('ERROR')) {
+          sourceKind = 'cloud';
+          sourceProvider =
+              cloudProviderLabel(cloud.lastAnsweredProvider.value);
+          sourceModel = cloud.lastAnsweredModel.value;
+        }
       }
 
       // A JSON plan must never reach the user as raw text: in the
@@ -1646,6 +1752,9 @@ class ChatController extends GetxController {
         tokensPerSec: tps,
         thoughtDurationSeconds: thoughtDurationSeconds,
         imageGenDurationMs: genDurationMs,
+        sourceKind: sourceKind,
+        sourceProvider: sourceProvider,
+        sourceModel: sourceModel,
       );
       messages.add(aiMsg);
       _hive.saveMessage(aiMsg.id, aiMsg.toMap());
@@ -1736,7 +1845,7 @@ class ChatController extends GetxController {
         await _hive.saveSession(updated.id, updated.toMap());
         _replaceSession(updated);
       }
-      _saveAssistantMessage(content: result.text);
+      _saveAssistantMessage(content: result.text, sourceKind: 'opencode');
     } catch (e) {
       if (generationId != _generationSerial) return;
       Get.find<AppLogService>()
@@ -1799,6 +1908,9 @@ class ChatController extends GetxController {
     String? imageBase64,
     double? tokensPerSec,
     int? thoughtDurationSeconds,
+    String? sourceKind,
+    String? sourceProvider,
+    String? sourceModel,
   }) {
     final aiMsg = ChatMessage(
       id: _uuid.v4(),
@@ -1808,6 +1920,9 @@ class ChatController extends GetxController {
       imageBase64: imageBase64,
       tokensPerSec: tokensPerSec,
       thoughtDurationSeconds: thoughtDurationSeconds,
+      sourceKind: sourceKind,
+      sourceProvider: sourceProvider,
+      sourceModel: sourceModel,
     );
     messages.add(aiMsg);
     _hive.saveMessage(aiMsg.id, aiMsg.toMap());

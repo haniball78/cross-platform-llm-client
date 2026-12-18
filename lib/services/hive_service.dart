@@ -93,6 +93,14 @@ class HiveService extends GetxService {
         .toList();
   }
 
+  /// Every saved message (full-text chat search). Read-only.
+  List<Map<dynamic, dynamic>> getAllMessages() {
+    return _messagesBox.values
+        .whereType<Map>()
+        .map((v) => Map<dynamic, dynamic>.from(v))
+        .toList();
+  }
+
   Future<void> saveMessage(String id, Map<String, dynamic> data) async {
     await _messagesBox.put(id, data);
   }

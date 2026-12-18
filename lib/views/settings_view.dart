@@ -17,6 +17,8 @@ import '../services/background_task_service.dart';
 import '../services/local_image_service.dart';
 import '../services/update_service.dart';
 import '../services/device_info_service.dart';
+import '../services/improvement_logic.dart';
+import '../models/task_run.dart';
 import '../services/device_info_native.dart' as platform_info;
 import '../ffi/sd_ffi_bindings.dart';
 import '../services/overlay_service.dart';
@@ -62,6 +64,11 @@ class _BotLetterAvatar extends StatelessWidget {
 }
 
 enum SettingsMode { settings, agent }
+
+/// Settings search query (Settings section only). Top-level so the
+/// stateless view keeps it across rebuilds; cleared by the field's
+/// clear button.
+final _settingsSearchQuery = ''.obs;
 
 /// Settings (5 groups) and Agent sections share one implementation:
 /// reorganization moved sections between tabs, nothing was deleted.
@@ -114,10 +121,38 @@ class SettingsView extends GetView<SettingsController> {
         final device = Get.find<DeviceInfoService>();
         final showUpdates =
             UpdateService.isSupported && Get.isRegistered<UpdateService>();
+        final searching = mode == SettingsMode.settings &&
+            _settingsSearchQuery.value.trim().isNotEmpty;
         return ListView(
           padding: kPagePadding,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           children: [
-            if (mode == SettingsMode.settings) ...[
+            if (!searching && mode == SettingsMode.settings) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: TextField(
+                  onChanged: (v) => _settingsSearchQuery.value = v,
+                  style: t.body,
+                  decoration: appInputDecoration(
+                    context,
+                    hint: arEn('ابحث في الإعدادات…', 'Search settings…'),
+                    prefix:
+                        Icon(Icons.search_rounded, size: 20, color: t.muted),
+                    suffix: searching
+                        ? IconButton(
+                            tooltip: arEn('امسح', 'Clear'),
+                            icon: Icon(Icons.close_rounded,
+                                size: 18, color: t.muted),
+                            onPressed: () =>
+                                _settingsSearchQuery.value = '',
+                          )
+                        : null,
+                  ),
+                ),
+              ),
+              if (searching) ..._buildSettingsSearchResults(context),
+            ],
+            if (!searching && mode == SettingsMode.settings) ...[
             SectionHeader('general'.loc,
                 padding: EdgeInsets.fromLTRB(4, 8, 4, 8)),
             AppGroup(dividerIndent: 68, children: [
@@ -366,7 +401,11 @@ class SettingsView extends GetView<SettingsController> {
                 ),
               ]),
             ],
-            if (mode == SettingsMode.settings) ...[
+            if (mode == SettingsMode.agent) ...[
+              SectionHeader(arEn('سجل مهام الوكيل', 'Agent task history')),
+              _buildAgentHistory(context),
+            ],
+            if (!searching && mode == SettingsMode.settings) ...[
             SectionHeader('privacy_permissions'.loc),
             if (Get.isRegistered<AgentService>())
               AppGroup(dividerIndent: 68, children: [
@@ -402,7 +441,7 @@ class SettingsView extends GetView<SettingsController> {
                 ),
               ]),
             ],
-            if (mode == SettingsMode.settings) ...[
+            if (!searching && mode == SettingsMode.settings) ...[
             SectionHeader('performance'.loc),
             AppGroup(dividerIndent: 68, children: [
               _navRow(
@@ -456,6 +495,212 @@ class SettingsView extends GetView<SettingsController> {
           ],
         );
       }),
+    );
+  }
+
+  /// Searchable settings entries: title + Arabic/English keywords +
+  /// the page each opens (the same builders as the section rows —
+  /// search adds a route, never a second copy of a control).
+  List<Widget> _buildSettingsSearchResults(BuildContext context) {
+    final entries = <(SettingsSearchEntry, IconData, WidgetBuilder)>[
+      (
+        SettingsSearchEntry(
+            id: 'appearance',
+            title: 'ui_appearance'.loc,
+            keywords: 'theme dark light مظهر سمة داكن فاتح خط'),
+        Icons.palette_outlined,
+        (ctx) => _buildAppearanceGroup(ctx),
+      ),
+      (
+        SettingsSearchEntry(
+            id: 'language',
+            title: 'ui_language'.loc,
+            keywords: 'language arabic english لغة عربي انجليزي'),
+        Icons.language_rounded,
+        (ctx) => AppGroup(dividerIndent: 68, children: [
+          for (final e in L10n.supported.entries)
+            AppRow(
+              title: e.value,
+              trailing: L10n.code.value == e.key
+                  ? Icon(Icons.check_rounded,
+                      color: AppTokens.of(ctx).accent)
+                  : null,
+              onTap: () => controller.setAppLocale(e.key),
+            ),
+        ]),
+      ),
+      (
+        SettingsSearchEntry(
+            id: 'inference',
+            title: 'ui_inference_mode'.loc,
+            keywords: 'local cloud inference محلي سحابة استدلال'),
+        Icons.memory_rounded,
+        (ctx) => _buildInferenceGroup(ctx),
+      ),
+      (
+        SettingsSearchEntry(
+            id: 'system_prompt',
+            title: 'ui_system_prompt'.loc,
+            keywords: 'system prompt موجه نظام تعليمات'),
+        Icons.chat_bubble_outline_rounded,
+        (ctx) => _buildSystemPromptGroup(ctx),
+      ),
+      (
+        SettingsSearchEntry(
+            id: 'parameters',
+            title: 'ui_model_parameters'.loc,
+            keywords:
+                'temperature tokens context حرارة توكن سياق معلمات'),
+        Icons.tune_rounded,
+        (ctx) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildModelParametersGroup(ctx),
+              SectionHeader('stop_sequences'.loc),
+              _buildStopSequencesGroup(ctx),
+            ]),
+      ),
+      (
+        SettingsSearchEntry(
+            id: 'performance',
+            title: 'ui_gguf_litert'.loc,
+            keywords: 'gpu cpu performance gguf litert أداء معالج'),
+        Icons.speed_rounded,
+        (ctx) => _buildLiteRtGroup(ctx),
+      ),
+      (
+        SettingsSearchEntry(
+            id: 'permissions',
+            title: 'permissions_background'.loc,
+            keywords: 'permissions background أذونات خلفية بطارية'),
+        Icons.admin_panel_settings_outlined,
+        (ctx) => _buildPermissionsGroup(ctx),
+      ),
+      (
+        SettingsSearchEntry(
+            id: 'device',
+            title: 'ui_device'.loc,
+            keywords: 'device ram memory جهاز ذاكرة رام'),
+        Icons.smartphone_rounded,
+        (ctx) => AppGroup(children: [_buildDeviceCard(ctx)]),
+      ),
+      (
+        SettingsSearchEntry(
+            id: 'licenses',
+            title: 'ui_licenses'.loc,
+            keywords: 'licenses open source تراخيص مفتوح'),
+        Icons.description_outlined,
+        (ctx) => _buildLicensesGroup(ctx),
+      ),
+    ];
+    final matches = searchSettings(
+        entries.map((e) => e.$1).toList(), _settingsSearchQuery.value);
+    if (matches.isEmpty) {
+      return [
+        EmptyState(
+          icon: Icons.search_off_rounded,
+          title: arEn('لا نتائج', 'No matches'),
+          message: arEn('جرّب كلمة ثانية', 'Try another word'),
+        ),
+      ];
+    }
+    final byId = {for (final e in entries) e.$1.id: e};
+    return [
+      AppGroup(dividerIndent: 68, children: [
+        for (final match in matches)
+          AppRow(
+            icon: byId[match.id]!.$2,
+            title: match.title,
+            chevron: true,
+            onTap: () => Get.to(() => _SettingsPage(
+                title: match.title, builder: byId[match.id]!.$3)),
+          ),
+      ]),
+    ];
+  }
+
+  /// Agent task history: recent tracked runs with their result,
+  /// newest first. Tap a run for its step-by-step results.
+  Widget _buildAgentHistory(BuildContext context) {
+    if (!Get.isRegistered<HiveService>()) {
+      return const SizedBox.shrink();
+    }
+    // Rebuild when a run starts/finishes.
+    if (Get.isRegistered<AgentService>()) {
+      Get.find<AgentService>().activeTaskRun.value;
+    }
+    final runs = Get.find<HiveService>()
+        .getRecentTaskRuns(limit: 20)
+        .map(TaskRun.fromMap)
+        .toList();
+    if (runs.isEmpty) {
+      return EmptyState(
+        icon: Icons.history_rounded,
+        title: arEn('لا مهام بعد', 'No tasks yet'),
+        message: arEn('مهام الوكيل ونتائجها تظهر هنا',
+            'Agent tasks and their results will show here'),
+      );
+    }
+    final t = AppTokens.of(context);
+    return AppGroup(dividerIndent: 68, children: [
+      for (final run in runs)
+        AppRow(
+          icon: switch (run.status) {
+            TaskRunStatus.done => Icons.check_circle_outline_rounded,
+            TaskRunStatus.failed => Icons.error_outline_rounded,
+            TaskRunStatus.stopped => Icons.stop_circle_outlined,
+            TaskRunStatus.running => Icons.play_circle_outline_rounded,
+          },
+          title: run.goal.isEmpty ? '—' : run.goal,
+          subtitle:
+              '${run.status.name} · ${run.steps.length} ${arEn('خطوة', 'steps')} · '
+              '${run.createdAt.toIso8601String().replaceFirst('T', ' ').substring(0, 16)}',
+          trailing: StatusDot(switch (run.status) {
+            TaskRunStatus.done => t.green,
+            TaskRunStatus.failed => t.red,
+            TaskRunStatus.stopped => t.orange,
+            TaskRunStatus.running => t.accent,
+          }),
+          chevron: true,
+          onTap: () => _showTaskRunDetail(context, run),
+        ),
+    ]);
+  }
+
+  void _showTaskRunDetail(BuildContext context, TaskRun run) {
+    showAppSheet<void>(
+      context,
+      title: run.goal.isEmpty ? arEn('مهمة', 'Task') : run.goal,
+      subtitle:
+          '${run.status.name} · ${run.createdAt.toIso8601String().replaceFirst('T', ' ').substring(0, 16)}',
+      builder: (ctx) {
+        if (run.steps.isEmpty) {
+          return EmptyState(
+            icon: Icons.list_alt_rounded,
+            title: arEn('لا خطوات مسجلة', 'No steps recorded'),
+          );
+        }
+        return AppGroup(dividerIndent: 68, children: [
+          for (final step in run.steps)
+            AppRow(
+              icon: switch (step.status) {
+                StepTraceStatus.done => Icons.check_rounded,
+                StepTraceStatus.failed => Icons.close_rounded,
+                StepTraceStatus.doing => Icons.play_arrow_rounded,
+                StepTraceStatus.pending => Icons.schedule_rounded,
+              },
+              title: step.intent.isEmpty
+                  ? '${arEn('خطوة', 'Step')} ${step.stepIndex + 1}'
+                  : step.intent,
+              subtitle: [
+                if (step.tool.isNotEmpty) step.tool,
+                if (step.resultSummary.isNotEmpty) step.resultSummary,
+                if (step.durationMs > 0)
+                  '${(step.durationMs / 1000).toStringAsFixed(1)}s',
+              ].join(' · '),
+            ),
+        ]);
+      },
     );
   }
 

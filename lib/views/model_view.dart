@@ -10,6 +10,9 @@ import '../models/ai_model.dart';
 import '../services/download_service.dart';
 import '../services/inference_service.dart';
 import '../services/local_image_service.dart';
+import '../services/cloud_service.dart';
+import '../services/device_info_service.dart';
+import '../services/improvement_logic.dart';
 import 'settings_view.dart' show ImageSettingsView;
 import '../core/l10n.dart';
 
@@ -238,11 +241,13 @@ class ModelView extends GetView<ModelController> {
       final String name;
       final String meta;
       final IconData icon;
+      final bool loaded;
       if (localImage.isModelLoaded.value) {
         name = localImage.loadedModelName.value;
         meta =
             'Loaded · Image generation · ${localImage.isUsingGpu.value ? 'GPU accelerated' : 'CPU'}';
         icon = Icons.image_outlined;
+        loaded = true;
       } else if (inference.isModelLoaded.value) {
         name = inference.loadedModelName.value;
         final gpu = inference.gpuName.value;
@@ -250,20 +255,60 @@ class ModelView extends GetView<ModelController> {
             ? 'Loaded · GPU${gpu.isEmpty ? '' : ' · $gpu'}'
             : 'Loaded · CPU';
         icon = Icons.memory_rounded;
+        loaded = true;
       } else {
-        return const SizedBox.shrink();
+        name = arEn('لا موديل محمّل', 'No model loaded');
+        meta = arEn('حمّل موديل من موديلاتي أو تصفح',
+            'Load one from My models or Browse');
+        icon = Icons.memory_outlined;
+        loaded = false;
       }
+      final device = Get.isRegistered<DeviceInfoService>()
+          ? Get.find<DeviceInfoService>()
+          : null;
+      final free = device?.availableRamGB.value ?? 0;
+      final total = device?.totalRamGB.value ?? 0;
+      final speed = inference.tokensPerSecond.value;
+      final stats = <(String, String)>[
+        (
+          arEn('الذاكرة الحرة', 'Free memory'),
+          total > 0
+              ? '${free.toStringAsFixed(1)} / ${total.toStringAsFixed(1)} GB'
+              : '—'
+        ),
+        (
+          arEn('السرعة', 'Speed'),
+          speed > 0 ? '${speed.toStringAsFixed(1)} tok/s' : '—'
+        ),
+        (
+          arEn('المعالج', 'Backend'),
+          !loaded
+              ? '—'
+              : localImage.isModelLoaded.value
+                  ? (localImage.isUsingGpu.value ? 'GPU' : 'CPU')
+                  : '${inference.isGpuAccelerated.value ? 'GPU' : 'CPU'}'
+                      '${inference.contextTokensTotal.value > 0 ? ' · ${inference.contextTokensTotal.value} ctx' : ''}'
+        ),
+      ];
 
       return Padding(
         padding: EdgeInsets.only(bottom: 16),
-        child: _ActiveCard(
-          icon: icon,
-          title: _prettyModel(name),
-          meta: meta,
-          dot: t.green,
-          action: PillButton(
-            label: 'ui_unload'.loc,
-            onPressed: busy ? null : () => _confirmUnloadModel(context, _prettyModel(name)),
+        child: FadeRise(
+          child: _ActiveCard(
+            icon: icon,
+            title: loaded ? _prettyModel(name) : name,
+            meta: meta,
+            dot: loaded ? t.green : t.faint,
+            stats: stats,
+            action: loaded
+                ? PillButton(
+                    label: 'ui_unload'.loc,
+                    onPressed: busy
+                        ? null
+                        : () =>
+                            _confirmUnloadModel(context, _prettyModel(name)),
+                  )
+                : const SizedBox.shrink(),
           ),
         ),
       );
@@ -401,11 +446,27 @@ class ModelView extends GetView<ModelController> {
     final hasSelectedModel =
         cloudModels.canSelectModel(providerId) && model.isNotEmpty;
 
+    final cloudService =
+        Get.isRegistered<CloudService>() ? Get.find<CloudService>() : null;
+    final usageRequests = cloudService == null
+        ? 0
+        : cloudService.usageTable.values
+            .fold<int>(0, (sum, e) => sum + e.requests);
     return _ActiveCard(
       icon: Icons.cloud_outlined,
       title: hasSelectedModel ? model : 'No online model selected',
       meta: 'Cloud · $providerName',
       dot: hasSelectedModel ? t.accent : t.faint,
+      stats: [
+        (arEn('المزوّد', 'Provider'), providerName),
+        (
+          arEn('البديل الاحتياطي', 'Fallback'),
+          (cloudService?.fallbackEnabled ?? false)
+              ? arEn('شغّال', 'On')
+              : arEn('مطفى', 'Off')
+        ),
+        (arEn('طلبات', 'Requests'), '$usageRequests'),
+      ],
       action: PillButton(
         label: 'ui_change'.loc,
         onPressed: provider == null
@@ -589,9 +650,137 @@ class ModelView extends GetView<ModelController> {
           ),
           const SectionFootnote(
               'Tap a provider to choose a model. Keys are stored on this device.'),
+          _buildFallbackSection(context),
+          _buildUsageSection(context),
         ],
       );
     });
+  }
+
+  /// User-ordered fallback chain: on a 429/outage the next
+  /// configured provider in this order answers, and the reply
+  /// badge names who actually answered.
+  Widget _buildFallbackSection(BuildContext context) {
+    if (!Get.isRegistered<CloudService>()) return const SizedBox.shrink();
+    final cloudService = Get.find<CloudService>();
+    final cloud = Get.find<CloudModelController>();
+    return Obx(() {
+      cloudService.usageVersion.value;
+      final t = AppTokens.of(context);
+      final order = cloudService.fallbackOrder;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SectionHeader(
+              arEn('سلسلة البدائل', 'Fallback chain'),
+              padding: EdgeInsets.fromLTRB(4, 24, 4, 8)),
+          AppGroup(dividerIndent: 64, children: [
+            AppRow(
+              icon: Icons.swap_horiz_rounded,
+              title: arEn('التبديل التلقائي عند الحد/العطل',
+                  'Auto-switch on limit/outage'),
+              subtitle: arEn(
+                  '429 أو عطل المزوّد ← التالي في القائمة، وشارة الرد تسمّي من أجاب',
+                  '429 or outage → next in list; the reply badge names who answered'),
+              trailing: Switch(
+                value: cloudService.fallbackEnabled,
+                onChanged: cloudService.setFallbackEnabled,
+              ),
+              onTap: () => cloudService
+                  .setFallbackEnabled(!cloudService.fallbackEnabled),
+            ),
+            for (var i = 0; i < order.length; i++)
+              AppRow(
+                icon: Icons.cloud_outlined,
+                title: '${i + 1}. ${cloudProviderLabel(order[i])}',
+                subtitle: cloud.isConfigured(order[i])
+                    ? cloud.activeModelFor(order[i])
+                    : arEn('بدون مفتاح — يُتخطى', 'No key — skipped'),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  StatusDot(
+                      cloud.isConfigured(order[i]) ? t.green : t.faint),
+                  IconButton(
+                    tooltip: arEn('لأعلى', 'Move up'),
+                    icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                    onPressed: i == 0
+                        ? null
+                        : () => cloudService.setFallbackOrder(
+                            moveInFallbackOrder(order, order[i], -1)),
+                  ),
+                  IconButton(
+                    tooltip: arEn('لأسفل', 'Move down'),
+                    icon: const Icon(Icons.arrow_downward_rounded, size: 18),
+                    onPressed: i == order.length - 1
+                        ? null
+                        : () => cloudService.setFallbackOrder(
+                            moveInFallbackOrder(order, order[i], 1)),
+                  ),
+                ]),
+              ),
+          ]),
+        ],
+      );
+    });
+  }
+
+  /// Local usage counter per provider/model: requests + tokens.
+  /// Counts only — the app never claims a cost it does not know.
+  Widget _buildUsageSection(BuildContext context) {
+    if (!Get.isRegistered<CloudService>()) return const SizedBox.shrink();
+    final cloudService = Get.find<CloudService>();
+    return Obx(() {
+      cloudService.usageVersion.value;
+      final rows = sortedUsage(cloudService.usageTable);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SectionHeader(arEn('الاستخدام المحلي', 'Local usage'),
+              padding: EdgeInsets.fromLTRB(4, 24, 4, 8)),
+          if (rows.isEmpty)
+            EmptyState(
+              icon: Icons.bar_chart_rounded,
+              title: arEn('لا استخدام بعد', 'No usage yet'),
+              message: arEn(
+                  'طلبات السحابة وتوكناتها تُعدّ هنا على الجهاز فقط',
+                  'Cloud requests and tokens are counted here, on-device only'),
+            )
+          else
+            AppGroup(dividerIndent: 64, children: [
+              for (final e in rows)
+                AppRow(
+                  icon: Icons.cloud_outlined,
+                  title:
+                      '${cloudProviderLabel(e.provider)} · ${e.model}',
+                  subtitle:
+                      '${e.requests} ${arEn('طلب', 'requests')} · '
+                      '${e.tokensIn} in / ${e.tokensOut} out '
+                      '${arEn('توكن', 'tokens')}${e.estimated ? ' (~)' : ''}'
+                      '${e.failed > 0 ? ' · ${e.failed} ${arEn('فشل', 'failed')}' : ''}',
+                ),
+            ]),
+          SectionFootnote(arEn(
+              'عدّ محلي فقط — بدون أي ادعاء تكلفة. (~) يعني توكنات مقدّرة من طول النص.',
+              'Local counting only — no cost claims. (~) means tokens estimated from text length.')),
+        ],
+      );
+    });
+  }
+
+  Future<void> _testProviderKey(
+      BuildContext context, CloudProviderInfo provider) async {
+    if (!Get.isRegistered<CloudService>()) return;
+    showToast(arEn('فحص المفتاح', 'Testing key'),
+        '${provider.name}…', tone: ToastTone.info);
+    final result =
+        await Get.find<CloudService>().testProviderKey(provider.id);
+    showToast(
+      result.ok
+          ? arEn('المفتاح شغّال', 'Key works')
+          : arEn('المفتاح ما اشتغل', 'Key test failed'),
+      '${provider.name}: ${result.detail}',
+      tone: result.ok ? ToastTone.success : ToastTone.warning,
+      duration: const Duration(seconds: 5),
+    );
   }
 
   Widget _buildOnlineProviderRow(
@@ -670,6 +859,12 @@ class ModelView extends GetView<ModelController> {
                     ],
                   ),
                 ),
+                if (canUse)
+                  _IconAction(
+                    icon: Icons.fact_check_outlined,
+                    tooltip: arEn('افحص المفتاح', 'Test key'),
+                    onPressed: () => _testProviderKey(context, provider),
+                  ),
                 SizedBox(width: 4),
                 _IconAction(
                   icon: Icons.more_horiz_rounded,
@@ -790,6 +985,18 @@ class ModelView extends GetView<ModelController> {
                         provider,
                         openModelsAfterSave: true,
                       );
+                    },
+                  ),
+                if (configured)
+                  AppRow(
+                    icon: Icons.fact_check_outlined,
+                    title: arEn('افحص المفتاح', 'Test key'),
+                    subtitle: arEn('يتحقق من المفتاح بدون توليد',
+                        'Validates the key without generating'),
+                    chevron: true,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _testProviderKey(context, provider);
                     },
                   ),
                 AppRow(
@@ -945,7 +1152,7 @@ class ModelView extends GetView<ModelController> {
                           isExpanded: true,
                           borderRadius: BorderRadius.circular(12),
                           dropdownColor:
-                              t.isDark ? const Color(0xFF2C2C2E) : Colors.white,
+                              t.isDark ? const Color(0xFF242C26) : Colors.white,
                           icon: Icon(Icons.expand_more_rounded,
                               color: t.muted, size: 20),
                           style: t.body,
@@ -1738,7 +1945,7 @@ class ModelView extends GetView<ModelController> {
 
   _TextAction _sortAction() => _TextAction(
         icon: Icons.swap_vert_rounded,
-        label: controller.sortSmallestFirst.value ? 'By size' : 'By name',
+        label: controller.sortMode.value.label,
         onTap: controller.toggleSort,
       );
 
@@ -2095,12 +2302,18 @@ class _ActiveCard extends StatelessWidget {
   final Color dot;
   final Widget action;
 
+  /// Status stats under the title row: (label, value) pairs —
+  /// memory, speed, backend/context for local; provider, fallback
+  /// and usage for cloud.
+  final List<(String, String)> stats;
+
   const _ActiveCard({
     required this.icon,
     required this.title,
     required this.meta,
     required this.dot,
     required this.action,
+    this.stats = const [],
   });
 
   @override
@@ -2108,7 +2321,8 @@ class _ActiveCard extends StatelessWidget {
     final t = AppTokens.of(context);
     return AppCard(
       padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
-      child: Row(children: [
+      child: Column(children: [
+        Row(children: [
         IconBadge(icon, size: 40),
         const SizedBox(width: 12),
         Expanded(
@@ -2135,6 +2349,35 @@ class _ActiveCard extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         action,
+        ]),
+        if (stats.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(height: 0.5, color: t.hairline),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              for (final (label, value) in stats)
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(label.toUpperCase(),
+                          style: t.small.copyWith(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0.8)),
+                      const SizedBox(height: 2),
+                      Text(value,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: t.bodyStrong.copyWith(
+                              fontSize: 13.5, fontFeatures: _tabular)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ],
       ]),
     );
   }
@@ -2465,23 +2708,25 @@ class _ModelAvatar extends StatelessWidget {
       this.loaded = false,
       this.size = 38});
 
+  // Soft Calm family tints: deep-green family shades only, so the
+  // monograms stay tellable apart without leaving the identity.
   static const _families = <(String, String, Color)>[
-    ('gemma', 'Ge', Color(0xFF4285F4)),
-    ('qwen', 'Qw', Color(0xFF7C5CFF)),
-    ('lfm', 'LF', Color(0xFF14B8A6)),
-    ('llama', 'Ll', Color(0xFFF97316)),
-    ('phi', 'Ph', Color(0xFF6366F1)),
-    ('mistral', 'Mi', Color(0xFFF59E0B)),
-    ('deepseek', 'DS', Color(0xFF0EA5E9)),
-    ('smol', 'Sm', Color(0xFF22C55E)),
-    ('minicpm', 'Mc', Color(0xFFE11D48)),
+    ('gemma', 'Ge', Color(0xFF1D5C43)),
+    ('qwen', 'Qw', Color(0xFF2F8F5B)),
+    ('lfm', 'LF', Color(0xFF3FA37A)),
+    ('llama', 'Ll', Color(0xFF4E7E6B)),
+    ('phi', 'Ph', Color(0xFF6B7F71)),
+    ('mistral', 'Mi', Color(0xFFC77400)),
+    ('deepseek', 'DS', Color(0xFF256B4E)),
+    ('smol', 'Sm', Color(0xFF57A773)),
+    ('minicpm', 'Mc', Color(0xFF8A7F63)),
   ];
   static const _fallback = [
-    Color(0xFF8B5CF6),
-    Color(0xFF06B6D4),
-    Color(0xFF84CC16),
-    Color(0xFFEC4899),
-    Color(0xFFF59E0B),
+    Color(0xFF1D5C43),
+    Color(0xFF3FA37A),
+    Color(0xFF6B7F71),
+    Color(0xFF2F8F5B),
+    Color(0xFF8A7F63),
   ];
 
   (String, Color) _style() {
@@ -2490,7 +2735,7 @@ class _ModelAvatar extends StatelessWidget {
       final letters = name.replaceAll(RegExp(r'[^A-Za-z]'), '');
       return (
         letters.length >= 2 ? letters.substring(0, 2) : 'SD',
-        const Color(0xFFEC4899)
+        const Color(0xFFC77400)
       );
     }
     for (final (key, mono, color) in _families) {

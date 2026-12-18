@@ -258,7 +258,7 @@ class _AttachmentPreviewState extends State<AttachmentPreview> {
   Color _colorForType(String type, bool isDark) {
     // Neutral glyphs; PDF keeps a muted red so the type still scans.
     if (type == 'pdf') {
-      return isDark ? const Color(0xFFFF6961) : const Color(0xFFD93A30);
+      return isDark ? const Color(0xFFF06A5E) : const Color(0xFFC93A2E);
     }
     return isDark
         ? Colors.white.withValues(alpha: 0.8)

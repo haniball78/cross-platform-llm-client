@@ -186,6 +186,10 @@ class ChatBubble extends StatelessWidget {
             child: Row(children: [
               if (answerContent.isNotEmpty)
                 _CopyButton(text: answerContent, color: muted),
+              if (message.sourceLabel != null) ...[
+                const SizedBox(width: 6),
+                Flexible(child: _SourceBadge(message: message)),
+              ],
               if (meta.isNotEmpty) ...[
                 const SizedBox(width: 6),
                 Text(meta.join(' · '),
@@ -264,10 +268,10 @@ class ChatBubble extends StatelessWidget {
         fontSize: 11,
         color: muted,
         backgroundColor:
-            isDark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA),
+            isDark ? const Color(0xFF242C26) : const Color(0xFFECE7DB),
       ),
       codeblockDecoration: BoxDecoration(
-        color: isDark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA),
+        color: isDark ? const Color(0xFF242C26) : const Color(0xFFECE7DB),
         borderRadius: BorderRadius.circular(10),
       ),
     );
@@ -471,12 +475,12 @@ class _AgentCard extends StatelessWidget {
     final (icon, color, label) = switch (data.kind) {
       AgentCardKind.stepDone => (
           Icons.check_rounded,
-          const Color(0xFF34C759),
+          const Color(0xFF2F8F5B),
           'Step ${data.stepIndex} done',
         ),
       AgentCardKind.stepFailed => (
           Icons.close_rounded,
-          const Color(0xFFFF3B30),
+          const Color(0xFFC93A2E),
           'Step ${data.stepIndex} failed',
         ),
       AgentCardKind.stepRetry => (
@@ -561,6 +565,48 @@ class _CopyButtonState extends State<_CopyButton> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Source badge under an assistant reply: who answered — local
+/// model, cloud provider + model (explicit after a fallback), or
+/// opencode. Soft Calm pill: accent-soft for cloud, fill for local.
+class _SourceBadge extends StatelessWidget {
+  final ChatMessage message;
+  const _SourceBadge({required this.message});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTokens.of(context);
+    final isCloud = message.sourceKind == 'cloud';
+    final icon = switch (message.sourceKind) {
+      'cloud' => Icons.cloud_outlined,
+      'opencode' => Icons.terminal_rounded,
+      _ => Icons.smartphone_rounded,
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: isCloud ? t.accentSoft : t.fill,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon, size: 11, color: isCloud ? t.accent : t.muted),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            message.sourceLabel ?? '',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.inter(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: isCloud ? t.accent : t.muted,
+            ),
+          ),
+        ),
+      ]),
     );
   }
 }

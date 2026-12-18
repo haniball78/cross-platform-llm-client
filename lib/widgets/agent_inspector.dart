@@ -206,7 +206,7 @@ class AgentInspectorSheet extends StatelessWidget {
     final (icon, color) = switch (step.status) {
       AgentPlanStepStatus.done => (
           Icons.check_circle_rounded,
-          const Color(0xFF34C759),
+          const Color(0xFF2F8F5B),
         ),
       AgentPlanStepStatus.doing => (
           Icons.refresh_rounded,
@@ -214,7 +214,7 @@ class AgentInspectorSheet extends StatelessWidget {
         ),
       AgentPlanStepStatus.failed => (
           Icons.cancel_rounded,
-          const Color(0xFFFF3B30),
+          const Color(0xFFC93A2E),
         ),
       AgentPlanStepStatus.pending => (
           Icons.radio_button_unchecked_rounded,
@@ -289,7 +289,7 @@ class AgentInspectorSheet extends StatelessWidget {
           style: GoogleFonts.inter(
             fontSize: 13,
             fontWeight: FontWeight.w600,
-            color: const Color(0xFFFF3B30),
+            color: const Color(0xFFC93A2E),
           ),
         ),
         const SizedBox(height: 4),
@@ -389,8 +389,8 @@ class AgentInspectorSheet extends StatelessWidget {
       if (run == null) return const SizedBox.shrink();
       final steps = agent.taskRunSteps.toList();
       final statusColor = switch (run.status) {
-        TaskRunStatus.done => const Color(0xFF34C759),
-        TaskRunStatus.failed => const Color(0xFFFF3B30),
+        TaskRunStatus.done => const Color(0xFF2F8F5B),
+        TaskRunStatus.failed => const Color(0xFFC93A2E),
         TaskRunStatus.stopped => Theme.of(context).hintColor,
         TaskRunStatus.running => const Color(0xFF3FA37A),
       };
@@ -560,18 +560,18 @@ class AgentInspectorSheet extends StatelessWidget {
   }
 
   Color _kindColor(AgentEvent event, BuildContext context) {
-    if (event.failed == true) return const Color(0xFFFF3B30);
+    if (event.failed == true) return const Color(0xFFC93A2E);
     switch (event.kind) {
       case AgentEventKind.plan:
         return AppTokens.of(context).accent;
       case AgentEventKind.tool:
         return event.failed == false
-            ? const Color(0xFF34C759)
+            ? const Color(0xFF2F8F5B)
             : const Color(0xFF3FA37A);
       case AgentEventKind.verify:
-        return const Color(0xFF34C759);
+        return const Color(0xFF2F8F5B);
       case AgentEventKind.error:
-        return const Color(0xFFFF3B30);
+        return const Color(0xFFC93A2E);
       case AgentEventKind.note:
         return Theme.of(context).hintColor;
     }

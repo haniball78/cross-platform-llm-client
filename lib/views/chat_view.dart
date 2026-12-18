@@ -7,6 +7,8 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:get/get.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 import '../controllers/chat_controller.dart';
 import '../controllers/cloud_model_controller.dart';
 import '../controllers/settings_controller.dart';
@@ -139,6 +141,7 @@ class ChatView extends GetView<ChatController> {
       appBar: _appBar(context, isDark),
       body: Column(
         children: [
+          _chatSearchBar(context),
           _modelLoadingBar(context, isDark),
           _taskRunCard(context),
           Expanded(child: Obx(() {
@@ -146,9 +149,24 @@ class ChatView extends GetView<ChatController> {
                 controller.messages.isEmpty) {
               return _emptyState(context, isDark);
             }
-            final streaming = controller.isStreaming.value;
+            final streaming = controller.isStreaming.value &&
+                controller.chatSearchQuery.value.trim().isEmpty;
             final text = controller.streamingResponse.value;
-            final n = controller.messages.length;
+            final visible = controller.visibleMessages;
+            if (visible.isEmpty &&
+                controller.chatSearchQuery.value.trim().isNotEmpty) {
+              return EmptyState(
+                icon: Icons.search_off_rounded,
+                title: arEn('لا نتائج', 'No matches'),
+                message: arEn('جرّب كلمة ثانية من المحادثة',
+                    'Try another word from this conversation'),
+                action: PillButton(
+                  label: arEn('امسح البحث', 'Clear search'),
+                  onPressed: controller.closeChatSearch,
+                ),
+              );
+            }
+            final n = visible.length;
             return NotificationListener<ScrollUpdateNotification>(
               onNotification: (note) {
                 if (note.dragDetails != null && streaming) {
@@ -168,7 +186,7 @@ class ChatView extends GetView<ChatController> {
                   if (i == n && streaming) {
                     return _streamBubble(context, text, isDark);
                   }
-                  return ChatBubble(message: controller.messages[i]);
+                  return ChatBubble(message: visible[i]);
                 },
               ),
             );
@@ -313,10 +331,38 @@ class ChatView extends GetView<ChatController> {
                 strokeCap: StrokeCap.round,
                 backgroundColor: _sep(context),
                 color: warn
-                    ? const Color(0xFFFF9500)
+                    ? const Color(0xFFC77400)
                     : Theme.of(context).hintColor,
               ),
             ),
+          );
+        }),
+        Obx(() {
+          if (controller.messages.isEmpty) return const SizedBox.shrink();
+          return IconButton(
+            tooltip: arEn('ابحث في المحادثة', 'Search in conversation'),
+            icon: Icon(
+                controller.chatSearchOpen.value
+                    ? Icons.search_off_rounded
+                    : Icons.search_rounded,
+                size: 20,
+                color: AppTokens.of(context).text),
+            onPressed: () {
+              if (controller.chatSearchOpen.value) {
+                controller.closeChatSearch();
+              } else {
+                controller.chatSearchOpen.value = true;
+              }
+            },
+          );
+        }),
+        Obx(() {
+          if (controller.messages.isEmpty) return const SizedBox.shrink();
+          return IconButton(
+            tooltip: arEn('تصدير المحادثة', 'Export conversation'),
+            icon: Icon(Icons.ios_share_rounded,
+                size: 20, color: AppTokens.of(context).text),
+            onPressed: () => _showExportSheet(context),
           );
         }),
         Obx(() {
@@ -337,14 +383,90 @@ class ChatView extends GetView<ChatController> {
     );
   }
 
+  /// In-conversation search bar (toggled from the app bar): filters
+  /// the message list to matches, with a live count and clear.
+  Widget _chatSearchBar(BuildContext context) {
+    return Obx(() {
+      if (!controller.chatSearchOpen.value) {
+        return const SizedBox.shrink();
+      }
+      final t = AppTokens.of(context);
+      final count = controller.chatSearchMatchCount;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+        child: Row(children: [
+          Expanded(
+            child: TextField(
+              autofocus: true,
+              onChanged: (v) => controller.chatSearchQuery.value = v,
+              style: t.body,
+              decoration: appInputDecoration(
+                context,
+                hint: arEn('ابحث في هالمحادثة…', 'Search this conversation…'),
+                prefix:
+                    Icon(Icons.search_rounded, size: 20, color: t.muted),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            controller.chatSearchQuery.value.trim().isEmpty
+                ? ''
+                : '$count',
+            style: t.caption.copyWith(fontWeight: FontWeight.w600),
+          ),
+          IconButton(
+            tooltip: arEn('إغلاق البحث', 'Close search'),
+            icon: Icon(Icons.close_rounded, size: 20, color: t.muted),
+            onPressed: controller.closeChatSearch,
+          ),
+        ]),
+      );
+    });
+  }
+
+  /// Export this conversation as plain text: share sheet or copy.
+  void _showExportSheet(BuildContext context) {
+    final text = controller.exportCurrentChatText();
+    showAppSheet<void>(
+      context,
+      title: arEn('تصدير المحادثة', 'Export conversation'),
+      subtitle: arEn('نص عادي — الأدوار والوقت ومصدر كل رد',
+          'Plain text — roles, times and each reply source'),
+      builder: (ctx) => AppGroup(dividerIndent: 68, children: [
+        AppRow(
+          icon: Icons.ios_share_rounded,
+          title: arEn('مشاركة كنص', 'Share as text'),
+          chevron: true,
+          onTap: () {
+            Navigator.pop(ctx);
+            Share.share(text);
+          },
+        ),
+        AppRow(
+          icon: Icons.content_copy_rounded,
+          title: arEn('نسخ كنص', 'Copy as text'),
+          chevron: true,
+          onTap: () async {
+            Navigator.pop(ctx);
+            await Clipboard.setData(ClipboardData(text: text));
+            showToast(arEn('اننسخت', 'Copied'),
+                arEn('المحادثة كنص في الحافظة', 'Conversation text is on the clipboard'),
+                tone: ToastTone.success);
+          },
+        ),
+      ]),
+    );
+  }
+
   /// Name and status colour of whatever will answer the next message.
   ({String name, String meta, Color dot, bool canUnload}) _modelInfo(
       BuildContext context) {
     final settings = Get.find<SettingsController>();
     final inf = Get.find<InferenceService>();
     final img = Get.find<LocalImageService>();
-    const green = Color(0xFF34C759);
-    const orange = Color(0xFFFF9500);
+    const green = Color(0xFF2F8F5B);
+    const orange = Color(0xFFC77400);
 
     if (settings.inferenceMode.value != 'local') {
       final m = settings.selectedCloudModelName;
@@ -436,7 +558,7 @@ class ChatView extends GetView<ChatController> {
           child: Obx(() {
             final info = _modelInfo(ctx);
             final usage = _contextUsage();
-            final text = isDark ? Colors.white : const Color(0xFF0B0B0C);
+            final text = isDark ? Colors.white : const Color(0xFF1A1F1C);
             final muted = Theme.of(ctx).hintColor;
             final warn = (usage?.pct ?? 0) >= 0.75;
             final agent = Get.isRegistered<AgentService>()
@@ -512,7 +634,7 @@ class ChatView extends GetView<ChatController> {
                           '${_fmtK(usage.used)} / ${_fmtK(usage.total)} tokens',
                           style: GoogleFonts.inter(
                               fontSize: 13,
-                              color: warn ? const Color(0xFFFF9500) : muted,
+                              color: warn ? const Color(0xFFC77400) : muted,
                               fontFeatures: const [
                                 FontFeature.tabularFigures()
                               ])),
@@ -526,7 +648,7 @@ class ChatView extends GetView<ChatController> {
                         backgroundColor: isDark
                             ? Colors.white.withValues(alpha: 0.08)
                             : Colors.black.withValues(alpha: 0.06),
-                        color: warn ? Color(0xFFFF9500) : _accent(ctx),
+                        color: warn ? Color(0xFFC77400) : _accent(ctx),
                       ),
                     ),
                     if (warn) ...[
@@ -672,8 +794,8 @@ class ChatView extends GetView<ChatController> {
                                   style: GoogleFonts.inter(
                                       fontSize: 12,
                                       color: configured
-                                          ? Color(0xFF34C759)
-                                          : Color(0xFFFF9500))),
+                                          ? Color(0xFF2F8F5B)
+                                          : Color(0xFFC77400))),
                             ]),
                             if (!configured) ...[
                               SizedBox(height: 2),
@@ -928,7 +1050,7 @@ class ChatView extends GetView<ChatController> {
           child: Obx(() {
             final activeId = controller.activeSpaceId.value;
             final spaces = controller.spaces;
-            final text = isDark ? Colors.white : const Color(0xFF0B0B0C);
+            final text = isDark ? Colors.white : const Color(0xFF1A1F1C);
             final blue = _accent(ctx);
             final hint = Theme.of(ctx).hintColor;
             return SingleChildScrollView(
@@ -1048,7 +1170,7 @@ class ChatView extends GetView<ChatController> {
             final toolBundles = Get.isRegistered<HiveService>()
                 ? Get.find<HiveService>().getToolBundles()
                 : const <ToolBundle>[];
-            final text = isDark ? Colors.white : const Color(0xFF0B0B0C);
+            final text = isDark ? Colors.white : const Color(0xFF1A1F1C);
             final blue = _accent(ctx);
             final hint = Theme.of(ctx).hintColor;
             return SingleChildScrollView(
@@ -1269,7 +1391,7 @@ class ChatView extends GetView<ChatController> {
                         fontSize: 18,
                         fontWeight: FontWeight.w600,
                         letterSpacing: -0.3,
-                        color: isDark ? Colors.white : Color(0xFF0B0B0C))),
+                        color: isDark ? Colors.white : Color(0xFF1A1F1C))),
                 SizedBox(height: 12),
                 if (files.isEmpty)
                   Text(
@@ -1680,10 +1802,10 @@ class ChatView extends GetView<ChatController> {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFFF3B30).withValues(alpha: 0.10),
+                    color: const Color(0xFFC93A2E).withValues(alpha: 0.10),
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(
-                        color: Color(0xFFFF3B30).withValues(alpha: 0.3)),
+                        color: Color(0xFFC93A2E).withValues(alpha: 0.3)),
                   ),
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
                     _PulsingDot(),
@@ -1691,7 +1813,7 @@ class ChatView extends GetView<ChatController> {
                     Text('ui_listening_tap_mic_to_stop'.loc,
                         style: GoogleFonts.inter(
                             fontSize: 12,
-                            color: const Color(0xFFFF3B30),
+                            color: const Color(0xFFC93A2E),
                             fontWeight: FontWeight.w500)),
                   ]),
                 ),
@@ -1736,8 +1858,8 @@ class ChatView extends GetView<ChatController> {
                       ? 'APPLE NPU'
                       : backend.displayName.split(' ').first.toUpperCase());
               final accent = backend == Backend.cpu
-                  ? const Color(0xFFFF9500)
-                  : const Color(0xFF34C759);
+                  ? const Color(0xFFC77400)
+                  : const Color(0xFF2F8F5B);
               return Padding(
                 padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
                 child: Row(
@@ -1830,15 +1952,15 @@ class ChatView extends GetView<ChatController> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF34C759).withValues(alpha: 0.1),
+                  color: const Color(0xFF2F8F5B).withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
-                      color: const Color(0xFF34C759).withValues(alpha: 0.3)),
+                      color: const Color(0xFF2F8F5B).withValues(alpha: 0.3)),
                 ),
                 child: Row(
                   children: [
                     const Icon(Icons.check_circle_rounded,
-                        size: 18, color: Color(0xFF34C759)),
+                        size: 18, color: Color(0xFF2F8F5B)),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -1862,7 +1984,7 @@ class ChatView extends GetView<ChatController> {
                     FilledButton.icon(
                       onPressed: () => controller.downloadLastBatch(),
                       style: FilledButton.styleFrom(
-                        backgroundColor: Color(0xFF34C759),
+                        backgroundColor: Color(0xFF2F8F5B),
                         padding: EdgeInsets.symmetric(horizontal: 16),
                         minimumSize: Size(0, 32),
                       ),
@@ -2130,7 +2252,7 @@ class ChatView extends GetView<ChatController> {
                       onTap = controller.stopGenerating;
                     } else if (listening) {
                       // STT active → red stop
-                      bgColor = const Color(0xFFFF3B30);
+                      bgColor = const Color(0xFFC93A2E);
                       iconData = Icons.stop_rounded;
                       onTap = controller.toggleListening;
                     } else if (noModel) {
@@ -2323,8 +2445,8 @@ class _AttachButton extends StatelessWidget {
       barrierColor: Colors.black.withValues(alpha: dark ? 0.35 : 0.12),
       transitionDuration: const Duration(milliseconds: 200),
       pageBuilder: (dialogCtx, _, __) {
-        final fg = dark ? Colors.white : const Color(0xFF0B0B0C);
-        final muted = dark ? const Color(0xFF8E8E93) : const Color(0xFF6E6E73);
+        final fg = dark ? Colors.white : const Color(0xFF1A1F1C);
+        final muted = dark ? const Color(0xFFA9B0A4) : const Color(0xFF6B7268);
         return Stack(children: [
           Positioned(
             // Clamp inside the screen: in RTL the + button sits near
@@ -2338,7 +2460,7 @@ class _AttachButton extends StatelessWidget {
                 width: 236,
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 decoration: BoxDecoration(
-                  color: dark ? const Color(0xFF242427) : Colors.white,
+                  color: dark ? const Color(0xFF242C26) : Colors.white,
                   borderRadius: BorderRadius.circular(28),
                   border: Border.all(
                       color: dark
@@ -2460,7 +2582,7 @@ class _PulsingDotState extends State<_PulsingDot>
         width: 8,
         height: 8,
         decoration: const BoxDecoration(
-            color: Color(0xFFFF3B30), shape: BoxShape.circle),
+            color: Color(0xFFC93A2E), shape: BoxShape.circle),
       ),
     );
   }
@@ -2554,8 +2676,8 @@ class _ImageGenIndicatorState extends State<_ImageGenIndicator>
     final backend = localImage.currentBackend.value;
     final isCpu = backend == Backend.cpu;
     final color = isCpu
-        ? const Color(0xFFFF9500) // Orange for CPU
-        : const Color(0xFF34C759); // Green for GPU
+        ? const Color(0xFFC77400) // Orange for CPU
+        : const Color(0xFF2F8F5B); // Green for GPU
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
@@ -2696,20 +2818,20 @@ class _ImageGenIndicatorState extends State<_ImageGenIndicator>
                     padding:
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFFF3B30).withValues(alpha: 0.1),
+                      color: const Color(0xFFC93A2E).withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(Icons.stop_rounded,
-                            size: 12, color: Color(0xFFFF3B30)),
+                            size: 12, color: Color(0xFFC93A2E)),
                         SizedBox(width: 4),
                         Text(
                           'ui_cancel'.loc,
                           style: GoogleFonts.inter(
                             fontSize: 11,
-                            color: const Color(0xFFFF3B30),
+                            color: const Color(0xFFC93A2E),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
