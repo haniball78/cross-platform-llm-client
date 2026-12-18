@@ -53,6 +53,7 @@ class BubbleService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var longPressRunnable: Runnable? = null
     private var mode: Mode = Mode.IDLE
+    private var prePanelX: Int? = null
 
     // Views rebuilt per mode (cheap, tiny trees).
     private var statusView: TextView? = null
@@ -192,6 +193,7 @@ class BubbleService : Service() {
 
     private fun setMode(next: Mode) {
         if (mode == next) return
+        if (next == Mode.PANEL) prePanelX = params?.x
         mode = next
         // The panel needs focus for its text field/keyboard; the
         // dot/pill must never steal touches or focus from the app
@@ -203,6 +205,7 @@ class BubbleService : Service() {
         }
         render(animate = true)
         root?.let { windowManager?.updateViewLayout(it, params) }
+        if (next != Mode.PANEL) prePanelX?.let { params?.x = it; prePanelX = null }
         clampParams()
         root?.let { windowManager?.updateViewLayout(it, params) }
     }
@@ -387,9 +390,10 @@ class BubbleService : Service() {
         minimumWidth = 0
         minHeight = dp(40)
         setPadding(dp(12), dp(6), dp(12), dp(6))
+        minimumHeight = 0
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
+            dp(42)
         ).apply { setMargins(dp(2), dp(4), dp(2), 0) }
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
