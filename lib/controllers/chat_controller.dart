@@ -544,7 +544,9 @@ class ChatController extends GetxController {
             },
             onSoundLevelChange: vad.addLevel,
             listenFor: const Duration(seconds: 55),
-            pauseFor: const Duration(seconds: 3),
+            // Longer silence window: fewer session restarts on
+            // small sounds, more time to finish a command.
+            pauseFor: const Duration(seconds: 10),
             localeId: localeId,
             listenOptions: stt.SpeechListenOptions(
               onDevice: onDevice,
