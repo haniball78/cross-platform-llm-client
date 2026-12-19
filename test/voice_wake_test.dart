@@ -55,6 +55,41 @@ void main() {
     expect(blip.clearSpeech, isFalse);
     final speech = VadGate();
     for (final l in [0.5, 2.0, 3.5, 2.5, 1.2, 0.3]) speech.addLevel(l);
-    expect(speech.clearSpeech, isTrue);
+    expect(speech.clearSpeech, isFalse); // too brief: light sound
+    final clear = VadGate();
+    for (final l in [0.5, 2.2, 3.5, 4.0, 3.0, 2.5, 3.2, 2.8, 2.1, 3.4, 2.6, 0.4]) {
+      clear.addLevel(l);
+    }
+    expect(clear.clearSpeech, isTrue);
+    final scattered = VadGate();
+    for (var i = 0; i < 12; i++) {
+      scattered.addLevel(i.isEven ? 3.5 : 0.0);
+    }
+    expect(scattered.clearSpeech, isFalse); // no unbroken run
+  });
+
+  test('transcript correction fixes verb and app mishearings', () {
+    expect(correctVoiceTranscript('افتحي الواتس اب').text, 'افتح واتساب');
+    expect(correctVoiceTranscript('سكر اليوتيوب').text, 'أغلق يوتيوب');
+    expect(correctVoiceTranscript('افتح الاعدادات').text, 'افتح الإعدادات');
+    expect(correctVoiceTranscript('شو الطقس اليوم').score, greaterThan(0));
+  });
+
+  test('best alternate by grammar beats confident mishearing', () {
+    expect(
+        pickBestTranscript([
+          (words: 'افتح الوتساب', confidence: 0.4),
+          (words: 'افتح واتساب', confidence: 0.9),
+        ]),
+        'افتح واتساب');
+    expect(
+        pickBestTranscript([
+          (words: 'كلام غير مفهوم', confidence: 0.9),
+          (words: 'افتح الساعه', confidence: 0.5),
+        ]),
+        'افتح الساعة');
+    expect(pickBestTranscript([(words: 'همهمة', confidence: 0.1)]), isNull);
+    expect(pickBestTranscript([(words: 'افتح الساعة', confidence: -1)]),
+        'افتح الساعة');
   });
 }

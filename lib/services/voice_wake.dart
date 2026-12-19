@@ -127,30 +127,168 @@ String normalizeDialectCommand(String command) {
   return c;
 }
 
-/// Voice-activity gate: small sounds/movements must not count as
-/// speech (user 2026-12-19: every small noise triggered it).
-/// Android RMS levels run roughly -2..10; clear speech near the
-/// phone peaks well above 1.5, handling noise stays below.
-/// A session counts as real speech only with a clear peak AND
-/// sustained level (several samples above 1.0), never one blip.
+/// Voice-activity gate: light sounds must NEVER count as speech
+/// (user 2026-12-19 twice: every light sound triggered it).
+/// Android RMS runs roughly -2..10. Clear speech near the phone
+/// is loud AND sustained; handling noise, taps, distant sounds
+/// are brief or quiet. Require all three: high peak, many loud
+/// samples, and a long unbroken loud run — a transient blip or
+/// scattered light sounds can never pass, and nothing visible
+/// happens until this gate passes.
 class VadGate {
-  static const peakThreshold = 1.5;
-  static const sustainThreshold = 1.0;
-  static const sustainSamples = 3;
+  static const peakThreshold = 3.0;
+  static const sustainThreshold = 1.8;
+  static const sustainSamples = 10;
+  static const runSamples = 5;
 
   double peak = -10;
   int _sustained = 0;
+  int _run = 0;
+  int _bestRun = 0;
 
   void addLevel(double level) {
     if (level > peak) peak = level;
-    if (level >= sustainThreshold) _sustained++;
+    if (level >= sustainThreshold) {
+      _sustained++;
+      _run++;
+      if (_run > _bestRun) _bestRun = _run;
+    } else {
+      _run = 0;
+    }
   }
 
   bool get clearSpeech =>
-      peak >= peakThreshold && _sustained >= sustainSamples;
+      peak >= peakThreshold &&
+      _sustained >= sustainSamples &&
+      _bestRun >= runSamples;
 
   void reset() {
     peak = -10;
     _sustained = 0;
+    _run = 0;
+    _bestRun = 0;
   }
+}
+
+/// Arabic letter folding for matching only (never shown):
+/// hamza/taa-marbuta/alef-maqsura variants and diacritics fold
+/// so recogniser spelling variants still match known words.
+String foldArabic(String s) => s
+    .replaceAll(RegExp(r'[ً-ٰٟ]'), '')
+    .replaceAll(RegExp(r'[إأآا]'), 'ا')
+    .replaceAll('ة', 'ه')
+    .replaceAll('ى', 'ي')
+    .replaceAll('ؤ', 'و')
+    .replaceAll('ئ', 'ي')
+    .trim();
+
+/// Known command verbs and their common recogniser mishearings
+/// (folded forms) -> canonical verb the agent understands.
+const _verbFixes = <String, String>{
+  'افتح': 'افتح', 'افتحي': 'افتح', 'افتحلي': 'افتح', 'فتح': 'افتح',
+  'شغل': 'شغل', 'شغلي': 'شغل', 'شغللي': 'شغل',
+  'سكر': 'أغلق', 'اغلق': 'أغلق', 'اقفل': 'أغلق', 'طفي': 'أغلق',
+  'ابحث': 'ابحث', 'دور': 'ابحث', 'دورلي': 'ابحث', 'ابحثلي': 'ابحث',
+  'ارسل': 'أرسل', 'ابعت': 'أرسل', 'ابعتلي': 'أرسل', 'ابعث': 'أرسل',
+  'اكتب': 'اكتب', 'اتصل': 'اتصل', 'كلم': 'اتصل', 'صور': 'صور',
+  'شوف': 'ابحث', 'جيب': 'افتح', 'وديني': 'افتح', 'خدني': 'افتح',
+  'روح': 'افتح', 'انزل': 'انزل', 'اطلع': 'اطلع', 'ارجع': 'ارجع',
+  'وقف': 'أوقف', 'اوقف': 'أوقف', 'استنى': 'أوقف',
+  'open': 'افتح', 'close': 'أغلق', 'search': 'ابحث', 'send': 'أرسل',
+};
+
+/// Known app names and recogniser variants (folded) -> canonical.
+const _appFixes = <String, String>{
+  'واتساب': 'واتساب', 'واتس اب': 'واتساب', 'الواتس اب': 'واتساب', 'وتساب': 'واتساب',
+  'الواتساب': 'واتساب', 'whatsapp': 'واتساب',
+  'يوتيوب': 'يوتيوب', 'يوتوب': 'يوتيوب', 'youtube': 'يوتيوب',
+  'انستغرام': 'انستغرام', 'انستجرام': 'انستغرام', 'انستا': 'انستغرام',
+  'فيسبوك': 'فيسبوك', 'فيس بوك': 'فيسبوك',
+  'تيليغرام': 'تيليغرام', 'تليغرام': 'تيليغرام', 'تلغرام': 'تيليغرام',
+  'الاعدادات': 'الإعدادات', 'اعدادات': 'الإعدادات',
+  'الساعه': 'الساعة', 'المنبه': 'المنبه', 'منبه': 'المنبه',
+  'الكاميرا': 'الكاميرا', 'كاميرا': 'الكاميرا',
+  'الصور': 'الصور', 'المعرض': 'المعرض',
+  'المتصفح': 'المتصفح', 'كروم': 'كروم', 'chrome': 'كروم',
+  'الخرائط': 'الخرائط', 'خرائط': 'الخرائط',
+  'الهاتف': 'الهاتف', 'الاتصال': 'الهاتف', 'المكالمات': 'الهاتف',
+  'الرسائل': 'الرسائل', 'رسائل': 'الرسائل',
+  'تيك توك': 'تيك توك', 'تيكتوك': 'تيك توك',
+  'سناب شات': 'سناب شات', 'سناب': 'سناب شات',
+  'تويتر': 'تويتر', 'اكس': 'تويتر',
+  'جيميل': 'جيميل', 'البريد': 'البريد', 'الايميل': 'البريد',
+  'الملفات': 'الملفات', 'ملفات': 'الملفات',
+  'الحاسبه': 'الحاسبة', 'حاسبه': 'الحاسبة',
+  'الطقس': 'الطقس', 'التقويم': 'التقويم',
+  'سبوتيفاي': 'سبوتيفاي', 'نتفليكس': 'نتفليكس',
+  'مايند لوكا': 'MindLoca', 'ميندلوكا': 'MindLoca',
+};
+
+/// Corrects one transcript: canonical leading verb + canonical
+/// app name anywhere, other words untouched. Returns the fixed
+/// text and a grammar score (verb found +2, app found +2) used
+/// to choose among recogniser alternates.
+({String text, int score}) correctVoiceTranscript(String raw) {
+  var words = raw.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+  if (words.isEmpty) return (text: '', score: 0);
+  var score = 0;
+  // Two-word app names first (واتس اب / تيك توك / فيس بوك).
+  for (var i = 0; i + 1 < words.length; i++) {
+    final pair = '${foldArabic(words[i])} ${foldArabic(words[i + 1])}';
+    final fix = _appFixes[pair];
+    if (fix != null) {
+      words = [...words.sublist(0, i), fix, ...words.sublist(i + 2)];
+      score += 2;
+      break;
+    }
+  }
+  final first = _verbFixes[foldArabic(words.first).toLowerCase()];
+  if (first != null) {
+    words[0] = first;
+    score += 2;
+  }
+  for (var i = 0; i < words.length; i++) {
+    var folded = foldArabic(words[i]).toLowerCase();
+    var fix = _appFixes[folded];
+    if (fix == null && folded.startsWith('ال')) {
+      fix = _appFixes[folded.substring(2)];
+    }
+    if (fix != null && words[i] != fix) {
+      words[i] = fix;
+      score += 2;
+    } else if (fix != null) {
+      score += 2;
+    }
+  }
+  return (text: words.join(' '), score: score);
+}
+
+/// Picks the best transcript among recogniser alternates (the
+/// plugin returns up to 10): grammar score first, then
+/// confidence. A lower-ranked alternate that reads as a real
+/// command («افتح واتساب») beats a confident mishearing.
+/// Returns null when nothing looks like a command AND the best
+/// confidence is known-low — caller asks to repeat instead of
+/// executing a guess. Unknown confidence (-1) never blocks.
+String? pickBestTranscript(
+    List<({String words, double confidence})> alternates) {
+  if (alternates.isEmpty) return null;
+  ({String text, int score, double confidence})? best;
+  for (final a in alternates) {
+    if (a.words.trim().isEmpty) continue;
+    final c = correctVoiceTranscript(a.words);
+    final cand = (text: c.text, score: c.score, confidence: a.confidence);
+    if (best == null ||
+        cand.score > best.score ||
+        (cand.score == best.score && cand.confidence > best.confidence)) {
+      best = cand;
+    }
+  }
+  if (best == null) return null;
+  if (best.score == 0 &&
+      best.confidence >= 0 &&
+      best.confidence < 0.35) {
+    return null;
+  }
+  return best.text;
 }

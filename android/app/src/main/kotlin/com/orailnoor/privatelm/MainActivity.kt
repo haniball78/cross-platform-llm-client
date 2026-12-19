@@ -760,6 +760,40 @@ class MainActivity : FlutterActivity() {
                     tts?.stop()
                     result.success(true)
                 }
+                "audioEffects" -> {
+                    // Honest capability report: Android audio
+                    // effects attach to an AudioRecord session;
+                    // SpeechRecognizer owns its capture, so these
+                    // cannot be forced onto it from outside. The
+                    // system recogniser applies its own noise
+                    // suppression internally; our VAD gate is the
+                    // trigger suppression we control.
+                    result.success(mapOf(
+                        "noiseSuppressor" to
+                            android.media.audiofx.NoiseSuppressor.isAvailable(),
+                        "echoCanceler" to
+                            android.media.audiofx.AcousticEchoCanceler.isAvailable(),
+                        "gainControl" to
+                            android.media.audiofx.AutomaticGainControl.isAvailable()
+                    ))
+                }
+                "openVoiceSettings" -> {
+                    // Where the user downloads the on-device Arabic
+                    // language pack (offline recognition).
+                    try {
+                        startActivity(Intent(
+                            android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS))
+                        result.success(true)
+                    } catch (e: Exception) {
+                        try {
+                            startActivity(Intent(
+                                android.provider.Settings.ACTION_SETTINGS))
+                            result.success(true)
+                        } catch (e2: Exception) {
+                            result.success(false)
+                        }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

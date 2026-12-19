@@ -462,7 +462,10 @@ class ChatController extends GetxController {
             locales.map((l) => l.localeId).toList());
       } catch (_) {}
       vlog('wake loop start locale=$localeId onDevice=$onDevice');
+      unawaited(const VoiceService().audioEffects().then(
+          (fx) => vlog('audio effects available: $fx')));
       var consecutiveErrors = 0;
+      var statusShown = false;
       var noResultSessions = 0;
       while (_wakeMachine.listening) {
         if (!sttAvailable.value) {
@@ -478,7 +481,13 @@ class ChatController extends GetxController {
           continue;
         }
         await overlay.setListening(true);
-        unawaited(overlay.pushStatus( 'عم اسمعك…'));
+        // No visible flicker on session restarts/noise: the
+        // listening status is pushed once per loop, not per
+        // session (light sounds must trigger nothing visible).
+        if (!statusShown) {
+          statusShown = true;
+          unawaited(overlay.pushStatus( 'عم اسمعك…'));
+        }
         sessionDone = Completer<String?>();
         var gotFinal = false;
         sessionSawCallback = false;
@@ -522,9 +531,23 @@ class ChatController extends GetxController {
                 return;
               }
               gotFinal = true;
-              vlog('heard: "$words"');
+              // Best of up to 10 alternates by command grammar,
+              // then confidence; verb/app mishearings corrected.
+              final best = pickBestTranscript([
+                for (final a in result.alternates)
+                  (words: a.recognizedWords, confidence: a.confidence),
+              ]);
+              vlog('heard: "$words" best="$best" '
+                  'conf=${result.confidence} alts=${result.alternates.length}');
+              if (best == null) {
+                unawaited(overlay.pushStatus(
+                    'ما فهمت منيح، عيد الأمر ببساطة'));
+                final done = sessionDone;
+                if (done != null && !done.isCompleted) done.complete(null);
+                return;
+              }
               final command = _wakeMachine.onUtterance(
-                  result.recognizedWords, DateTime.now());
+                  best, DateTime.now());
               if (command != null && command.isNotEmpty) {
                 unawaited(overlay.pushStatus( 'فهمت: $command'));
                 textController.text = command;
@@ -569,7 +592,7 @@ class ChatController extends GetxController {
           await _speech.stop();
         } catch (_) {}
         if (error == 'noise') {
-          await Future<void>.delayed(const Duration(milliseconds: 800));
+          await Future<void>.delayed(const Duration(milliseconds: 2500));
           continue;
         }
         if (error != null && !gotFinal) {

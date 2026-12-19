@@ -20,6 +20,14 @@ class VoiceHelpers {
   static String pickSttLocale(List<String> available) {
     final locales =
         available.map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
+    // Levantine variants first (user dialect), then any Arabic.
+    for (final want in ['ar_lb', 'ar_jo', 'ar_sy', 'ar_ps', 'ar_eg', 'ar_sa']) {
+      for (final locale in locales) {
+        if (locale.toLowerCase().replaceAll('-', '_') == want) {
+          return locale;
+        }
+      }
+    }
     for (final locale in locales) {
       final lower = locale.toLowerCase().replaceAll('-', '_');
       if (lower.startsWith('ar_')) return locale;
@@ -128,6 +136,28 @@ class VoiceService {
             {'text': spoken, 'locale': locale},
           ) ??
           false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Device audio-effect availability (noise suppressor etc).
+  /// SpeechRecognizer owns its capture, so effects cannot be
+  /// attached from outside; this is for honest logging only.
+  Future<Map<String, bool>> audioEffects() async {
+    try {
+      final r = await _channel.invokeMapMethod<String, bool>('audioEffects');
+      return r ?? const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Opens system voice-input settings, where the on-device
+  /// Arabic language pack can be downloaded for offline use.
+  Future<bool> openVoiceSettings() async {
+    try {
+      return await _channel.invokeMethod<bool>('openVoiceSettings') ?? false;
     } catch (_) {
       return false;
     }

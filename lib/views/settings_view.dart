@@ -22,6 +22,7 @@ import '../models/task_run.dart';
 import '../services/device_info_native.dart' as platform_info;
 import '../ffi/sd_ffi_bindings.dart';
 import '../services/overlay_service.dart';
+import '../services/voice_service.dart';
 import 'package:llama_flutter_android/llama_flutter_android.dart';
 import 'agent_skills_view.dart';
 import 'spaces_view.dart';
@@ -2083,6 +2084,14 @@ class SettingsView extends GetView<SettingsController> {
         trailing: Text(
             overlay.voiceListening.value ? 'عم اسمعك' : '—',
             style: t.caption.copyWith(fontSize: 14)),
+      ),
+      AppRow(
+        icon: Icons.download_outlined,
+        title: 'حزمة العربية على الجهاز',
+        subtitle: 'نزّل العربية من إعدادات الإدخال الصوتي حتى يفهمك '
+            'بدون إنترنت وبأخطاء أقل',
+        chevron: true,
+        onTap: () => const VoiceService().openVoiceSettings(),
       ),
       AppRow(
         icon: Icons.accessibility_new_rounded,
