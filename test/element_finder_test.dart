@@ -36,6 +36,13 @@ void main() {
     test('returns null when absent', () {
       expect(bestElementMatch(dump, 'الطقس'), isNull);
     });
+    test('cross-language: About phone finds حول الهاتف', () {
+      const settingsDump = 'الاتصالات [0,0,100,50]* Button\n'
+          'حول الهاتف [0,60,100,110]* Button\n';
+      expect(bestElementMatch(settingsDump, 'About phone')?.label,
+          'حول الهاتف');
+      expect(bestElementMatch(dump, 'Alarms')?.label, 'المنبهات');
+    });
   });
 
   group('appAliasFor', () {

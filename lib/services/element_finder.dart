@@ -67,11 +67,16 @@ int elementMatchScore(String label, String query) {
 /// centre internally either way.
 ScreenNode? bestElementMatch(String dump, String query,
     {int minScore = 40}) {
+  final queries = [query, ...elementAliasesFor(query)];
   ScreenNode? best;
   var bestScore = 0;
   for (final node in ScreenSnapshot.parse(dump)) {
     if (node.label.isEmpty || node.password) continue;
-    var score = elementMatchScore(node.label, query);
+    var score = 0;
+    for (final q in queries) {
+      final s = elementMatchScore(node.label, q);
+      if (s > score) score = s;
+    }
     if (score == 0) continue;
     if (node.clickable) score += 5;
     if (score > bestScore) {
@@ -121,6 +126,69 @@ const appNameAliases = <String, String>{
   'يوتيوب': 'youtube',
   'المتصفح': 'chrome',
 };
+
+/// Common on-screen element names in English/Arabic pairs. The
+/// model may ask in one language while the phone shows the other
+/// (live proof 2026-12-19: findAndTap "About phone" scrolled 4
+/// screens past «حول الهاتف»). Matching tries both sides.
+const elementNamePairs = <(String, String)>[
+  ('about phone', 'حول الهاتف'),
+  ('alarms', 'المنبهات'),
+  ('alarm', 'المنبه'),
+  ('timer', 'المؤقت'),
+  ('stopwatch', 'ساعة الإيقاف'),
+  ('world clock', 'الساعة العالمية'),
+  ('settings', 'الإعدادات'),
+  ('connections', 'الاتصالات'),
+  ('wi-fi', 'واي فاي'),
+  ('bluetooth', 'البلوتوث'),
+  ('display', 'الشاشة'),
+  ('battery', 'البطارية'),
+  ('apps', 'التطبيقات'),
+  ('notifications', 'الإشعارات'),
+  ('sounds and vibration', 'الأصوات والاهتزاز'),
+  ('accessibility', 'إمكانية الوصول'),
+  ('security and privacy', 'الأمان والخصوصية'),
+  ('accounts', 'الحسابات'),
+  ('language', 'اللغة'),
+  ('wallpaper', 'الخلفية'),
+  ('themes', 'السمات'),
+  ('search', 'بحث'),
+  ('save', 'حفظ'),
+  ('cancel', 'إلغاء'),
+  ('delete', 'حذف'),
+  ('send', 'إرسال'),
+  ('back', 'رجوع'),
+  ('next', 'التالي'),
+  ('done', 'تم'),
+  ('add', 'إضافة'),
+  ('edit', 'تعديل'),
+  ('share', 'مشاركة'),
+  ('download', 'تنزيل'),
+  ('camera', 'الكاميرا'),
+  ('gallery', 'المعرض'),
+  ('messages', 'الرسائل'),
+  ('phone', 'الهاتف'),
+  ('contacts', 'جهات الاتصال'),
+  ('calendar', 'التقويم'),
+  ('notes', 'الملاحظات'),
+  ('calculator', 'الحاسبة'),
+  ('clock', 'الساعة'),
+  ('weather', 'الطقس'),
+  ('maps', 'الخرائط'),
+  ('files', 'الملفات'),
+];
+
+/// The other-language names for [query], empty when none known.
+List<String> elementAliasesFor(String query) {
+  final q = normalizeForMatch(query);
+  final out = <String>[];
+  for (final (en, ar) in elementNamePairs) {
+    if (normalizeForMatch(en) == q) out.add(ar);
+    if (normalizeForMatch(ar) == q) out.add(en);
+  }
+  return out;
+}
 
 /// The alias target for [query], or null when none applies.
 String? appAliasFor(String query) =>
