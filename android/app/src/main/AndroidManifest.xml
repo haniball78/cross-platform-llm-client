@@ -10,6 +10,13 @@
     <!-- Bubble/session + background compute are specialUse, not
          dataSync: nothing here syncs data (phase 5). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Declared-session voice: the bubble/session foreground
+         service carries the microphone type while listening, so
+         Android keeps the mic live outside the app (Joyride-style
+         declared session). Without it RECORD_AUDIO is while-in-use
+         only and speech recognition hears silence over other apps
+         (live proof 2026-12-19: voice command never taken). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- No MANAGE_EXTERNAL_STORAGE (phase 5): files come through
@@ -115,7 +122,7 @@
             android:name=".BubbleService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-declared agent session: floating bubble and persistent stop/pause notification while the agent acts or listens" />

@@ -51,6 +51,7 @@ class PhoneBotSafety {
   static const tapTools = <String>{
     'tap',
     'clickText',
+    'findAndTap',
     'swipe',
     'back',
     'home',

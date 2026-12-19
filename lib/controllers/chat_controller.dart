@@ -391,7 +391,7 @@ class ChatController extends GetxController {
       _wakeTick?.cancel();
       _wakeTick = Timer.periodic(const Duration(seconds: 5), (_) {
         if (_wakeMachine.tick(DateTime.now())) {
-          overlay.agentStatus.value = '«hey loca»';
+          unawaited(overlay.pushStatus( '«hey loca»'));
         }
       });
       unawaited(_wakeListenLoop());
@@ -407,94 +407,148 @@ class ChatController extends GetxController {
     if (_wakeLoopRunning) return;
     _wakeLoopRunning = true;
     final overlay = Get.find<OverlayService>();
-    try {
-      if (!sttAvailable.value) {
-        sttAvailable.value = await _speech.initialize(
-          onError: (_) {},
-          onStatus: (_) {},
-        );
+    void vlog(String m) {
+      if (Get.isRegistered<AppLogService>()) {
+        Get.find<AppLogService>().info('[Voice] $m');
       }
+    }
+
+    try {
+      // Error/status callbacks are wired to the CURRENT listen
+      // session: an STT error must end that session at once and
+      // be announced, never swallowed while a zombie "listening"
+      // state sits on the gem (2026-12-19: voice command outside
+      // the app was never taken and nothing said why).
+      Completer<String?>? sessionDone;
+      var onDevice = true;
+      Future<bool> init() => _speech.initialize(
+            onError: (e) {
+              vlog('STT error: ${e.errorMsg} permanent=${e.permanent}');
+              final done = sessionDone;
+              if (done != null && !done.isCompleted) {
+                done.complete(e.errorMsg);
+              }
+            },
+            onStatus: (status) {
+              vlog('STT status: $status');
+              if (status == 'done' || status == 'notListening') {
+                final done = sessionDone;
+                if (done != null && !done.isCompleted) done.complete(null);
+              }
+            },
+          );
+      if (!sttAvailable.value) sttAvailable.value = await init();
       var localeId = 'en_US';
       try {
         final locales = await _speech.locales();
         localeId = VoiceHelpers.pickSttLocale(
             locales.map((l) => l.localeId).toList());
       } catch (_) {}
+      vlog('wake loop start locale=$localeId onDevice=$onDevice');
       var consecutiveErrors = 0;
       while (_wakeMachine.listening) {
         if (!sttAvailable.value) {
-          // STT init/permission hiccup must not kill the window
-          // silently: retry, then say so honestly on the gem.
           consecutiveErrors++;
           if (consecutiveErrors > 5) break;
-          overlay.agentStatus.value = 'Voice unavailable on-device';
+          unawaited(overlay.pushStatus( 'الصوت غير متاح على الجهاز'));
           await Future<void>.delayed(const Duration(seconds: 3));
           try {
-            sttAvailable.value = await _speech.initialize(
-              onError: (_) {},
-              onStatus: (_) {},
-            );
+            sttAvailable.value = await init();
           } catch (_) {
             sttAvailable.value = false;
           }
           continue;
         }
         await overlay.setListening(true);
-        final done = Completer<void>();
+        unawaited(overlay.pushStatus( 'عم اسمعك…'));
+        sessionDone = Completer<String?>();
         var gotFinal = false;
         try {
           await _speech.listen(
             onResult: (result) {
-              if (!result.finalResult) return;
+              final words = result.recognizedWords.trim();
+              if (!result.finalResult) {
+                // Live transcript on the bubble: the user sees
+                // his words being taken, Joyride-style feedback.
+                if (words.isNotEmpty) unawaited(overlay.pushStatus( words));
+                return;
+              }
               gotFinal = true;
+              vlog('heard: "$words"');
               final command = _wakeMachine.onUtterance(
                   result.recognizedWords, DateTime.now());
               if (command != null && command.isNotEmpty) {
+                unawaited(overlay.pushStatus( 'سمعتك: $command'));
                 textController.text = command;
                 inputText.value = command;
                 _speakNextReply = true;
                 unawaited(sendMessage());
+              } else {
+                unawaited(overlay.pushStatus( 'عم اسمعك…'));
               }
-              if (!done.isCompleted) done.complete();
+              final done = sessionDone;
+              if (done != null && !done.isCompleted) done.complete(null);
             },
             listenFor: const Duration(seconds: 55),
             pauseFor: const Duration(seconds: 3),
             localeId: localeId,
             listenOptions: stt.SpeechListenOptions(
-              onDevice: true, // never record/upload audio
+              onDevice: onDevice,
               listenMode: stt.ListenMode.dictation,
-              partialResults: false,
+              partialResults: true,
             ),
           );
-        } catch (_) {
-          // One STT error never ends the 160 s window: back off
-          // and listen again; only repeated failure gives up.
+        } catch (e) {
+          vlog('listen threw: $e');
           consecutiveErrors++;
           if (consecutiveErrors > 5) break;
           await Future<void>.delayed(const Duration(seconds: 2));
           continue;
         }
-        consecutiveErrors = 0;
-        // Session ends on final result, error, or timeout; then
-        // restart while the mode stays on (active or wake-only).
-        await done.future.timeout(const Duration(seconds: 60),
-            onTimeout: () {});
+        final error = await sessionDone.future
+            .timeout(const Duration(seconds: 60), onTimeout: () => null);
         try {
           await _speech.stop();
         } catch (_) {}
+        if (error != null && !gotFinal) {
+          // On-device Arabic may simply not be downloaded: say
+          // so, then fall back to the system recogniser once,
+          // announced on the gem — never silent silence.
+          final langError = error.contains('language') ||
+              error.contains('not_available') ||
+              error.contains('unavailable');
+          if (onDevice && langError) {
+            onDevice = false;
+            unawaited(overlay.pushStatus(
+                'العربية على الجهاز غير جاهزة — أستخدم معرّف النظام'));
+            vlog('on-device unavailable, system recogniser fallback');
+            await Future<void>.delayed(const Duration(seconds: 1));
+            continue;
+          }
+          if (error.contains('no_match') ||
+              error.contains('speech_timeout')) {
+            // Nobody spoke: normal idle, listen again quietly.
+            await Future<void>.delayed(
+                const Duration(milliseconds: 400));
+            continue;
+          }
+          consecutiveErrors++;
+          unawaited(overlay.pushStatus( 'خطأ صوت: $error'));
+          if (consecutiveErrors > 5) break;
+          await Future<void>.delayed(const Duration(seconds: 2));
+          continue;
+        }
+        consecutiveErrors = 0;
         if (!gotFinal) {
-          await Future<void>.delayed(const Duration(milliseconds: 600));
+          await Future<void>.delayed(const Duration(milliseconds: 400));
         }
       }
-    } catch (_) {
-      // Honest limit: on-device STT unavailable on this device.
-      overlay.agentStatus.value = 'Voice unavailable on-device';
+    } catch (e) {
+      unawaited(overlay.pushStatus( 'الصوت غير متاح على الجهاز'));
+      vlog('wake loop died: $e');
     } finally {
       _wakeLoopRunning = false;
       await overlay.setListening(false);
-      // If the loop died while the window should still be open,
-      // reset the machine so the next sync/tap can restart it
-      // instead of leaving a zombie "active" phase with no mic.
       if (_wakeMachine.listening) {
         _wakeMachine.stop();
         _wakeTick?.cancel();

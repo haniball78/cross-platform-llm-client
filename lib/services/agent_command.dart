@@ -58,6 +58,7 @@ class AgentCommand {
 const idempotentActTools = <String>{
   'tap',
   'clickText',
+  'findAndTap',
   'typeText',
   'swipe',
   'scroll',
@@ -203,7 +204,7 @@ class CommandValidator {
       return PhoneBotSafety.isDestructiveShellCommand(
           '${args['command'] ?? ''}');
     }
-    if (tool == 'clickText' || tool == 'browserClick') {
+    if (tool == 'clickText' || tool == 'findAndTap' || tool == 'browserClick') {
       return PhoneBotSafety.isDangerousClickLabel('${args['text'] ?? ''}');
     }
     if (tool == 'browserType' && args['submit'] == true) {

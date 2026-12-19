@@ -418,6 +418,7 @@ class Bot {
         'now',
         'tap',
         'clickText',
+        'findAndTap',
         'swipe',
         'back',
         'home',

@@ -193,10 +193,10 @@ class ToolRegistry {
     ),
     ToolDefinition(
       name: 'tap',
-      description: 'tap at dp coordinates; call dumpScreen first, then '
-          'tap the CENTER of the target\'s [left,top,right,bottom] '
-          'bounds: x=(left+right)/2, y=(top+bottom)/2 — never guess '
-          'coordinates, never tap without them. After visionScreen, '
+      description: 'LAST RESORT for unlabelled icons only: tap at '
+          'dp coordinates from the latest dumpScreen bounds. '
+          'Anything with a name goes through findAndTap/clickText. '
+          'Never ask the user for coordinates. After visionScreen, '
           'a point read off the picture uses "space":"image" plus '
           '"label":"<what you are tapping>" — dangerous labels '
           '(send/pay/buy/delete) still wait for the user\'s approval',
@@ -206,9 +206,23 @@ class ToolRegistry {
       need: ToolNeed.accessibility,
     ),
     ToolDefinition(
+      name: 'findAndTap',
+      description: 'THE way to tap anything with a name: give the '
+          'name (Arabic or English, approximate is fine) and the '
+          'agent searches the screen itself, scrolling page by '
+          'page until it finds and taps it. Use this whenever the '
+          'target may not be visible yet. Never ask the user for '
+          'coordinates — finding things is your job',
+      example: '{"tool":"findAndTap","text":"المنبهات"}',
+      requiredArgs: ['text'],
+      keywords: ['screen'],
+      need: ToolNeed.accessibility,
+    ),
+    ToolDefinition(
       name: 'clickText',
-      description: 'tap the item with this exact text from dumpScreen; '
-          'prefer this over tap when the item has text',
+      description: 'tap the item with this text on the CURRENT '
+          'screen (fuzzy Arabic matching); if it may be off-screen '
+          'use findAndTap, which scrolls and searches by name',
       example: '{"tool":"clickText","text":"Settings"}',
       requiredArgs: ['text'],
       keywords: ['screen'],

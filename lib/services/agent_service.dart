@@ -38,6 +38,7 @@ import 'agent_command.dart';
 import 'agent_protocol.dart';
 import 'session_controller.dart';
 import 'agent_retry.dart';
+import 'element_finder.dart';
 import 'guest_tools.dart';
 import 'native_browser_service.dart';
 import 'overlay_service.dart';
@@ -4656,7 +4657,7 @@ class AgentService extends GetxService {
     final destructiveShell = name == 'wirelessShell' &&
         PhoneBotSafety.isDestructiveShellCommand(
             '${call['command'] ?? ''}');
-    final dangerousClick = name == 'clickText' &&
+    final dangerousClick = (name == 'clickText' || name == 'findAndTap') &&
         PhoneBotSafety.isDangerousClickLabel('${call['text'] ?? ''}');
     // Native browser: a click on a send/pay/buy/delete label, or a
     // submit into such a field, waits for the same exact yes.
@@ -4827,14 +4828,105 @@ class AgentService extends GetxService {
               node: node,
             );
           }
-          final ok = await _callBool('agentClickText', {'text': text});
+          var ok = await _callBool('agentClickText', {'text': text});
+          if (!ok) {
+            // Name matching is fuzzy, like a person: "الاعدادات"
+            // finds "الإعدادات". Coordinates stay internal.
+            final fuzzy = bestElementMatch(_retainedScreenDump, text);
+            if (fuzzy != null) {
+              await _showCursor(
+                x: fuzzy.centerX.toDouble(),
+                y: fuzzy.centerY.toDouble(),
+                node: fuzzy,
+              );
+              ok = await _callBool('agentTap', {
+                'x': fuzzy.centerX.toDouble(),
+                'y': fuzzy.centerY.toDouble(),
+              });
+            }
+          }
           await _clearCursor();
           if (!ok) {
-            return 'nothing matching "$text" found\n'
+            return 'nothing matching "$text" on this screen — '
+                'use findAndTap to scroll and search for it by name\n'
                 '${receipt(ReceiptStatus.failed, 'no element matching')}';
           }
           return '${await _verifyAfterAction('clicked "$text"')}\n'
               '${receipt(ReceiptStatus.succeeded, 'click "$text"')}';
+        case 'findAndTap':
+          // The person-like way: give a NAME, the agent searches
+          // the screen itself — reading, scrolling down page by
+          // page (then back up once), fuzzy Arabic matching —
+          // and taps what it found. Coordinates never leave the
+          // inside of this tool; the user is never asked for any.
+          final query = '${call['text'] ?? ''}'.trim();
+          if (query.isEmpty) {
+            return 'findAndTap failed: text is required — the name '
+                'of the thing to find and tap, e.g. "المنبهات"';
+          }
+          final maxScrolls =
+              ((call['maxScrolls'] as num?)?.toInt() ?? 6).clamp(0, 12);
+          var searched = 0;
+          String? previousDump;
+          for (var pass = 0; pass < 2; pass++) {
+            for (var i = 0; i <= maxScrolls; i++) {
+              final dump = await _dumpScreen();
+              searched++;
+              final node = bestElementMatch(dump, query);
+              if (node != null) {
+                await _showCursor(
+                  x: node.centerX.toDouble(),
+                  y: node.centerY.toDouble(),
+                  node: node,
+                );
+                var ok = await _callBool(
+                    'agentClickText', {'text': node.label});
+                if (!ok) {
+                  ok = await _callBool('agentTap', {
+                    'x': node.centerX.toDouble(),
+                    'y': node.centerY.toDouble(),
+                  });
+                }
+                await _clearCursor();
+                if (!ok) {
+                  return 'found "${node.label}" but the tap was '
+                      'refused\n${receipt(ReceiptStatus.failed, 'tap refused')}';
+                }
+                return '${await _verifyAfterAction('found and tapped "${node.label}" (searched $searched screen(s))')}\n'
+                    '${receipt(ReceiptStatus.succeeded, 'findAndTap "$query" -> "${node.label}"')}';
+              }
+              if (i == maxScrolls) break;
+              // End of the list: same dump after a scroll means
+              // nothing more below — stop flipping pages.
+              if (dump == previousDump) break;
+              previousDump = dump;
+              final down = pass == 0;
+              await _callBool('agentSwipe', {
+                'x1': 200.0,
+                'y1': down ? 650.0 : 250.0,
+                'x2': 200.0,
+                'y2': down ? 250.0 : 650.0,
+              });
+              await Future<void>.delayed(
+                  const Duration(milliseconds: 450));
+            }
+            previousDump = null;
+            if (pass == 0 && maxScrolls > 0) {
+              // Not below: return to the top and search upward
+              // pages the first pass may have started below.
+              for (var i = 0; i < maxScrolls; i++) {
+                await _callBool('agentSwipe', {
+                  'x1': 200.0, 'y1': 250.0, 'x2': 200.0, 'y2': 650.0,
+                });
+                await Future<void>.delayed(
+                    const Duration(milliseconds: 250));
+              }
+            }
+          }
+          return 'searched $searched screen(s) by scrolling and '
+              'found nothing matching "$query". Say so honestly; '
+              'do not guess coordinates.\n'
+              '${receipt(ReceiptStatus.failed, 'findAndTap not found')}';
         case 'back':
           if (!await _callBool('agentBack')) return 'back failed';
           await _notePhoneForeground();
@@ -4870,8 +4962,17 @@ class AgentService extends GetxService {
             return 'openApp failed: query is required — the app name '
                 'or package, e.g. "WhatsApp"';
           }
-          final launched = await _callString(
+          var launched = await _callString(
               'agentOpenApp', {'query': query});
+          if (launched.isEmpty) {
+            // The user/model may name the thing, not the app:
+            // "Alarm"/"المنبه" is the Clock app (live 2026-12-19).
+            final alias = appAliasFor(query);
+            if (alias != null) {
+              launched = await _callString(
+                  'agentOpenApp', {'query': alias});
+            }
+          }
           if (launched.isEmpty) {
             return 'openApp failed: no app matching "$query" found';
           }

@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -75,7 +76,7 @@ class BubbleService : Service() {
             return
         }
         instance = this
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startForegroundTyped()
         if (overlayWanted && Settings.canDrawOverlays(this)) showBubble()
     }
 
@@ -138,9 +139,50 @@ class BubbleService : Service() {
     }
 
     fun refreshNotification() {
+        startForegroundTyped()
+    }
+
+    /**
+     * Foreground with the microphone type included, Joyride-style:
+     * a declared session that listens must say so, or Android
+     * treats RECORD_AUDIO as while-in-use and recognition over
+     * other apps hears silence (2026-12-19). Falls back to
+     * specialUse alone if the platform refuses the mic type
+     * (e.g. started from a restricted background state) — the
+     * session still shows, and Dart announces voice errors.
+     */
+    private fun startForegroundTyped() {
+        val notification = buildNotification()
         try {
-            startForeground(NOTIFICATION_ID, buildNotification())
-        } catch (_: Exception) {}
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(
+                    NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+                return
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                startForeground(
+                    NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+                return
+            }
+            startForeground(NOTIFICATION_ID, notification)
+        } catch (e: Exception) {
+            Log.w(TAG, "mic FGS refused, specialUse only", e)
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(
+                        NOTIFICATION_ID, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onDestroy() {

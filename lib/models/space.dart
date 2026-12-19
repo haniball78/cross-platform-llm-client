@@ -346,6 +346,7 @@ class Space {
         'remember',
         'tap',
         'clickText',
+        'findAndTap',
         'swipe',
         'back',
         'home',

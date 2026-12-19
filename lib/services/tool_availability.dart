@@ -121,6 +121,7 @@ class ToolAvailability {
       names.addAll([
         'tap',
         'clickText',
+  'findAndTap',
         'swipe',
         'back',
         'home',

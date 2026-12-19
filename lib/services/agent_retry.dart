@@ -46,11 +46,11 @@ String alternativeRouteHint(String tool, String result) {
   }
   return switch (tool) {
     'clickText' ||
+    'findAndTap' ||
     'tap' =>
-      'Re-read the screen first with dumpScreen (the layout may '
-          'have changed), then click the exact text it shows — or '
-          'tap the center of the item\'s bounds if clickText '
-          'missed, or visionScreen if the dump has no usable item.',
+      'Search by name with findAndTap — it scrolls and finds the '
+          'item itself. Never ask the user for coordinates; '
+          'visionScreen only when the dump has no usable item.',
     'typeText' => 'Re-read the screen with dumpScreen, click the field first '
         'so it is focused, then type again.',
     'scroll' ||

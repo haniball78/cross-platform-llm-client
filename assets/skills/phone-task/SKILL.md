@@ -2,8 +2,8 @@
 name: Complete a Phone Task
 description: Complete a task on this phone safely: read the screen first, act in small steps, verify the end state.
 category: phone
-triggers: open, tap, on my phone, send a message, turn on, install, check my phone
-tools: dumpScreen, visionScreen, openApp, tap, clickText, typeText, prepareMessage, scroll, swipe, back, home, recents, copyText, setAlarm, createReminder, wirelessShell, wirelessStatus
+triggers: open, tap, on my phone, send a message, turn on, install, check my phone, افتح, اضغط, اكبس, شغل, أغلق, اغلق, أرسل, ارسل, ابعث, على هاتفي, بالهاتف, المنبه, الساعة, الإعدادات, الواتساب, التطبيق, الشاشة, فعّل, عطّل, احذف, ابحث في
+tools: dumpScreen, visionScreen, openApp, tap, clickText, findAndTap, typeText, prepareMessage, scroll, swipe, back, home, recents, copyText, setAlarm, createReminder, wirelessShell, wirelessStatus
 guestTools: []
 ---
 # Complete a Phone Task
@@ -44,9 +44,12 @@ messaging app yourself, never type the message yourself, never tap Send yourself
    thing, then check the Verify line in the result (foreground app + top screen texts)
    before the next step. Never a burst of taps. If Verify does not show the expected
    screen, `{"tool":"dumpScreen"}` and re-plan instead of pushing on.
-4. Prefer text over coordinates: `{"tool":"clickText","text":"<exact text from the dump>"}` — text matching survives layout shifts that break raw coordinates. Use tap
-   only for icons and unlabeled controls, at the CENTER of the target's bounds from the
-   latest dump, x=(left+right)/2, y=(top+bottom)/2: `{"tool":"tap","x":<center x>,"y":<center y>}`.
+4. Find by NAME, like a person: `{"tool":"findAndTap","text":"<name, Arabic or English>"}` searches
+   the screen itself, scrolling page by page until it finds and taps it — use it whenever the
+   target may be off-screen, instead of flipping pages yourself with scroll+dumpScreen.
+   `{"tool":"clickText","text":"<text>"}` taps a name on the current screen (fuzzy Arabic matching).
+   Coordinates are internal only: NEVER ask the user for coordinates or exact app names, and use
+   raw tap only for unlabelled icons, at the CENTER of the target's bounds from the latest dump.
 5. Type into a field by clicking it first (its dump line says EditText/editable), then
    `{"tool":"typeText","text":"<text>"}`. typeText never presses send. Scroll with
    `{"tool":"scroll","direction":"down"}` (down shows more below; up/left/right too),

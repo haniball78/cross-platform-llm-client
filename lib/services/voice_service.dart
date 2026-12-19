@@ -86,7 +86,7 @@ class VoiceHelpers {
     final tool = '${call['tool'] ?? ''}';
     final where = '${call['_foregroundPackage'] ?? ''}'.trim();
     final inApp = where.isEmpty ? '' : ' في تطبيق $where';
-    if (tool == 'clickText') {
+    if (tool == 'clickText' || tool == 'findAndTap') {
       return 'جهزت الضغط على «${call['text'] ?? ''}»$inApp. '
           'أنفذ؟ قل نعم أو موافق، أو اضغط إلغاء.';
     }

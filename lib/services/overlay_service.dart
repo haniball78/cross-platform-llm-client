@@ -239,6 +239,20 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
     await refreshStatus();
   }
 
+  /// Pushes a live status line to the native bubble (transcript,
+  /// listening, errors) without touching the working state.
+  /// agentStatus alone never reached the overlay before
+  /// 2026-12-19, so voice feedback was invisible outside the app.
+  Future<void> pushStatus(String status) async {
+    agentStatus.value = status;
+    try {
+      await _channel.invokeMethod('setAgentStatus', {
+        'status': status,
+        'working': agentWorking.value,
+      });
+    } catch (_) {}
+  }
+
   /// Localized panel labels for the native bubble, in the app's
   /// current language (all 10 via l10n).
   Map<String, String> bubbleLabels() => {
