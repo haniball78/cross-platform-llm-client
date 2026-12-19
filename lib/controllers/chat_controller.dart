@@ -420,9 +420,11 @@ class ChatController extends GetxController {
       // state sits on the gem (2026-12-19: voice command outside
       // the app was never taken and nothing said why).
       Completer<String?>? sessionDone;
+      var sessionSawCallback = false;
       var onDevice = true;
       Future<bool> init() => _speech.initialize(
             onError: (e) {
+              sessionSawCallback = true;
               vlog('STT error: ${e.errorMsg} permanent=${e.permanent}');
               final done = sessionDone;
               if (done != null && !done.isCompleted) {
@@ -430,6 +432,7 @@ class ChatController extends GetxController {
               }
             },
             onStatus: (status) {
+              sessionSawCallback = true;
               vlog('STT status: $status');
               if (status == 'done' || status == 'notListening') {
                 final done = sessionDone;
@@ -437,7 +440,15 @@ class ChatController extends GetxController {
               }
             },
           );
-      if (!sttAvailable.value) sttAvailable.value = await init();
+      // ALWAYS re-initialize with the wake callbacks, even when
+      // STT is already available: _initSpeech() registered dummy
+      // callbacks at controller start, and speech_to_text only
+      // replaces them on initialize(). Skipping this swallowed
+      // every STT error/status, so the language-pack fallback
+      // below never fired and the loop retried a deaf on-device
+      // session every 60 s while showing «عم اسمعك» (2026-12-19
+      // root cause, proven in logcat: LANGUAGE_PACK_ERROR 12).
+      sttAvailable.value = await init();
       var localeId = 'en_US';
       try {
         final locales = await _speech.locales();
@@ -463,9 +474,25 @@ class ChatController extends GetxController {
         unawaited(overlay.pushStatus( 'عم اسمعك…'));
         sessionDone = Completer<String?>();
         var gotFinal = false;
+        sessionSawCallback = false;
+        vlog('listen start locale=$localeId onDevice=$onDevice');
+        // Dead-session watchdog: a healthy recogniser reports a
+        // status/result/error within seconds. Silence for 12 s
+        // means the session died without a callback — end it and
+        // fall back instead of sitting deaf for the full timeout.
+        final watchdog = Timer(const Duration(seconds: 12), () {
+          if (!sessionSawCallback) {
+            vlog('listen watchdog: no callback in 12s, dead session');
+            final done = sessionDone;
+            if (done != null && !done.isCompleted) {
+              done.complete('dead_session');
+            }
+          }
+        });
         try {
           await _speech.listen(
             onResult: (result) {
+              sessionSawCallback = true;
               final words = result.recognizedWords.trim();
               if (!result.finalResult) {
                 // Live transcript on the bubble: the user sees
@@ -499,6 +526,7 @@ class ChatController extends GetxController {
             ),
           );
         } catch (e) {
+          watchdog.cancel();
           vlog('listen threw: $e');
           consecutiveErrors++;
           if (consecutiveErrors > 5) break;
@@ -507,6 +535,7 @@ class ChatController extends GetxController {
         }
         final error = await sessionDone.future
             .timeout(const Duration(seconds: 60), onTimeout: () => null);
+        watchdog.cancel();
         try {
           await _speech.stop();
         } catch (_) {}
@@ -514,9 +543,7 @@ class ChatController extends GetxController {
           // On-device Arabic may simply not be downloaded: say
           // so, then fall back to the system recogniser once,
           // announced on the gem — never silent silence.
-          final langError = error.contains('language') ||
-              error.contains('not_available') ||
-              error.contains('unavailable');
+          final langError = sttNeedsSystemFallback(error);
           if (onDevice && langError) {
             onDevice = false;
             unawaited(overlay.pushStatus(

@@ -76,3 +76,21 @@ class VoiceWakeMachine {
     return words.trim().substring(match.end).trim();
   }
 }
+
+/// True when an STT error means the on-device language pack for
+/// the requested locale is missing/unsupported (Android
+/// ERROR_LANGUAGE_UNAVAILABLE=12 / NOT_SUPPORTED=13, surfaced by
+/// speech_to_text as error_language_unavailable /
+/// error_language_not_supported), or the listen session died with
+/// no callback at all ('dead_session', our watchdog). In both
+/// cases the wake loop must fall back to the system recogniser
+/// announced, never retry the same deaf on-device session
+/// (2026-12-19: ar-AE pack missing, every listen died instantly,
+/// error swallowed, 60 s silent retry while showing «عم اسمعك»).
+bool sttNeedsSystemFallback(String error) {
+  final e = error.toLowerCase();
+  return e == 'dead_session' ||
+      e.contains('language') ||
+      e.contains('not_available') ||
+      e.contains('unavailable');
+}

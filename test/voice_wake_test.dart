@@ -28,4 +28,12 @@ void main() {
     expect(VoiceWakeMachine.stripWakePhrase('local models'), isNull);
     expect(VoiceWakeMachine.stripWakePhrase('hello'), isNull);
   });
+
+  test('language-pack and dead-session errors need system fallback', () {
+    expect(sttNeedsSystemFallback('error_language_unavailable'), isTrue);
+    expect(sttNeedsSystemFallback('error_language_not_supported'), isTrue);
+    expect(sttNeedsSystemFallback('dead_session'), isTrue);
+    expect(sttNeedsSystemFallback('error_no_match'), isFalse);
+    expect(sttNeedsSystemFallback('error_speech_timeout'), isFalse);
+  });
 }
