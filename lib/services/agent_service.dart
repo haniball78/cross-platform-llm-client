@@ -1507,7 +1507,7 @@ class AgentService extends GetxService {
               retainedDump: _retainedDumpText(),
               retainedScreenDump: retainedScreenDump);
           // Let the screen settle before the next step.
-          await Future.delayed(const Duration(milliseconds: 700));
+          await Future.delayed(const Duration(milliseconds: 950));
           continue;
         }
       }
@@ -2404,7 +2404,7 @@ class AgentService extends GetxService {
         messages.add({'role': 'user', 'content': lastUserTurn});
       }
       // Let the screen settle before the next dump.
-      await Future.delayed(const Duration(milliseconds: 700));
+      await Future.delayed(const Duration(milliseconds: 950));
       if (round == maxToolRounds) {
         hitLimit = true;
         // The limit reply is the raw tool call of the last round,
@@ -4865,7 +4865,7 @@ class AgentService extends GetxService {
                 'of the thing to find and tap, e.g. "المنبهات"';
           }
           final maxScrolls =
-              ((call['maxScrolls'] as num?)?.toInt() ?? 6).clamp(0, 12);
+              ((call['maxScrolls'] as num?)?.toInt() ?? 10).clamp(0, 16);
           var searched = 0;
           String? previousDump;
           for (var pass = 0; pass < 2; pass++) {
@@ -4903,12 +4903,12 @@ class AgentService extends GetxService {
               final down = pass == 0;
               await _callBool('agentSwipe', {
                 'x1': 200.0,
-                'y1': down ? 650.0 : 250.0,
+                'y1': down ? 780.0 : 180.0,
                 'x2': 200.0,
-                'y2': down ? 250.0 : 650.0,
+                'y2': down ? 180.0 : 780.0,
               });
               await Future<void>.delayed(
-                  const Duration(milliseconds: 450));
+                  const Duration(milliseconds: 950));
             }
             previousDump = null;
             if (pass == 0 && maxScrolls > 0) {
@@ -4916,7 +4916,7 @@ class AgentService extends GetxService {
               // pages the first pass may have started below.
               for (var i = 0; i < maxScrolls; i++) {
                 await _callBool('agentSwipe', {
-                  'x1': 200.0, 'y1': 250.0, 'x2': 200.0, 'y2': 650.0,
+                  'x1': 200.0, 'y1': 180.0, 'x2': 200.0, 'y2': 780.0,
                 });
                 await Future<void>.delayed(
                     const Duration(milliseconds: 250));
@@ -4946,7 +4946,7 @@ class AgentService extends GetxService {
             // the active window can still be settling even past
             // the native ~2s poll.
             await Future<void>.delayed(
-                const Duration(milliseconds: 700));
+                const Duration(milliseconds: 950));
             dump = await _dumpScreen();
           }
           if (dump.isEmpty) {
@@ -7769,7 +7769,7 @@ class AgentService extends GetxService {
     // the send label, store the pending send, and stop.
     var dump = await _dumpScreen();
     if (dump.isEmpty) {
-      await Future<void>.delayed(const Duration(milliseconds: 700));
+      await Future<void>.delayed(const Duration(milliseconds: 950));
       dump = await _dumpScreen();
     }
     final fg = await _foregroundPackage();
