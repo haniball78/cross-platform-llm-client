@@ -2033,12 +2033,19 @@ class SettingsView extends GetView<SettingsController> {
         subtitle: overlay.bubbleNoPermission.value &&
                 !overlay.canDrawOverlays.value
             ? 'Agent wanted the bubble — grant "Draw over other apps" above'
-            : 'Tiny gem: tap for agent panel, drag to move, long-press to hide',
+            : overlay.isBubbleRunning.value
+                ? (overlay.voiceListening.value
+                    ? 'شغال — عم اسمعك، احكي أمرك أو «hey loca»'
+                    : 'شغال — الفقاعة والوكيل جاهزين')
+                : 'مطفي — مفتاح واحد بيشغّل الفقاعة والصوت والوكيل معاً',
         trailing: Switch(
           value: overlay.isBubbleRunning.value,
           onChanged: (on) async {
             try {
               if (on) {
+                // ONE switch: bubble + voice + declared session
+                // together, sensible defaults, no toggle hunting.
+                overlay.setVoiceWakeEnabled(true);
                 await overlay.startBubble();
               } else {
                 await overlay.stopBubble();
@@ -2057,6 +2064,7 @@ class SettingsView extends GetView<SettingsController> {
             if (overlay.isBubbleRunning.value) {
               await overlay.stopBubble();
             } else {
+              overlay.setVoiceWakeEnabled(true);
               await overlay.startBubble();
             }
           } catch (_) {
@@ -2069,28 +2077,12 @@ class SettingsView extends GetView<SettingsController> {
         title: 'bubble_voice'.loc,
         subtitle: overlay.voiceListening.value
             ? 'Listening now — say a command, or «hey loca»'
-            : 'Bubble on: 160s direct voice commands, then '
-                '«hey loca» / «هي لوكا» wakes it. On-device only, '
-                'never recorded or uploaded',
-        trailing: Switch(
-          value: overlay.voiceWakeEnabled.value,
-          onChanged: (on) async {
-            if (on && context.mounted) {
-              final go = await _disclose(
-                context,
-                title: 'الاستماع الصوتي؟',
-                body: 'بس لما الفقاعة شغالة وبجلسة معلنة: ١٦٠ ثانية '
-                    'أوامر صوتية مباشرة، وبعدها «hey loca» بس. التعرف '
-                    'على الجهاز نفسه — الصوت ما بيتسجل ولا بيترفع، '
-                    'والجوهرة بتبين الاستماع، وإيقاف الجلسة بيوقفه فوراً.',
-              );
-              if (!go) return;
-            }
-            overlay.setVoiceWakeEnabled(on);
-          },
-        ),
-        onTap: () =>
-            overlay.setVoiceWakeEnabled(!overlay.voiceWakeEnabled.value),
+            : overlay.isBubbleRunning.value
+                ? 'الصوت بيشتغل مع الفقاعة: 160 ثانية أوامر مباشرة، وبعدها «hey loca»'
+                : 'بيشتغل لحاله لما تشغّل المفتاح فوق — ما في مفتاح تاني',
+        trailing: Text(
+            overlay.voiceListening.value ? 'عم اسمعك' : '—',
+            style: t.caption.copyWith(fontSize: 14)),
       ),
       AppRow(
         icon: Icons.accessibility_new_rounded,
