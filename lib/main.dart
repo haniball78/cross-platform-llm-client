@@ -12,6 +12,7 @@ import 'controllers/settings_controller.dart';
 import 'controllers/cloud_model_controller.dart';
 import 'controllers/server_controller.dart';
 import 'controllers/model_controller.dart';
+import 'controllers/chat_controller.dart';
 import 'core/theme.dart';
 import 'core/l10n.dart';
 //////
@@ -153,6 +154,10 @@ void main() {
     appLog.info('Notifications initialized');
     Get.put(ServerController(), permanent: true);
     Get.put(ModelController());
+    // ChatController owns the voice-wake loop and bubble commands:
+    // it must exist from launch, not only after Chat is first
+    // opened, or a tile/widget/bubble session has nobody listening.
+    Get.put(ChatController(), permanent: true);
     appLog.info('All services initialized, launching app');
 
     // Auto-configure inference settings based on device RAM

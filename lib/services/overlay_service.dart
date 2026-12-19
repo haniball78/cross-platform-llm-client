@@ -228,11 +228,15 @@ class OverlayService extends GetxService with WidgetsBindingObserver {
       'working': agentWorking.value,
     });
     await _channel.invokeMethod('startBubble');
-    await refreshStatus();
-    // Bubble on = the user declared a session (phase 3).
+    // Bubble on = the user declared a session (phase 3). Declare
+    // BEFORE refreshStatus flips isBubbleRunning: the voice-wake
+    // sync listening to that flip must already see a declared,
+    // unstopped session, or it refuses the 160 s window and
+    // nothing re-triggers it (voice then only worked by button).
     if (Get.isRegistered<SessionController>()) {
       Get.find<SessionController>().declare(SessionSource.bubble);
     }
+    await refreshStatus();
   }
 
   /// Localized panel labels for the native bubble, in the app's

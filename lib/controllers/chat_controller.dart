@@ -319,7 +319,10 @@ class ChatController extends GetxController {
     ever(overlay.pendingCommand, consume);
     consume(overlay.pendingCommand.value);
     ever(overlay.stopRequests, (_) => stopGenerating(force: true));
-    ever(overlay.voiceRequests, (_) => unawaited(toggleListening()));
+    // Bubble mic: (re)start the direct 160 s window in the
+    // overlay session — never open the app, never a one-shot
+    // in-chat dictation toggle.
+    ever(overlay.voiceRequests, (_) => _restartVoiceWindow());
     // Voice wake mode: bubble on + toggle on -> 160 s direct
     // commands, then «hey loca» wake-only. On-device STT only.
     ever(overlay.isBubbleRunning, (_) => _syncVoiceWake());
@@ -333,13 +336,12 @@ class ChatController extends GetxController {
         // No overlay permission: the declared session still lives
         // in-app + on the live notification; nothing is faked.
       }
-      _syncVoiceWake();
+      _syncVoiceWake(freshDeclaration: true);
     });
-    // Notification stop ends listening at once (phase 3).
+    // Any session transition re-syncs the mic: declare starts the
+    // window, notification stop ends listening at once (phase 3).
     if (Get.isRegistered<SessionController>()) {
-      ever(Get.find<SessionController>().state, (state) {
-        if (state == SessionState.stopped) _syncVoiceWake();
-      });
+      ever(Get.find<SessionController>().state, (_) => _syncVoiceWake());
     }
     _syncVoiceWake();
   }
@@ -348,7 +350,19 @@ class ChatController extends GetxController {
   bool _wakeLoopRunning = false;
   Timer? _wakeTick;
 
-  void _syncVoiceWake() {
+  /// Bubble mic tap: fresh declaration + fresh 160 s window,
+  /// staying in the overlay (the app UI never opens for voice).
+  void _restartVoiceWindow() {
+    if (!Get.isRegistered<OverlayService>()) return;
+    final overlay = Get.find<OverlayService>();
+    if (!overlay.voiceWakeEnabled.value) {
+      overlay.setVoiceWakeEnabled(true);
+    }
+    _wakeMachine.stop();
+    _syncVoiceWake(freshDeclaration: true);
+  }
+
+  void _syncVoiceWake({bool freshDeclaration = false}) {
     if (!Get.isRegistered<OverlayService>()) return;
     final overlay = Get.find<OverlayService>();
     // No listening outside a declared session: bubble on + toggle
@@ -359,7 +373,12 @@ class ChatController extends GetxController {
         : null;
     var want = overlay.isBubbleRunning.value && overlay.voiceWakeEnabled.value;
     if (want && session != null) {
-      if (session.stopped) {
+      if (freshDeclaration) {
+        // Tile/widget/shortcut/mic tap: a new declaration clears a
+        // previous notification stop. A plain re-sync (bubble
+        // already running, stop tapped) must not resurrect it.
+        session.declare(SessionSource.voice);
+      } else if (session.stopped) {
         want = false;
       } else if (!session.declared) {
         session.declare(SessionSource.voice);
@@ -401,7 +420,25 @@ class ChatController extends GetxController {
         localeId = VoiceHelpers.pickSttLocale(
             locales.map((l) => l.localeId).toList());
       } catch (_) {}
-      while (_wakeMachine.listening && sttAvailable.value) {
+      var consecutiveErrors = 0;
+      while (_wakeMachine.listening) {
+        if (!sttAvailable.value) {
+          // STT init/permission hiccup must not kill the window
+          // silently: retry, then say so honestly on the gem.
+          consecutiveErrors++;
+          if (consecutiveErrors > 5) break;
+          overlay.agentStatus.value = 'Voice unavailable on-device';
+          await Future<void>.delayed(const Duration(seconds: 3));
+          try {
+            sttAvailable.value = await _speech.initialize(
+              onError: (_) {},
+              onStatus: (_) {},
+            );
+          } catch (_) {
+            sttAvailable.value = false;
+          }
+          continue;
+        }
         await overlay.setListening(true);
         final done = Completer<void>();
         var gotFinal = false;
@@ -430,8 +467,14 @@ class ChatController extends GetxController {
             ),
           );
         } catch (_) {
-          break;
+          // One STT error never ends the 160 s window: back off
+          // and listen again; only repeated failure gives up.
+          consecutiveErrors++;
+          if (consecutiveErrors > 5) break;
+          await Future<void>.delayed(const Duration(seconds: 2));
+          continue;
         }
+        consecutiveErrors = 0;
         // Session ends on final result, error, or timeout; then
         // restart while the mode stays on (active or wake-only).
         await done.future.timeout(const Duration(seconds: 60),
@@ -449,6 +492,13 @@ class ChatController extends GetxController {
     } finally {
       _wakeLoopRunning = false;
       await overlay.setListening(false);
+      // If the loop died while the window should still be open,
+      // reset the machine so the next sync/tap can restart it
+      // instead of leaving a zombie "active" phase with no mic.
+      if (_wakeMachine.listening) {
+        _wakeMachine.stop();
+        _wakeTick?.cancel();
+      }
     }
   }
 

@@ -509,7 +509,10 @@ class BubbleService : Service() {
         val acts = listOf(
             Act(Icon.PENCIL, labels["command"] ?: "Command") { setMode(Mode.INPUT) },
             Act(Icon.MIC, labels["voice"] ?: "Voice") {
-                onVoice?.invoke(); openApp(); shrink()
+                // Voice stays in the overlay session: never open the
+                // app UI (only the gear does). Dart (re)starts the
+                // 160 s direct-listening window on this request.
+                onVoice?.invoke(); shrink()
             },
             Act(Icon.GEAR, labels["openApp"] ?: "Open MindLoca") { openApp(); shrink() },
             Act(Icon.STOP, labels["stop"] ?: "Stop agent") {
