@@ -422,32 +422,38 @@ class ChatController extends GetxController {
       Completer<String?>? sessionDone;
       var sessionSawCallback = false;
       var onDevice = true;
-      Future<bool> init() => _speech.initialize(
-            onError: (e) {
-              sessionSawCallback = true;
-              vlog('STT error: ${e.errorMsg} permanent=${e.permanent}');
-              final done = sessionDone;
-              if (done != null && !done.isCompleted) {
-                done.complete(e.errorMsg);
-              }
-            },
-            onStatus: (status) {
-              sessionSawCallback = true;
-              vlog('STT status: $status');
-              if (status == 'done' || status == 'notListening') {
-                final done = sessionDone;
-                if (done != null && !done.isCompleted) done.complete(null);
-              }
-            },
-          );
-      // ALWAYS re-initialize with the wake callbacks, even when
-      // STT is already available: _initSpeech() registered dummy
-      // callbacks at controller start, and speech_to_text only
-      // replaces them on initialize(). Skipping this swallowed
-      // every STT error/status, so the language-pack fallback
-      // below never fired and the loop retried a deaf on-device
-      // session every 60 s while showing «عم اسمعك» (2026-12-19
-      // root cause, proven in logcat: LANGUAGE_PACK_ERROR 12).
+      Future<bool> init() async {
+        // speech_to_text initialize() early-returns once it has
+        // worked and NEVER updates the listeners (verified in
+        // 7.3.0 source), so _initSpeech's dummy callbacks would
+        // swallow every wake-loop error forever. Assign the
+        // plugin's public listener fields directly instead.
+        _speech.errorListener = (e) {
+          sessionSawCallback = true;
+          isListening.value = false;
+          vlog('STT error: ${e.errorMsg} permanent=${e.permanent}');
+          final done = sessionDone;
+          if (done != null && !done.isCompleted) {
+            done.complete(e.errorMsg);
+          }
+        };
+        _speech.statusListener = (status) {
+          sessionSawCallback = true;
+          vlog('STT status: $status');
+          if (status == 'done' || status == 'notListening') {
+            isListening.value = false;
+            final done = sessionDone;
+            if (done != null && !done.isCompleted) done.complete(null);
+          }
+        };
+        return _speech.initialize();
+      }
+      // Register the wake callbacks (direct field assignment in
+      // init()) even when STT is already available — see init()
+      // for why initialize(onError:) alone never took effect and
+      // the loop retried a deaf on-device session every 60 s
+      // while showing «عم اسمعك» (2026-12-19 root cause, proven
+      // in logcat: LANGUAGE_PACK_ERROR 12, ar-AE pack missing).
       sttAvailable.value = await init();
       var localeId = 'en_US';
       try {
