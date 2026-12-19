@@ -53,11 +53,11 @@ class VoiceWakeMachine {
     if (phase == VoiceWakePhase.wakeOnly) {
       if (rest == null) return null; // no wake phrase: ignore
       start(now); // fresh 160 s window
-      return rest.isEmpty ? null : rest;
+      return rest.isEmpty ? null : normalizeDialectCommand(rest);
     }
     // Active window: direct command, wake phrase optional.
     _activeUntil = now.add(activeWindow); // activity extends window
-    final command = (rest ?? cleaned).trim();
+    final command = normalizeDialectCommand((rest ?? cleaned).trim());
     return command.isEmpty ? null : command;
   }
 
@@ -93,4 +93,36 @@ bool sttNeedsSystemFallback(String error) {
       e.contains('language') ||
       e.contains('not_available') ||
       e.contains('unavailable');
+}
+
+/// Levantine-dialect tolerance: map common spoken command forms
+/// to the standard verbs the agent/skill triggers understand, so
+/// «افتحلي الواتساب» and «سكّر هاد» work like «افتح»/«أغلق».
+/// Only the leading verb phrase is rewritten; the rest of the
+/// command (names, message text) is never touched.
+String normalizeDialectCommand(String command) {
+  var c = command.trim();
+  const leading = <String, String>{
+    'افتحلي': 'افتح',
+    'افتح لي': 'افتح',
+    'شغلي': 'شغل',
+    'شغّللي': 'شغل',
+    'سكر': 'أغلق',
+    'سكّر': 'أغلق',
+    'وديني على': 'افتح',
+    'ودّيني على': 'افتح',
+    'خدني على': 'افتح',
+    'روح على': 'افتح',
+    'ابعتلي': 'أرسل',
+    'ابعثلي': 'أرسل',
+    'دورلي على': 'ابحث في',
+    'دوّرلي على': 'ابحث في',
+  };
+  for (final e in leading.entries) {
+    if (c == e.key) return e.value;
+    if (c.startsWith('${e.key} ')) {
+      return '${e.value} ${c.substring(e.key.length + 1)}';
+    }
+  }
+  return c;
 }

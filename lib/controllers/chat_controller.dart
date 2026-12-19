@@ -463,6 +463,7 @@ class ChatController extends GetxController {
       } catch (_) {}
       vlog('wake loop start locale=$localeId onDevice=$onDevice');
       var consecutiveErrors = 0;
+      var noResultSessions = 0;
       while (_wakeMachine.listening) {
         if (!sttAvailable.value) {
           consecutiveErrors++;
@@ -511,11 +512,16 @@ class ChatController extends GetxController {
               final command = _wakeMachine.onUtterance(
                   result.recognizedWords, DateTime.now());
               if (command != null && command.isNotEmpty) {
-                unawaited(overlay.pushStatus( 'سمعتك: $command'));
+                unawaited(overlay.pushStatus( 'فهمت: $command'));
                 textController.text = command;
                 inputText.value = command;
                 _speakNextReply = true;
                 unawaited(sendMessage());
+              } else if (words.isNotEmpty &&
+                  _wakeMachine.phase == VoiceWakePhase.active) {
+                // Heard something but it was not a usable command:
+                // say so and ask simply, never silent failure.
+                unawaited(overlay.pushStatus( 'ما فهمت، عيد الأمر ببساطة'));
               } else {
                 unawaited(overlay.pushStatus( 'عم اسمعك…'));
               }
@@ -560,7 +566,18 @@ class ChatController extends GetxController {
           }
           if (error.contains('no_match') ||
               error.contains('speech_timeout')) {
-            // Nobody spoke: normal idle, listen again quietly.
+            // Nobody spoke: normal idle on the system recogniser.
+            // On-device it can also mean the language pack is
+            // missing and every session dies empty — two in a row
+            // fall back, announced, instead of deaf retry forever.
+            noResultSessions++;
+            if (onDevice && noResultSessions >= 2) {
+              onDevice = false;
+              noResultSessions = 0;
+              unawaited(overlay.pushStatus(
+                  'العربية على الجهاز غير جاهزة — أستخدم معرّف النظام'));
+              vlog('empty on-device sessions, system fallback');
+            }
             await Future<void>.delayed(
                 const Duration(milliseconds: 400));
             continue;
@@ -572,7 +589,23 @@ class ChatController extends GetxController {
           continue;
         }
         consecutiveErrors = 0;
-        if (!gotFinal) {
+        if (gotFinal) {
+          noResultSessions = 0;
+        } else {
+          // Session ended 'done' with no final result and no
+          // error — exactly how the missing ar-AE pack presents
+          // through the plugin (2026-12-19 device log). Two such
+          // empty on-device sessions = fall back to the system
+          // recogniser, announced; never a silent deaf loop.
+          noResultSessions++;
+          vlog('empty listen session x$noResultSessions onDevice=$onDevice');
+          if (onDevice && noResultSessions >= 2) {
+            onDevice = false;
+            noResultSessions = 0;
+            unawaited(overlay.pushStatus(
+                'العربية على الجهاز غير جاهزة — أستخدم معرّف النظام'));
+            vlog('empty on-device sessions, system fallback');
+          }
           await Future<void>.delayed(const Duration(milliseconds: 400));
         }
       }

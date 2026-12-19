@@ -36,4 +36,13 @@ void main() {
     expect(sttNeedsSystemFallback('error_no_match'), isFalse);
     expect(sttNeedsSystemFallback('error_speech_timeout'), isFalse);
   });
+
+  test('dialect command forms normalize to standard verbs', () {
+    expect(normalizeDialectCommand('افتحلي الواتساب'), 'افتح الواتساب');
+    expect(normalizeDialectCommand('سكّر هاد التطبيق'), 'أغلق هاد التطبيق');
+    expect(normalizeDialectCommand('وديني على الإعدادات'), 'افتح الإعدادات');
+    expect(normalizeDialectCommand('افتح الساعة'), 'افتح الساعة');
+    final m = VoiceWakeMachine()..start(t0);
+    expect(m.onUtterance('افتحلي المنبه', t0), 'افتح المنبه');
+  });
 }

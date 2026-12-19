@@ -2,7 +2,7 @@
 name: Complete a Phone Task
 description: Complete a task on this phone safely: read the screen first, act in small steps, verify the end state.
 category: phone
-triggers: open, tap, on my phone, send a message, turn on, install, check my phone, افتح, اضغط, اكبس, شغل, أغلق, اغلق, أرسل, ارسل, ابعث, على هاتفي, بالهاتف, المنبه, الساعة, الإعدادات, الواتساب, التطبيق, الشاشة, فعّل, عطّل, احذف, ابحث في
+triggers: open, tap, on my phone, send a message, turn on, install, check my phone, افتح, اضغط, اكبس, شغل, أغلق, اغلق, أرسل, ارسل, ابعث, على هاتفي, بالهاتف, المنبه, الساعة, الإعدادات, الواتساب, التطبيق, الشاشة, فعّل, عطّل, احذف, ابحث في, افتحلي, شغلي, سكّر, وديني, روح على, ابعتلي, دورلي
 tools: dumpScreen, visionScreen, openApp, tap, clickText, findAndTap, typeText, prepareMessage, scroll, swipe, back, home, recents, copyText, setAlarm, createReminder, wirelessShell, wirelessStatus
 guestTools: []
 ---
