@@ -126,3 +126,31 @@ String normalizeDialectCommand(String command) {
   }
   return c;
 }
+
+/// Voice-activity gate: small sounds/movements must not count as
+/// speech (user 2026-12-19: every small noise triggered it).
+/// Android RMS levels run roughly -2..10; clear speech near the
+/// phone peaks well above 1.5, handling noise stays below.
+/// A session counts as real speech only with a clear peak AND
+/// sustained level (several samples above 1.0), never one blip.
+class VadGate {
+  static const peakThreshold = 1.5;
+  static const sustainThreshold = 1.0;
+  static const sustainSamples = 3;
+
+  double peak = -10;
+  int _sustained = 0;
+
+  void addLevel(double level) {
+    if (level > peak) peak = level;
+    if (level >= sustainThreshold) _sustained++;
+  }
+
+  bool get clearSpeech =>
+      peak >= peakThreshold && _sustained >= sustainSamples;
+
+  void reset() {
+    peak = -10;
+    _sustained = 0;
+  }
+}

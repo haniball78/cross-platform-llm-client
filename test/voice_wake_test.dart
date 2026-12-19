@@ -45,4 +45,16 @@ void main() {
     final m = VoiceWakeMachine()..start(t0);
     expect(m.onUtterance('افتحلي المنبه', t0), 'افتح المنبه');
   });
+
+  test('VAD gate ignores small noises, accepts clear speech', () {
+    final noise = VadGate();
+    for (final l in [-1.0, 0.2, 0.8, 0.4, -0.5]) noise.addLevel(l);
+    expect(noise.clearSpeech, isFalse);
+    final blip = VadGate();
+    for (final l in [0.0, 3.0, 0.0]) blip.addLevel(l);
+    expect(blip.clearSpeech, isFalse);
+    final speech = VadGate();
+    for (final l in [0.5, 2.0, 3.5, 2.5, 1.2, 0.3]) speech.addLevel(l);
+    expect(speech.clearSpeech, isTrue);
+  });
 }

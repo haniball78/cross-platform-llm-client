@@ -482,6 +482,7 @@ class ChatController extends GetxController {
         sessionDone = Completer<String?>();
         var gotFinal = false;
         sessionSawCallback = false;
+        final vad = VadGate();
         vlog('listen start locale=$localeId onDevice=$onDevice');
         // Dead-session watchdog: a healthy recogniser reports a
         // status/result/error within seconds. Silence for 12 s
@@ -502,9 +503,22 @@ class ChatController extends GetxController {
               sessionSawCallback = true;
               final words = result.recognizedWords.trim();
               if (!result.finalResult) {
-                // Live transcript on the bubble: the user sees
-                // his words being taken, Joyride-style feedback.
-                if (words.isNotEmpty) unawaited(overlay.pushStatus( words));
+                // Live transcript only for clear speech: noise
+                // partials never flash on the gem.
+                if (words.isNotEmpty && vad.clearSpeech) {
+                  unawaited(overlay.pushStatus( words));
+                }
+                return;
+              }
+              if (words.isNotEmpty && !vad.clearSpeech) {
+                // Small sound/movement, not clear speech: ignore
+                // quietly, no command, no clarify nag, no restart
+                // churn (debounce delay in the loop below).
+                vlog('ignored noise final peak=${vad.peak} words="$words"');
+                final done = sessionDone;
+                if (done != null && !done.isCompleted) {
+                  done.complete('noise');
+                }
                 return;
               }
               gotFinal = true;
@@ -528,6 +542,7 @@ class ChatController extends GetxController {
               final done = sessionDone;
               if (done != null && !done.isCompleted) done.complete(null);
             },
+            onSoundLevelChange: vad.addLevel,
             listenFor: const Duration(seconds: 55),
             pauseFor: const Duration(seconds: 3),
             localeId: localeId,
@@ -551,6 +566,10 @@ class ChatController extends GetxController {
         try {
           await _speech.stop();
         } catch (_) {}
+        if (error == 'noise') {
+          await Future<void>.delayed(const Duration(milliseconds: 800));
+          continue;
+        }
         if (error != null && !gotFinal) {
           // On-device Arabic may simply not be downloaded: say
           // so, then fall back to the system recogniser once,
